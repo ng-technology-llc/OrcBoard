@@ -57,12 +57,12 @@ SYSTEM_RE = re.compile(r"<[A-Za-z]")
 OPEN_PASTE_RE = re.compile(r"<pasted_content[^>]*>")
 
 
-def owner_part(text: str) -> str:
-    """一个文字块里交办人的话：去掉闭合的粘贴块；以别的标签开头的是程序插进来的，整块不收。"""
+def split_owner_part(text: str) -> tuple[bool, str]:
+    """一个文字块里交办人的话：返回 `(是否由没闭合粘贴标签起头, 留下的文字)`。"""
     text = PASTE_RE.sub("\n", text).strip()
     if opened := OPEN_PASTE_RE.match(text):
-        return text[opened.end():].strip()
-    return "" if SYSTEM_RE.match(text) else text
+        return True, text[opened.end():].strip()
+    return False, "" if SYSTEM_RE.match(text) else text
 
 
 def owner_message(row: object) -> str:
@@ -84,12 +84,16 @@ def owner_message(row: object) -> str:
     blocks = [block for block in blocks if isinstance(block, dict)]
     if any(block.get("type") == "tool_result" for block in blocks):
         return ""
-    # 先去粘贴块再看开头：以粘贴块开头的消息，后面可能跟着交办人自己的话。
-    parts = [owner_part(block["text"]) for block in blocks if isinstance(block.get("text"), str)]
-    text = "\n".join(part for part in parts if part)
-    if DISPATCH_MARK in text[:DISPATCH_HEAD]:
+    # 先去粘贴块再看开头；没闭合粘贴标签起头的新增部分单独记，不能把同一条消息里别的块的话挤掉或按派工标记整条丢掉。
+    parts = [split_owner_part(block["text"]) for block in blocks if isinstance(block.get("text"), str)]
+    kept_text = "\n".join(part for unclosed, part in parts if part and not unclosed)
+    if DISPATCH_MARK in kept_text[:DISPATCH_HEAD]:
         return ""
-    return text if len(text) <= LONG_MESSAGE else f"{text[:LONG_KEEP]}\n{text[-LONG_KEEP:]}"
+    if len(kept_text) <= LONG_MESSAGE:
+        return "\n".join(part for _, part in parts if part)
+    kept_text = f"{kept_text[:LONG_KEEP]}\n{kept_text[-LONG_KEEP:]}"
+    extra = [part for unclosed, part in parts if part and unclosed]
+    return "\n".join((kept_text, *extra))
 
 
 def local_date(value: object) -> str:
