@@ -4,13 +4,18 @@
 - 用真 gitleaks 的（类名以 RealGitleaks 开头）：可执行文件由环境变量 ORCBOARD_GITLEAKS 给。本机没设时跳过并打印原因；
   在 CI 上（GITHUB_ACTIONS=true）没设或指向的文件不能执行时失败，不跳过。CI 的 test 任务先跑
   `python3 tools/get_gitleaks.py`，把它打印的路径写进 $GITHUB_ENV。
-- 不用真 gitleaks 的：找不到 gitleaks、gitleaks 自己出错（桩）、推往非 GitHub、两个钩子的顺序（三个工具换成桩）、
-  CI 的安装步骤。本机照常跑。
+- 不用真 gitleaks 的：找不到 gitleaks、gitleaks 自己出错（桩）、推往本地去处、推送去处扫不扫（#2，gitleaks 换成只记账的桩）、
+  两个钩子的顺序（三个工具换成桩）、CI 的安装步骤。本机照常跑。
 
 假密钥都在运行时拼出来：本文件的文本里没有能被 gitleaks 或 GitHub 推送拦截认出的整串（RealGitleaksSelfCheckTest 用闸本身核对）。
 推往「GitHub 地址」的测试用 `url.<本地裸仓库>.insteadOf` 把地址改写到本地裸仓库，并设 GIT_ALLOW_PROTOCOL=file，不联网。
+
+#2 以后，推送去处扫不扫和隐私闸（tools/privacy_gate.py）是同一个判断：只有认得出是本地的去处不扫，带主机的地址不管主机叫什么
+都扫，带传输前缀和认不出的写法拒推。PushDestinationTest、RealGitleaksPushDestinationTest 里标着「保持」的行今天就通过，
+其余的今天不通过，等实现。
 """
 
+import ast
 import json
 import os
 import re
@@ -729,7 +734,7 @@ class BrokenGitleaksTest(GateTestCase):
 
 
 class NonGithubPushTest(GateTestCase):
-    """验收（推往本地裸仓库：不扫，放行）：不找 gitleaks、不调它（没装 gitleaks 的检出只拦往 GitHub 的推送）。"""
+    """验收（推往本地裸仓库：不扫，放行）：不找 gitleaks、不调它（没装 gitleaks 的检出只拦往网络地址的推送，#2）。"""
 
     def test_push_to_local_destination_passes_without_touching_gitleaks(self):
         work, bare = self.make_push_world()
@@ -750,7 +755,261 @@ class NonGithubPushTest(GateTestCase):
                 res = self.run_gate(work, "push", dest, stdin=stdin, env=self.env_with(gitleaks))
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertNoSecret(res, token)
-                self.assertFalse(called(log), "推往非 GitHub 时调了 gitleaks")
+                self.assertFalse(called(log), "推往本地去处时调了 gitleaks")
+
+
+# ═══ 推送去处扫不扫（#2）：和隐私闸是同一个判断 ═══════════════════════════════════════
+
+# 验收里列的地址，和 tests/test_privacy_gate_push.py、#3 是同一张表。
+DEST_HTTPS = "https://github.com/o/r.git"
+DEST_SCP = "git@github.com:o/r.git"
+NETWORK_ADDRESSES = (
+    DEST_HTTPS,
+    DEST_SCP,
+    "git@[github.com]:o/r.git",
+    "git@[github.com:22]:o/r.git",
+    "ssh://git@[github.com]:22/o/r.git",
+    "git@some-alias:o/r.git",
+    "some-alias:o/r.git",
+    "[github.com]:o/r.git",
+    "https://example.invalid/o/r.git",
+)
+# 今天就扫的两种写法；表里其余的今天被当成别处放行。
+SCANNED_TODAY = (DEST_HTTPS, DEST_SCP)
+# 验收地址表里「密码里带 @ 的 https 地址」那一行在报错和 subTest 里显示成这个，不显示拼出来的串。
+AT_IN_PASSWORD_LABEL = "<https 地址，密码里带一个 @，主机是 github.com>"
+# 带传输前缀的写法：拒推。第一条是验收里写的原样。最后一条今天就退出 2：前缀后面是 GitHub 的 https 地址，
+# 今天被当成 GitHub，去读目的地时读不到。
+TRANSPORT_PREFIXED = (
+    "ext::ssh git@github.com %S o/r.git",
+    "ext::ssh -p 22 git@some-alias %S o/r.git",
+    "relay::https://github.com/o/r.git",
+)
+REFUSED_TODAY = ("relay::https://github.com/o/r.git",)
+# 认不出的写法：不是本地去处，也不是「协议://主机/…」「用户@主机:路径」「主机:路径」。
+UNRECOGNISED = (
+    ("空串", ""),
+    ("没有斜杠也没有冒号的一个词", "depot"),
+    ("冒号前面没有主机", ":o/r.git"),
+)
+
+
+def at_in_password_address():
+    """（地址, 密码）：`协议://用户:密码@主机/路径`，密码含一个 @，主机是 github.com。
+    分段拼出来，文件里没有完整的串：整串长得像邮箱，会被隐私扫描拦下。"""
+    password = "@".join(("kiosk7", "dock9"))
+    return "".join(("https://", "deploy-bot", ":", password, "@", "github.com", "/o/r.git")), password
+
+
+def network_cases():
+    """（显示用的名字, 地址, 今天是不是就扫）：验收里列的每种带主机的地址。"""
+    at_address, _password = at_in_password_address()
+    cases = [(address, address, address in SCANNED_TODAY) for address in NETWORK_ADDRESSES]
+    return cases + [(AT_IN_PASSWORD_LABEL, at_address, True)]
+
+
+def make_clean_gitleaks(directory, log):
+    """假 gitleaks：每次被调在 log 里记一行，照真 gitleaks「没有命中」的样子往标准输出写一个空的 JSON 列表，退出 0。
+    闸调没调它，就是这次推送扫没扫。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "gitleaks"
+    path.write_text("#!/bin/sh\n"
+                    f"printf '%s\\n' \"$*\" >> {shlex.quote(str(log))}\n"
+                    "printf '[]\\n'\n"
+                    "exit 0\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+class DestinationWorld:
+    """PushDestinationTest、RealGitleaksPushDestinationTest 共用的夹具。"""
+
+    def destination_world(self, tag=""):
+        """本地仓库、目的地裸仓库、main 上一个带假密钥的新提交。返回（仓库, 裸仓库, 引用行, 假密钥）。"""
+        work, bare = self.make_push_world(tag)
+        with open(work / ".git" / "info" / "exclude", "a", encoding="utf-8") as handle:
+            handle.write("/depot/\n")
+        base = self.head(work)
+        token = fake_token()
+        self.write(work, LEAK_FILE, env_text(token, workers="2"))
+        leak = self.commit(work, "tune workers")
+        return work, bare, push_rows(("refs/heads/main", leak, "refs/heads/main", base)), token
+
+    def route(self, work, target, *addresses):
+        """让 git 把这些假地址改读到 target（本地路径）。target 不存在时，这些地址就读不到。"""
+        for address in addresses:
+            self.git(work, "config", "--add", f"url.{target}.insteadOf", address)
+
+    def local_destinations(self, work, bare):
+        """验收和「要做的事」第 1 条列的每种本地去处，都是真的裸仓库（内容和 bare 一样）。相对路径从 work 算起。"""
+        inside = work / "depot" / "r.git"
+        colon = work / "depot" / "2026:12" / "r.git"
+        home = Path(self.env["HOME"]) / "depot" / "r.git"
+        for copy in (inside, colon, home):
+            if not copy.exists():
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(bare, copy)
+        return (
+            ("绝对路径上的裸仓库", str(bare)),
+            ("./ 开头的相对路径", "./depot/r.git"),
+            ("../ 开头的相对路径", f"../{bare.name}"),
+            ("~ 开头的路径", "~/depot/r.git"),
+            ("斜杠之后带冒号的本地路径", "depot/2026:12/r.git"),
+            ("file:// 地址", bare.as_uri()),
+        )
+
+
+class PushDestinationTest(DestinationWorld, GateTestCase):
+    """验收：`tools/secret_gate.py push` 对每种地址的「扫或不扫」和 `tools/privacy_gate.py push` 一致。
+    gitleaks 换成只记账、报「没有命中」的桩：闸调了它就是扫了，没调就是没扫。两道闸在同一次推送上的结论
+    另由 tests/test_privacy_gate_push.py 的 BothGatesTest 直接对比。"""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.tmp / "gitleaks-calls.log"
+        self.env = self.env_with(make_clean_gitleaks(self.tmp / "stub-bin", self.log))
+
+    def push(self, work, address, stdin, env=None):
+        """跑一次闸，返回（结果, 这次有没有调 gitleaks）。"""
+        self.log.write_text("", encoding="utf-8")
+        res = self.run_gate(work, "push", address, stdin=stdin, env=env)
+        return res, called(self.log)
+
+    def test_every_network_address_is_scanned(self):
+        """验收：验收里列的每种带主机的地址都扫（不管主机叫什么、带不带方括号）。"""
+        work, bare, stdin, token = self.destination_world()
+        self.route(work, bare, *(address for _label, address, _kept in network_cases()))
+        _at_address, password = at_in_password_address()
+        for label, address, kept in network_cases():
+            with self.subTest(地址=label + ("（保持）" if kept else "")):
+                res, scanned = self.push(work, address, stdin)
+                self.assertTrue(scanned, f"推往 {label} 没有扫（没调 gitleaks）\n{res.stdout}{res.stderr}")
+                self.assertEqual(res.returncode, 0, f"桩报的是没有命中，应退出 0\n{res.stdout}{res.stderr}")
+                self.assertNoSecret(res, token)
+                self.assertNotIn(password, res.stdout + res.stderr, "输出里带出了地址里的密码")
+
+    def test_local_destinations_are_not_scanned(self):
+        """验收（保持）：同一个提交推往每种本地去处，不扫，退出 0。"""
+        work, bare, stdin, token = self.destination_world()
+        for label, address in self.local_destinations(work, bare):
+            with self.subTest(去处=label + "（保持）"):
+                res, scanned = self.push(work, address, stdin)
+                self.assertFalse(scanned, f"推往本地去处（{label}）时调了 gitleaks")
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertNoSecret(res, token)
+
+    def test_transport_prefix_and_unrecognised_addresses_are_refused(self):
+        """要做的事 1、2：带传输前缀的写法和认不出的写法不放行，拒推，退出 2——密钥闸和隐私闸结论相同。"""
+        work, _bare, stdin, token = self.destination_world()
+        cases = ([(address + ("（保持）" if address in REFUSED_TODAY else ""), address) for address in TRANSPORT_PREFIXED]
+                 + [(f"认不出的写法：{label}", address) for label, address in UNRECOGNISED])
+        for label, address in cases:
+            with self.subTest(地址=label):
+                res, scanned = self.push(work, address, stdin)
+                self.assertEqual(res.returncode, 2, f"推往 {label} 应拒推、退出 2\n{res.stdout}{res.stderr}")
+                self.assertFalse(scanned, "拒推的地址不该去扫")
+                self.assertNoSecret(res, token)
+
+    def test_unreadable_destination_refuses_the_push_whatever_the_host(self):
+        """不变式（出错不放行）：带主机的地址读不到目的地有哪些提交，拦下（退出 2），不管主机叫什么。
+        对照：同一个推送推往读得到的同一种写法，扫了、放行。"""
+        work, bare, stdin, token = self.destination_world()
+        cases = (
+            ("https://github.com/o/unreachable.git（保持）", "https://github.com/o/unreachable.git", DEST_HTTPS),
+            ("git@[github.com]:o/unreachable.git", "git@[github.com]:o/unreachable.git", "git@[github.com]:o/r.git"),
+            ("some-alias:o/unreachable.git", "some-alias:o/unreachable.git", "some-alias:o/r.git"),
+            ("https://example.invalid/o/unreachable.git", "https://example.invalid/o/unreachable.git",
+             "https://example.invalid/o/r.git"),
+        )
+        self.route(work, self.tmp / "missing.git", *(address for _label, address, _control in cases))
+        self.route(work, bare, *NETWORK_ADDRESSES)
+        for label, address, control in cases:
+            with self.subTest(地址=label):
+                res, scanned = self.push(work, address, stdin)
+                self.assertEqual(res.returncode, 2, f"读不到目的地（{label}）应退出 2\n{res.stdout}{res.stderr}")
+                self.assertFalse(scanned, "读不到目的地时不该去扫")
+                self.assertNoSecret(res, token)
+                res, scanned = self.push(work, control, stdin)
+                self.assertTrue(scanned, f"对照：推往读得到的 {control} 没有扫\n{res.stdout}{res.stderr}")
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_push_to_any_network_address_without_gitleaks_is_blocked(self):
+        """不变式（找不到工具一律拦）：没装 gitleaks 时，往任何带主机的地址推都拦，退出 2，打印安装命令。"""
+        work, bare, stdin, _token = self.destination_world()
+        self.route(work, bare, *NETWORK_ADDRESSES)
+        no_gitleaks = {key: value for key, value in self.env.items() if key != "ORCBOARD_GITLEAKS"}
+        for address in (DEST_HTTPS, "git@[github.com]:o/r.git", "git@some-alias:o/r.git", "https://example.invalid/o/r.git"):
+            with self.subTest(地址=address + ("（保持）" if address in SCANNED_TODAY else "")):
+                res = self.run_gate(work, "push", address, stdin=stdin, env=no_gitleaks)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn(INSTALL_HINT, res.stdout + res.stderr)
+
+    def test_ref_that_peels_to_a_tree_or_blob_is_refused(self):
+        """验收：轻量标签指向树对象、附注标签指向文件对象，`tools/secret_gate.py push` 同样拒推，退出 2
+        （要做的事 4：把标签剥到底之后不是提交的，一律拒推）。树和文件里就带着假密钥，今天一行都不扫就退出 0。"""
+        work, bare = self.make_push_world()
+        self.route(work, bare, DEST_HTTPS)
+        base = self.head(work)
+        token = fake_token()
+        # 这个提交不推，只借它的树和文件对象。
+        self.branch_commit(work, "vault", base, {"ops/vault.env": f"MODE=vault\nVAULT_PAT={token}\n"}, "vault settings")
+        tree = self.git(work, "rev-parse", "vault^{tree}").stdout.strip()
+        blob = self.git(work, "rev-parse", "vault:ops/vault.env").stdout.strip()
+        clean = self.branch_commit(work, "docs", base, {"docs/guide.md": "# guide\n\n- install\n- run\n"}, "add guide")
+
+        def annotated(name, target):
+            self.git(work, "tag", "-a", "-m", f"snapshot {name}", name, target)
+            return self.git(work, "rev-parse", f"refs/tags/{name}").stdout.strip()
+
+        cases = (
+            ("轻量标签指向树对象", "snapshot-1", tree),
+            ("附注标签指向文件对象", "snapshot-2", annotated("snapshot-2", blob)),
+            ("轻量标签指向文件对象", "snapshot-3", blob),
+            ("附注标签指向树对象", "snapshot-4", annotated("snapshot-4", tree)),
+        )
+        for label, name, sha in cases:
+            with self.subTest(引用=label):
+                res, scanned = self.push(work, DEST_HTTPS, push_rows((f"refs/tags/{name}", sha, f"refs/tags/{name}", ZERO)))
+                self.assertEqual(res.returncode, 2, f"{label} 应拒推、退出 2\n{res.stdout}{res.stderr}")
+                self.assertNoSecret(res, token)
+        with self.subTest(引用="一次推两个引用：一个干净的分支，一个指向树对象的轻量标签"):
+            stdin = push_rows(("refs/heads/docs", clean, "refs/heads/docs", ZERO),
+                              ("refs/tags/snapshot-1", tree, "refs/tags/snapshot-1", ZERO))
+            res, _scanned = self.push(work, DEST_HTTPS, stdin)
+            self.assertEqual(res.returncode, 2, f"同一次推送里有一个引用指向树对象，应拒推\n{res.stdout}{res.stderr}")
+            self.assertNoSecret(res, token)
+        with self.subTest(引用="对照（保持）：只推那个干净的分支"):
+            res, scanned = self.push(work, DEST_HTTPS, push_rows(("refs/heads/docs", clean, "refs/heads/docs", ZERO)))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertTrue(scanned, "干净的分支也要扫过")
+
+    def test_destination_judgement_is_not_a_second_copy(self):
+        """要做的事 2：「这个去处要不要扫」只留一个函数——`tools/secret_gate.py` 自己那一份 `is_github` 删掉，
+        改成调用 `tools/privacy_gate.py` 里留下的那个。"""
+        source = GATE.read_text(encoding="utf-8")
+        own = [node.name for node in ast.walk(ast.parse(source))
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "is_github"]
+        self.assertEqual(own, [], "tools/secret_gate.py 里还有自己的一份 is_github")
+        self.assertIn("privacy_gate", source, "tools/secret_gate.py 没有用 tools/privacy_gate.py 里的判断")
+
+
+class RealGitleaksPushDestinationTest(DestinationWorld, GateTestCase):
+    def setUp(self):
+        super().setUp()
+        self.gitleaks = real_gitleaks(self)
+        self.env = self.env_with(self.gitleaks)
+
+    def test_secret_pushed_to_any_network_address_is_blocked(self):
+        """验收：带假密钥的提交推往验收里列的每种带主机的地址，都被拦（真 gitleaks）。"""
+        work, bare, stdin, token = self.destination_world()
+        self.route(work, bare, *(address for _label, address, _kept in network_cases()))
+        _at_address, password = at_in_password_address()
+        for label, address, kept in network_cases():
+            with self.subTest(地址=label + ("（保持）" if kept else "")):
+                res = self.run_gate(work, "push", address, stdin=stdin)
+                self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+                self.assertNoSecret(res, token)
+                self.assertNotIn(password, res.stdout + res.stderr, "输出里带出了地址里的密码")
 
 
 # ═══ 两个钩子（三个工具换成记录调用的桩） ═══════════════════════════════════════

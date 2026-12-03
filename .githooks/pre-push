@@ -1,5 +1,5 @@
 #!/bin/sh
-# Privacy and secret gates for the commits about to be pushed to GitHub (#2760, #1); other destinations pass straight through.
+# Privacy and secret gates for pushes to network destinations (#2760, #1, #2); local destinations and file:// URLs pass without scanning.
 # git gives: $1 remote name, $2 push address, stdin "<local ref> <local sha> <remote ref> <remote sha>" per ref.
 # Enabled once per clone with: git config core.hooksPath .githooks
 set -e
