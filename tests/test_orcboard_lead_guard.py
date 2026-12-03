@@ -11,7 +11,8 @@
   `lead_guard_env_args` 本身）：SettingsRulesTest，一处一条规则一个用例
 - 第一个窗格就在主检出里时的现有行为：FirstPaneInMainCheckoutTest
 - 新建 workspace：NewWorkspaceTest
-- 输出不带 PATH 的值：PathValueNeverPrintedTest（每条「照常启动」「不启动」的用例也都查）
+- 输出不带 PATH 的值：PathValueNeverPrintedTest（herdr 报错回显参数、截短了回显、卡住到超时；每条「照常启动」
+  「不启动」的用例也都查）
 - 只读不写：ProjectFilesUntouchedTest
 - `main_checkout()` 不变：MainCheckoutUnchangedTest
 - `lead_guard_env_args` 的说明文字：GuardDocstringTest
@@ -29,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -136,6 +138,8 @@ class FakeHerdr:
         self.agents = []
         self.calls = []        # 每次调用的参数（不含开头的 herdr）
         self.failing = set()   # 例如 {("tab", "create")}：这条命令失败，并在报错里回显参数
+        self.clipped = {}      # 例如 {("tab", "create"): 120}：这条命令失败，报错里只回显带 PATH 那个参数的前 120 个字
+        self.hanging = set()   # 例如 {("tab", "create")}：这条命令卡住不回来，一直到调用方给的超时
         self._serial = 40
 
     # ── 夹具 ──────────────────────────────────────────────────────────
@@ -174,6 +178,11 @@ class FakeHerdr:
             return REAL_RUN(command, *args, **kwargs)
         argv = words[1:]
         self.calls.append(argv)
+        if tuple(argv[:2]) in self.hanging:
+            limit = kwargs.get("timeout")
+            if limit is None:
+                raise AssertionError(f"替身 herdr 卡住了，而 herdr {' '.join(argv[:2])} 这次调用没有给超时：真的会一直等下去")
+            raise subprocess.TimeoutExpired(command, limit)  # 和真的一样：异常里带着整条命令行
         code, stdout, stderr = self._answer(argv)
         if not (kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding")
                 or kwargs.get("errors")):
@@ -186,6 +195,8 @@ class FakeHerdr:
         head = tuple(argv[:2])
         if head in self.failing:
             return self._refusal(argv)
+        if head in self.clipped:
+            return self._clipped_refusal(argv, self.clipped[head])
         if head == ("workspace", "list"):
             return 0, json.dumps({"result": {"workspaces": self.workspaces}}), ""
         if head == ("agent", "list"):
@@ -225,6 +236,13 @@ class FakeHerdr:
         stderr = (f"error: invalid value '{shown}' for '--env <KEY=VALUE>'\n\n"
                   f"Usage: herdr {' '.join(argv)}\n")
         return 2, "", stderr
+
+    @staticmethod
+    def _clipped_refusal(argv, keep):
+        """失败，报错里只回显带 PATH 那个参数的前 keep 个字（命令行工具嫌值太长时会截短了再打出来）。"""
+        env = [value for value in option_values(argv, "--env") if value.startswith("PATH=")]
+        shown = env[0] if env else (argv[-1] if argv else "")
+        return 2, "", f"error: value too long, got '{shown[:keep]}…'\n"
 
 
 class Sandbox:
@@ -328,12 +346,16 @@ class Sandbox:
 
 
 class Outcome:
-    """一次 `orcboard lead` 的结果：退出码、打印出来的全部文字、替身 herdr 收到的调用。"""
+    """一次 `orcboard lead` 的结果：退出码、打印出来的全部文字、替身 herdr 收到的调用。
 
-    def __init__(self, code, text, herdr):
+    uncaught 是没接住的异常的类名（只在 `lead(…, uncaught=True)` 时才会有），没有就是 None。
+    """
+
+    def __init__(self, code, text, herdr, uncaught=None):
         self.code = code
         self.text = text
         self.herdr = herdr
+        self.uncaught = uncaught
 
 
 class LeadGuardCase(unittest.TestCase):
@@ -382,10 +404,14 @@ class LeadGuardCase(unittest.TestCase):
         return self.box.home / "project" / name
 
     # ── 被测调用 ──────────────────────────────────────────────────────
-    def lead(self, project):
-        """跑一次 `orcboard lead <project>`，herdr 换成替身。"""
+    def lead(self, project, uncaught=False):
+        """跑一次 `orcboard lead <project>`，herdr 换成替身。
+
+        uncaught 为真时，没接住的异常照解释器的做法算进结果：回溯连同异常的字打到 stderr，退出码是 1。
+        别的用例不开它：没接住的异常就让用例当场报错，不能被当成一次正常的「不启动」。
+        """
         out, err = io.StringIO(), io.StringIO()
-        code, said = None, ""
+        code, said, escaped = None, "", None
         with mock.patch.object(self.cli.subprocess, "run", new=self.herdr.run), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -397,8 +423,14 @@ class LeadGuardCase(unittest.TestCase):
                     code = stop.code
                 else:
                     code, said = 1, str(stop.code)
+            except AssertionError:  # 替身和守卫自己报的错，照样让用例失败
+                raise
+            except Exception as error:
+                if not uncaught:
+                    raise
+                code, said, escaped = 1, traceback.format_exc(), type(error).__name__
         text = "\n".join(part for part in (out.getvalue(), err.getvalue(), said) if part)
-        return Outcome(code, text, self.herdr)
+        return Outcome(code, text, self.herdr, escaped)
 
     def guard_args(self, main):
         """直接调 `lead_guard_env_args(主检出)`。返回（参数, 拒绝原因, 它打印的字）。"""
@@ -480,10 +512,13 @@ class LeadGuardCase(unittest.TestCase):
         self.assertEqual(len(values), 1, "新窗口应当有且只有一个 --cwd")
         self.assertEqual(os.path.realpath(values[0]), os.path.realpath(expected), "新窗口的工作目录不对")
 
-    def assert_no_path_value(self, text):
-        """任何输出都不带 PATH 的值：调用方 PATH 的头尾两项、「拦截目录 + 分隔符」这个开头，一个都不出现。"""
+    def assert_no_path_value(self, text, *more):
+        """任何输出都不带 PATH 的值：调用方 PATH 的头尾两项、「拦截目录 + 分隔符」这个开头，一个都不出现。
+
+        more 是这条用例另外要查的（叫法, 那一段）。失败信息只报叫法，不把输出打出来。
+        """
         pieces = (("调用方 PATH 的第一项", self.path_front), ("调用方 PATH 的最后一项", self.path_back),
-                  ("拦截目录后面紧跟 PATH 分隔符", str(self.box.shim) + os.pathsep))
+                  ("拦截目录后面紧跟 PATH 分隔符", str(self.box.shim) + os.pathsep), *more)
         found = [label for label, piece in pieces if piece in text]
         self.assertEqual(found, [], "输出里带出了 PATH 的值")
 
@@ -557,6 +592,16 @@ class ExistingWorkspaceTest(LeadGuardCase):
         self.box.dispatch(other, privacy="required")
         self.workspace("OrcBoard", [self.box.worktree(self.main, "wt/orc-x7"), self.box.worktree(other, "wt/shop-x2")])
         self.assert_started_guarded(self.lead("OrcBoard"))
+
+    def test_required_first_is_kept_when_later_repositories_have_none(self):
+        """三个窗格分属三个仓库，第一个写 required，后面的一个写 off、一个没有设置文件：照样带上，后面的不盖掉前面的。"""
+        self.box.dispatch(self.main, privacy="required")
+        off = self.box.repo("src/shop-demo")
+        self.box.dispatch(off, privacy="off")
+        without_file = self.box.repo("src/blog-demo")
+        self.workspace("OrcBoard", [self.box.worktree(self.main, "wt/orc-x7"), off,
+                                    self.box.worktree(without_file, "wt/blog-x1")])
+        self.assert_started_guarded(self.lead("OrcBoard"), cwd=self.main)
 
     def test_unreadable_setting_in_second_repository_refuses(self):
         """两个窗格分属两个仓库，第一个写 required，第二个的设置不是合法 JSON：不启动。"""
@@ -935,6 +980,20 @@ class NewWorkspaceTest(LeadGuardCase):
         self.box.worktree(main, self.home_project("orcboard"))
         self.assert_started_guarded(self.lead("orcboard"), "workspace")
 
+    def test_project_directory_is_a_worktree_opens_in_main_checkout(self):
+        """~/project/<项目> 是别处主检出的工作树，主检出写 required：带上，新 workspace 开在主检出，不开在工作树里。"""
+        main = self.box.repo("src/orcboard-main")
+        self.box.dispatch(main, privacy="required")
+        self.box.worktree(main, self.home_project("orcboard"))
+        self.assert_started_guarded(self.lead("orcboard"), "workspace", cwd=main)
+
+    def test_project_directory_is_a_worktree_without_guard_opens_in_main_checkout(self):
+        """~/project/<项目> 是别处主检出的工作树，主检出写 off：不带，新 workspace 一样开在主检出。"""
+        main = self.box.repo("src/orcboard-main")
+        self.box.dispatch(main, privacy="off")
+        self.box.worktree(main, self.home_project("orcboard"))
+        self.assert_started_unguarded(self.lead("orcboard"), "workspace", cwd=main)
+
     def test_incomplete_shim_with_setting_in_scratch_coord_refuses(self):
         """设置在 `.scratch/coord`、写 required，拦截目录缺 git：不启动，没有新建 workspace。"""
         main = self.box.repo(self.home_project("orcboard"))
@@ -944,7 +1003,7 @@ class NewWorkspaceTest(LeadGuardCase):
 
 
 class PathValueNeverPrintedTest(LeadGuardCase):
-    """任何输出都不带 PATH 的值：herdr 报错回显参数时也一样。"""
+    """任何输出都不带 PATH 的值：herdr 报错回显参数、截短了回显、卡住到超时，都一样。"""
 
     def test_failed_tab_create_does_not_echo_path(self):
         """`herdr tab create` 失败并在报错里回显参数：输出里没有 PATH 的值。"""
@@ -972,6 +1031,69 @@ class PathValueNeverPrintedTest(LeadGuardCase):
         self.assertNotEqual(outcome.code, 0, "新建 workspace 失败不能算启动成功")
         self.assertEqual(outcome.herdr.calls_of("agent", "start"), [], "新建 workspace 失败后不该再起领队")
         self.assert_no_path_value(outcome.text)
+
+    # ── 截短了回显、卡住到超时：两处各一条 ────────────────────────────
+    def guarded_tab_site(self):
+        """已有 workspace，主检出写 required：下一步是带拦截的 `herdr tab create`。返回项目名。"""
+        main = self.box.repo("src/orcboard-main")
+        self.box.dispatch(main, privacy="required")
+        self.workspace("OrcBoard", [self.box.worktree(main, "wt/orc-x7"), main])
+        return "OrcBoard"
+
+    def guarded_workspace_site(self):
+        """还没有 workspace，~/project/<项目> 写 required：下一步是带拦截的 `herdr workspace create`。返回项目名。"""
+        main = self.box.repo(self.home_project("orcboard"))
+        self.box.dispatch(main, privacy="required")
+        return "orcboard"
+
+    def spaced_caller_path(self):
+        """调用方 PATH 的第二项换成带空格的目录。返回（报错该截到第几个字, 另外要查的那一段）。
+
+        截在带空格那一项后面一点：空格后面的半截目录名、下一项的开头都还留在回显里。
+        """
+        tail = os.path.join("Support", "orc-tools", "bin")
+        spaced = str(self.root / ("Application " + tail))
+        self.set_caller_path([self.path_front, spaced, *self.host_path, self.path_back])
+        shown = "PATH=" + os.pathsep.join([str(self.box.shim), self.path_front, spaced])
+        return len(shown) + 7, ("带空格那一项空格后面的半截", tail)
+
+    def assert_stopped_without_path(self, outcome, kind, *more):
+        """开窗口这一步没成：试过一次带拦截的 `herdr <kind> create`，输出里没有 PATH 的值，退出码不是 0，没有接着起领队。"""
+        attempts = outcome.herdr.calls_of(kind, "create")
+        self.assertEqual(len(attempts), 1, f"应当试过一次带拦截的 herdr {kind} create")
+        self.assert_guarded(attempts[0])  # 命令行里确实有 PATH
+        self.assert_no_path_value(outcome.text, *more)
+        self.assertIsNone(outcome.uncaught, f"herdr {kind} create 没成要报成一句话，不能让异常一路冒出去")
+        self.assertNotEqual(outcome.code, 0, f"herdr {kind} create 没成，不能算启动成功")
+        later = [masked(argv) for argv in outcome.herdr.launches() if argv is not attempts[0]]
+        self.assertEqual(later, [], f"herdr {kind} create 没成，不该再开窗口、起领队或发提示词")
+        self.assertTrue(outcome.text.strip(), "要说出是哪一步没成")
+
+    def test_clipped_echo_from_tab_create_does_not_print_path(self):
+        """`herdr tab create` 失败，报错把带 PATH 的参数截短了回显，PATH 里有带空格的目录：输出里没有 PATH 的值。"""
+        project = self.guarded_tab_site()
+        keep, piece = self.spaced_caller_path()
+        self.herdr.clipped[("tab", "create")] = keep
+        self.assert_stopped_without_path(self.lead(project), "tab", piece)
+
+    def test_clipped_echo_from_workspace_create_does_not_print_path(self):
+        """`herdr workspace create` 失败，报错把带 PATH 的参数截短了回显，PATH 里有带空格的目录：输出里没有 PATH 的值。"""
+        project = self.guarded_workspace_site()
+        keep, piece = self.spaced_caller_path()
+        self.herdr.clipped[("workspace", "create")] = keep
+        self.assert_stopped_without_path(self.lead(project), "workspace", piece)
+
+    def test_stuck_tab_create_does_not_print_path(self):
+        """`herdr tab create` 卡住到超时：不算启动成功，没有起领队，输出里没有 PATH 的值。"""
+        project = self.guarded_tab_site()
+        self.herdr.hanging.add(("tab", "create"))
+        self.assert_stopped_without_path(self.lead(project, uncaught=True), "tab")
+
+    def test_stuck_workspace_create_does_not_print_path(self):
+        """`herdr workspace create` 卡住到超时：不算启动成功，没有起领队，输出里没有 PATH 的值。"""
+        project = self.guarded_workspace_site()
+        self.herdr.hanging.add(("workspace", "create"))
+        self.assert_stopped_without_path(self.lead(project, uncaught=True), "workspace")
 
 
 class ProjectFilesUntouchedTest(LeadGuardCase):
