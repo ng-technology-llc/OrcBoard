@@ -431,6 +431,85 @@ class RealGitleaksPushTest(GateTestCase):
         self.assertReportsHit(res, "ops/release.env", 2)
         self.assertNoSecret(res, token)
 
+    def parents(self, repo, rev="HEAD"):
+        return self.git(repo, "rev-list", "--parents", "-n", "1", rev).stdout.split()[1:]
+
+    def diverge(self, work, side_files, main_files):
+        """从 main 现在的提交分出 side 分支，两边各提交一次，停在 main 上；返回分叉点。"""
+        base = self.head(work)
+        self.branch_commit(work, "side", base, side_files, "side work")
+        for rel, content in main_files.items():
+            self.write(work, rel, content)
+        self.commit(work, "main work")
+        return base
+
+    def merge_side_adding_a_file(self, tag, token):
+        """把 side 合进 main，合并提交里另外新加 ops/merged.env（第 2 行是 BOT_PAT）；返回（仓库，分叉点，合并提交）。"""
+        work, _ = self.make_push_world(tag)
+        base = self.diverge(work, {"docs/guide.md": "# guide\n\n- install\n- run\n"},
+                            {"README.md": "# demo service\n\nMain keeps moving.\n"})
+        self.git(work, "merge", "-q", "--no-ff", "--no-commit", "side")
+        self.write(work, "ops/merged.env", f"CHANNEL=beta\nBOT_PAT={token}\nREGION=eu\n")
+        merge = self.commit(work, "merge side")
+        self.assertEqual(len(self.parents(work)), 2, "夹具不对：这不是合并提交")
+        return work, base, merge
+
+    def merge_side_resolving_a_conflict(self, tag, token):
+        """两边都改了 config/deploy.env 的同一行，合并冲突；解决冲突时写下整份文件（第 12 行是 GITHUB_PAT）；
+        返回（仓库，分叉点，合并提交）。"""
+        work, _ = self.make_push_world(tag)
+        base = self.diverge(work, {LEAK_FILE: env_text(workers="6")}, {LEAK_FILE: env_text(workers="8")})
+        merged = self.git(work, "merge", "--no-ff", "side", check=False)
+        self.assertNotEqual(merged.returncode, 0, "夹具不对：两边改了同一行，合并应当冲突")
+        self.assertEqual(self.git(work, "diff", "--name-only", "--diff-filter=U").stdout.split(), [LEAK_FILE],
+                         "夹具不对：冲突的文件不是 config/deploy.env")
+        self.write(work, LEAK_FILE, env_text(token, workers="7"))
+        merge = self.commit(work, "merge side")
+        self.assertEqual(len(self.parents(work)), 2, "夹具不对：这不是合并提交")
+        return work, base, merge
+
+    def test_secret_brought_in_by_a_merge_commit_blocks_the_push(self):
+        """验收（带假密钥的提交推往 GitHub 地址被拦）：假密钥由合并提交本身带进来时一样拦（PR #4 首轮评审）。
+        合并时新加一个文件、解决冲突时写进冲突的文件，各一例；同样的冲突干净地解决则放行，作对照。"""
+        with self.subTest("合并时新加一个带假密钥的文件"):
+            token = fake_token()
+            work, base, merge = self.merge_side_adding_a_file("-add", token)
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", merge, "refs/heads/main", base)))
+            self.assertReportsHit(res, "ops/merged.env", 2)
+            self.assertNoSecret(res, token)
+        with self.subTest("解决冲突时把假密钥写进冲突的文件"):
+            token = fake_token()
+            work, base, merge = self.merge_side_resolving_a_conflict("-conflict", token)
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", merge, "refs/heads/main", base)))
+            self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+            self.assertNoSecret(res, token)
+        with self.subTest("对照：同样的冲突干净地解决，放行"):
+            work, base, merge = self.merge_side_resolving_a_conflict("-resolved", "")
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", merge, "refs/heads/main", base)))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_clean_merge_does_not_rescan_what_the_destination_already_has(self):
+        """不变式（只读将要推送的内容）：旁支上有一个目的地早已有的带假密钥的提交（闸出现以前推上去的），把旁支干净地
+        合进 main 后推送，放行。合并提交只扫它自己带进来的内容，不把旁支的旧内容再报一遍。"""
+        work, bare = self.make_push_world()
+        base = self.head(work)
+        token = fake_token()
+        self.branch_commit(work, "side", base, {"ops/legacy.env": f"MODE=legacy\nLEGACY_PAT={token}\n"},
+                           "legacy settings")
+        self.push_direct(work, bare, "side")
+        self.write(work, "README.md", "# demo service\n\nMain keeps moving.\n")
+        self.commit(work, "extend readme")
+        self.git(work, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+        merge = self.head(work)
+        self.assertEqual(len(self.parents(work)), 2, "夹具不对：这不是合并提交")
+        res = self.run_gate(work, "push", GITHUB_HTTPS,
+                            stdin=push_rows(("refs/heads/main", merge, "refs/heads/main", base)))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNoSecret(res, token)
+
     def test_commits_the_destination_already_has_are_not_scanned_again(self):
         """不变式（只读将要推送的内容）：目的地早已有一个带假密钥的提交（闸出现以前推上去的），在它上面推干净的提交放行，
         更新已有分支和新开分支都一样。"""
