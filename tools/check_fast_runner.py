@@ -38,6 +38,7 @@ FILE_TEST_ALIASES = {
     "common/beats.py": ["tests/test_liveness.py", "tests/test_health_api.py"],
     "jobs/liveness.py": ["tests/test_liveness.py"],
     "web/health.py": ["tests/test_health_api.py"],
+    "orcboard": ["tests/test_orcboard_lead_guard.py"],
 }
 
 # ── 公共模块：改了它时要跑的测试文件集合 ──────────────────────────
