@@ -110,6 +110,13 @@ jobs:
       - name: Install lsof when it is missing
         if: ${{ github.event.inputs.report_run == '' }}
         run: command -v lsof || { sudo apt-get update -q && sudo apt-get install -y -q lsof; }
+      # 密钥闸单元测试（tests/test_secret_gate.py，#1）需要固定版本的 gitleaks；
+      # tools/check.sh 会把 HOME 换到临时目录，靠 ORCBOARD_GITLEAKS 把装好的路径传进测试。
+      - name: Install the pinned gitleaks
+        if: ${{ github.event.inputs.report_run == '' }}
+        run: |
+          gitleaks_path=$(python3 tools/get_gitleaks.py)
+          echo "ORCBOARD_GITLEAKS=$gitleaks_path" >> "$GITHUB_ENV"
       - name: Run checks
         if: ${{ github.event.inputs.report_run == '' }}
         env:

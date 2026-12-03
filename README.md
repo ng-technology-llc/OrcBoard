@@ -21,10 +21,13 @@ OrcBoard 是配合 Herdr 使用的本地看板，按工作区汇总所有正在�
 公开版暂不带测试：`./tools/check.sh` 遇到没有测试的组会打印「没有测试，跳过」，只跑其余检查。
 
 ```bash
-git config core.hooksPath .githooks   # 每次克隆运行一次，启用提交前快检
+git config core.hooksPath .githooks   # 每次克隆运行一次，启用提交前检查
+python3 tools/get_gitleaks.py         # 每次克隆运行一次，安装固定版本的 gitleaks
 ./tools/check.sh                      # 运行完整检查（同 CI）
 python3 -m unittest discover -s tests # 加了测试以后再用，现在没有测试可跑（Python 3.12 起退出码 5）
 ```
+
+新克隆除了设 `core.hooksPath`，还要跑一次 `python3 tools/get_gitleaks.py`，否则提交和推往 GitHub 时会被密钥闸拦截。
 
 前端检查可在 `ui/` 目录运行 `npm run check`。
 
