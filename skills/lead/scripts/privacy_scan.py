@@ -2,7 +2,7 @@
 """隐私扫描与批量替换（issue #2751）。提交前、推送前、合入前、发评论前、公开前都调这一处。
 
 子命令：
-  tree [路径…]      扫受版本控制的文件和文件名（读工作树里的内容）；`--strict` 有命中退出 1
+  tree [路径…]      扫受版本控制的文件和文件名（读工作树里的内容）；有命中退出 1（仍接受 `--strict`，带不带一样）
   text              扫标准输入
   commits [修订…]   扫一段提交：说明、作者和提交人邮箱、引用名、每个提交新增的行（含后来又删掉的）
   rewrite --map F   按对照表 {"旧词": "新词"} 整词替换，可重复跑；只有这个子命令写文件
@@ -697,7 +697,7 @@ def build_parser() -> Parser:
         return sub
 
     tree = command("tree", "扫受版本控制的文件和文件名")
-    tree.add_argument("--strict", action="store_true", help="有命中退出 1")
+    tree.add_argument("--strict", action="store_true", help="兼容保留：带不带结果一样，有命中都退出 1")
     tree.add_argument("paths", nargs="*", help="只扫这些路径（git 路径写法）")
     command("text", "扫标准输入")
     commits = command("commits", "扫一段提交")
@@ -750,7 +750,7 @@ def run(argv: list[str]) -> int:
             if data is not None and not is_binary(data):
                 report.add_text(data.decode("utf-8", "replace"), where, Path(name).suffix.lower())
     report.show(args.counts, classes)
-    return 1 if report.rows and (args.command != "tree" or args.strict) else 0
+    return 1 if report.rows else 0
 
 
 def main() -> int:

@@ -1,7 +1,12 @@
 #!/bin/sh
-# Privacy gate for the commits about to be pushed to GitHub (#2760); other destinations pass straight through.
+# Privacy and secret gates for the commits about to be pushed to GitHub (#2760, #1); other destinations pass straight through.
 # git gives: $1 remote name, $2 push address, stdin "<local ref> <local sha> <remote ref> <remote sha>" per ref.
 # Enabled once per clone with: git config core.hooksPath .githooks
 set -e
 cd "$(git rev-parse --show-toplevel)"
-exec python3 -I tools/privacy_gate.py push "$2"
+TMP_BASE="${TMPDIR:-/tmp}"
+refs_file=$(mktemp "${TMP_BASE%/}/orcboard-pre-push.XXXXXX")
+trap 'rm -f "$refs_file"' EXIT HUP INT TERM
+cat > "$refs_file"
+python3 -I tools/privacy_gate.py push "$2" < "$refs_file"
+python3 -I tools/secret_gate.py push "$2" < "$refs_file"

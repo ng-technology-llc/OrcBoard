@@ -1,0 +1,5 @@
+# OrcBoard gitleaks 配置：沿用 gitleaks 自带默认规则。
+# 放行项只按路径或按规则加，且每条须写明理由。
+
+[extend]
+useDefault = true

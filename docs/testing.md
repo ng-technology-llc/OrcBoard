@@ -70,7 +70,7 @@ ruff 只开会导致出错的规则（`pyproject.toml` 的 `[tool.ruff.lint]`：
 
 ## 7. 提交时的隐私闸（`tools/privacy_gate.py`，#2756）
 
-提交前钩子（`.githooks/pre-commit`）先跑 `tools/privacy_gate.py` 扫受版本控制的文件，再跑快检；只改文档的提交也跑。提交说明钩子（`.githooks/commit-msg`）查提交说明、分支名，以及作者和提交人邮箱。扫描本身由 `skills/lead/scripts/privacy_scan.py` 做，输出只有类别、位置和规则序号，不带命中的值。
+提交前钩子（`.githooks/pre-commit`）依次跑隐私闸（`tools/privacy_gate.py`）、密钥闸（`tools/secret_gate.py`）和快检（`tools/check-fast.sh`）；只改文档的提交也跑前两道闸。新克隆除了设 `core.hooksPath`，还要跑一次 `python3 tools/get_gitleaks.py` 安装固定版本的 gitleaks。提交说明钩子（`.githooks/commit-msg`）查提交说明、分支名，以及作者和提交人邮箱。扫描本身由 `skills/lead/scripts/privacy_scan.py` 做，输出只有类别、位置和规则序号，不带命中的值。
 
 - **两个模式**：`tools/privacy_gate.py` 顶部的 `CONTENT_MODE` 管文件内容和提交新增的行，`TEXT_MODE` 管提交说明、分支名和标签名，两个都是 `block`（有命中就拦）；改成 `report` 就只打印各类条数，不拦。
 - **邮箱**：作者和提交人邮箱只有 `users.noreply.github.com` 或本地部分是 `noreply` 才放行，旧仓库也一样。查一段提交（`privacy_gate.py commits <范围> --dest <去处>`）时，去处归一化成「组织/仓库」后整段的 sha256 等于 `LEGACY_REPO_SHA256` 才不查邮箱；不看检出的 `origin`。
