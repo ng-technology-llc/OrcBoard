@@ -9,3 +9,60 @@ tools/drive/
 /ci-pools.json
 /privacy-*.json
 /corpus-*
+
+# 放密码和令牌的本机设置
+.env
+.env.*
+.envrc
+.npmrc
+secrets.json
+credentials.json
+
+# 密钥和证书
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+
+# 对话记录、数据库、导出的数据
+*.jsonl
+*.sqlite
+*.sqlite3
+*.db
+*.sql
+
+# 日志
+*.log
+logs/
+
+# Python 的环境和缓存
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage/
+
+# 编辑器、打补丁、临时目录留下的
+.idea/
+.vscode/
+*.swp
+*.bak
+*.orig
+*.rej
+*.tmp
+tmp/
+.cache/
+
+# 页面工具在别的目录里跑出来的东西
+node_modules/
+test-results/
+playwright-report/
+.vite/
+*.tsbuildinfo
