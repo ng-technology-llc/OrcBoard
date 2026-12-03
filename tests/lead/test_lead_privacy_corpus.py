@@ -4,6 +4,10 @@
 程序现造，不从任何真实记录里抄；句子取自 skills/lead/privacy-fiction/base.txt。HOME 指到临时目录，不读本机的
 放行表。要打桩的几条（写文件那一步出错、看临时文件的权限、内部错误）由子进程里的 DRIVER 先打桩，再照命令行
 原样跑脚本，所以不依赖脚本里的函数叫什么。
+
+issue #20 起摘录只收交办人自己打的字：「只收交办人自己打的字」那一节以下的几组，照那张单的验收逐条写。那几组的
+语料一份里有好几份对话，每份对话的记录原样写进去；约定文件用不了的那几条，把脚本和约定文件拷到临时目录里跑，
+不动检出里的那两份约定文件。
 """
 from __future__ import annotations
 
@@ -17,7 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -741,6 +745,538 @@ class UnchangedTest(CorpusCase):
             elif isinstance(node, ast.ImportFrom) and node.level == 0:
                 names.add((node.module or "").split(".")[0])
         self.assertEqual(sorted(names - set(sys.stdlib_module_names) - {"privacy_scan"}), [])
+
+
+# ---------- 只收交办人自己打的字（issue #20） ----------
+
+SCRIPTS_DIR = SCRIPT.parent
+CONTRACT_DIR = SCRIPTS_DIR.parent / "contract"  # 领队工具自带的那份约定：装到别处时带的是它
+SCHEMA_IN_CONTRACT = Path("docs", "contract", "schemas", "board-message.schema.json")
+EXAMPLES = CONTRACT_DIR / "docs" / "contract" / "examples" / "board-message.json"
+NEEDED = ("auto", "lead_skill_message", "recommendation_request", "reserved_prefix", "answer_numbered",
+          "answer_quoted")  # 做法 3、4、6 要用的几种
+
+HEAD = 400  # 脚本里的 DISPATCH_HEAD：一条消息只看开头这么多个字符
+MARK = "Read and follow"  # 脚本里的 DISPATCH_MARK：派工固定模板开头那句英文
+BRIEFS = "/srv/tools/skills/lead/briefs"  # 领队任务书所在的目录（虚构的安装位置）
+TEMPLATE = (f"{MARK} {BRIEFS}/implement.md exactly. Parameters: ISSUE=12 BRANCH=issue-12 "
+            "WORKTREE=/srv/worktrees/inventory-12 TARGET=dev.")
+ASK_AGAIN = "请按 grilling 格式重问这道题，给推荐答案和理由。"  # 约定里「请补推荐」固定的后半句
+RELAYED = "Another Claude session sent a message:"  # 别的会话转来的话固定的外壳
+RELAYED_NOTE = f'{RELAYED}\n<session-note from="tea-ledger">\n{NOT_SAID}\n</session-note>'
+SEVEN = ("程序", "领队", "通知", "来自", "转告", "转达", "lead")  # 方括号标题里有其中之一才算通知
+# 输出里不许出现的：这几种消息固定的开头。句子本身由 assert_no_content 照 ROWS 查。
+OPENINGS = (MARK, "skills/lead/briefs", "TAKEOVER", "HANDOVER", "RESUME", RELAYED, "grilling", "看守程序",
+            "看板自动消息", "库房自动消息")
+
+FOLLOW = [LONG[10], LONG[11]]  # 跟进的两句平常话
+MORE = LONG[12:]  # 其余够长的句子，哪条测试要用就按下标取
+PREAMBLE = "，".join(SHORT * 2)  # 一长串平常话，没有换行：垫在一条消息前面，把后面的字推到要的位置上
+if len(MORE) < 15 or len(PREAMBLE) < HEAD + 50 or len(plain("".join(MORE))) < 80:
+    raise RuntimeError("skills/lead/privacy-fiction/base.txt 里的句子不够 issue #20 这几组测试用")
+
+
+class Tally(NamedTuple):
+    """build 打的数：合计那一行的有效消息，和它后面三行里的 <a> 到 <h>。"""
+
+    kept: int  # 合计行的有效消息
+    whole: int  # <a> 整份不收的对话
+    inside: int  # <b> 这些对话里本来会收的消息
+    dropped: int  # <c> 不收的几处，是 <d> 到 <g> 的和
+    brief: int  # <d> 任务书路径（数消息）
+    contract: int  # <e> 按约定（数文字块）
+    bracket: int  # <f> 方括号标题（数文字块）
+    relayed: int  # <g> 别的会话转来（数文字块）
+    answers: int  # <h> 只收回答的回执（数文字块）
+
+
+def tally_of(kept: int, *, whole: int = 0, inside: int = 0, brief: int = 0, contract: int = 0, bracket: int = 0,
+             relayed: int = 0, answers: int = 0) -> Tally:
+    """造的数据该打出来的数；没写的都是 0。"""
+    return Tally(kept, whole, inside, brief + contract + bracket + relayed, brief, contract, bracket, relayed, answers)
+
+
+KEPT_COUNT = re.compile(r"有效消息 (\d+) 条")
+# 单子上的三行，一字不差，占位的地方只有数字。
+TALLY_LINES = (
+    ("整份不收的对话 <a> 份，里面本来会收的消息 <b> 条",
+     re.compile(r"整份不收的对话 (\d+) 份，里面本来会收的消息 (\d+) 条")),
+    ("不收的 <c> 处：任务书路径 <d>，按约定 <e>，方括号标题 <f>，别的会话转来 <g>",
+     re.compile(r"不收的 (\d+) 处：任务书路径 (\d+)，按约定 (\d+)，方括号标题 (\d+)，别的会话转来 (\d+)")),
+    ("只收回答的回执 <h> 条", re.compile(r"只收回答的回执 (\d+) 条")),
+)
+
+
+def contract_defs() -> dict[str, dict]:
+    """约定文件里的各种写法（检出里领队工具自带的那一份）。只拿来核对夹具的形状。"""
+    return json.loads((CONTRACT_DIR / SCHEMA_IN_CONTRACT).read_text(encoding="utf-8"))["$defs"]
+
+
+def not_typed(body: str) -> dict[str, tuple[str, str]]:
+    """约定里不是交办人打的六种，各一条：名字 -> (约定里它的写法, 一条这样的消息)。body 是消息里带的那句话。"""
+    defs = contract_defs()
+    lead = {entry["title"]: entry["pattern"] for entry in defs["lead_skill_message"]["anyOf"]}
+    return {
+        "自动消息": (defs["auto"]["pattern"], f"【看板自动消息】{body}"),
+        "接班": (lead["接班"], f"TAKEOVER lead-tool-shelf {body}"),
+        "恢复": (lead["恢复"], f"RESUME：{body}"),
+        "别的领队的话": (lead["别的领队的话"], f"来自 tea-ledger 领队：{body}"),
+        "通知": (lead["通知"], f"来自 tool-shelf 的通知（{body}）"),
+        "请补推荐": (defs["recommendation_request"]["pattern"], f"回答 Q13「{body}」：{ASK_AGAIN}"),
+    }
+
+
+def everyday() -> list[str]:
+    """一份平常的对话：两句平常话，中间一句助手的回话。"""
+    return [record(EVERYDAY[0]), reply(REPLY), record(EVERYDAY[1])]
+
+
+def talk(*contents: object) -> list[str]:
+    """一份对话：每项内容（字符串或文字块列表）一条用户记录，后面各跟一句助手的回话。"""
+    return [line for content in contents for line in (record(content), reply(REPLY))]
+
+
+def corpus_of(root: Path, *conversations: list[str]) -> Path:
+    """一份语料：六个结构化文件，加给定的几份对话；每份对话的记录原样写进去，不另加别的。"""
+    root.mkdir(parents=True)
+    for name, text in structured_files().items():
+        (root / name).write_text(text, encoding="utf-8")
+    folder = root / "projects" / "-srv-inventory"
+    folder.mkdir(parents=True)
+    for number, lines in enumerate(conversations, 1):
+        (folder / f"5b0c1d2e-0000-4000-8000-{number:012d}.jsonl").write_text(
+            "".join(f"{line}\n" for line in lines), encoding="utf-8")
+    return root
+
+
+def run_copy(script: Path, *args: str) -> Run:
+    """跑一次拷到别处的脚本，环境和 run_script 一样。"""
+    res = subprocess.run([sys.executable, "-I", str(script), *args], env=child_env(), cwd=World.tmp,
+                         capture_output=True, timeout=TIMEOUT)
+    return Run(res.returncode, res.stdout.decode("utf-8", "backslashreplace"),
+               res.stderr.decode("utf-8", "backslashreplace"))
+
+
+class OwnWordsCase(CorpusCase):
+    """issue #20 的几组共用：一份语料里好几份对话，另带一份平常的对话；看摘录，也看 build 打的数。"""
+
+    def source(self, *conversations: list[str]) -> Path:
+        self.corpora += 1
+        return corpus_of(self.dir / f"corpus-{self.corpora}", everyday(), *conversations)
+
+    def tally(self, run: Run) -> Tally:
+        """从 build 的输出里读出那几个数。三行要一字不差、只有数字、挨在一起，打在合计那一行后面。"""
+        lines = run.out.splitlines()
+        totals = [at for at, line in enumerate(lines) if line.startswith("合计 ")]
+        self.assertEqual(len(totals), 1, "build 的统计里要有合计那一行，而且只有一行")
+        kept = KEPT_COUNT.search(lines[totals[0]])
+        self.assertIsNotNone(kept, "合计那一行里读不出有效消息的条数")
+        numbers, places = [int(kept[1])], []
+        for shape, pattern in TALLY_LINES:
+            found = [(at, match) for at, line in enumerate(lines) if (match := pattern.fullmatch(line))]
+            self.assertEqual(len(found), 1, f"build 的统计里要有这样一行（只有数字，正好一行）：{shape}")
+            places.append(found[0][0])
+            numbers += [int(value) for value in found[0][1].groups()]
+        self.assertGreater(places[0], totals[0], "这三行要打在合计那一行后面")
+        self.assertEqual(places, list(range(places[0], places[0] + 3)), "这三行要挨在一起，照单子上的顺序")
+        return Tally(*numbers)
+
+    def expect(self, conversations: list[list[str]], kept: list[str], **counts: int) -> Run:
+        """这几份对话建摘录：除了那两句平常话，收下的消息正好是 kept；打的数对得上 counts（没写的都是 0）。"""
+        run = self.build(self.source(*conversations))
+        self.assertEqual(run.code, 0, f"build 没成：{run.err}")
+        self.assert_no_content(run, *OPENINGS)
+        self.assertEqual(self.hidden(), [], "摘录所在的目录里留下了临时文件")
+        with self.subTest(看="摘录"):
+            self.assertEqual(sorted(self.messages()), sorted([*EVERYDAY, *kept]), "摘录里收下的消息不对")
+        with self.subTest(看="统计"):
+            self.assertEqual(self.tally(run), tally_of(len(EVERYDAY) + len(kept), **counts),
+                             "build 打的数和造的数据对不上")
+        return run
+
+
+class DispatchedConversationTest(OwnWordsCase):
+    """做法 1、2：第一条消息是派工固定模板的对话整份不收；只在开头提到领队任务书路径的，只丢那一条。"""
+
+    def test_conversation_opened_by_the_template_is_left_out_whole(self) -> None:
+        """验收 1：第一条消息以固定模板开头，后面两条跟进不带；三条都不收，仓库里含跟进那句话的文件不命中。
+        对照：同样两条跟进放在第一条是平常话的对话里，照收，命中。"""
+        repo = self.repo({"notes/follow-up.md": ["# follow-up notes", f"- {FOLLOW[0]}", f"- {FOLLOW[1]}",
+                                                 "- see you on Wednesday"]})
+        both = ["corpus notes/follow-up.md:2", "corpus notes/follow-up.md:3"]
+        cases = (
+            ("第一条是固定模板", TEMPLATE, [], {"whole": 1, "inside": 2}, [], 0),
+            ("第一条是固定模板，写成文字块", blocks(TEMPLATE), [], {"whole": 1, "inside": 2}, [], 0),
+            ("对照：第一条是平常话", SAID, [SAID, *FOLLOW], {}, both, 1),
+        )
+        for name, first, kept, counts, hits, code in cases:
+            with self.subTest(name):
+                self.expect([talk(first, *FOLLOW)], kept, **counts)
+                checked = self.check(repo)
+                self.assert_no_content(checked)
+                with self.subTest(看="比对"):
+                    self.assertEqual([line for line in checked.out.splitlines() if line.startswith("corpus ")], hits,
+                                     f"仓库里含跟进那句话的文件，命中的行不对：{checked.err}")
+                    self.assertEqual(checked.code, code)
+
+    def test_template_past_the_opening_characters_does_not_mark_the_conversation(self) -> None:
+        """验收 2：模板那句英文出现在第一条消息开头 DISPATCH_HEAD 个字符之后，不算派给干活窗口的对话，照现在的
+        规矩收。整句英文落在这之内（不在最开头）的算。"""
+        cases = (
+            ("整句英文正好落在开头的字符之内", HEAD - len(MARK), True),
+            ("英文跨在界上，最后一个字母出了界", HEAD - len(MARK) + 1, False),
+            ("英文从界外开始", HEAD, False),
+        )
+        for name, start, dispatched in cases:
+            with self.subTest(name):
+                first = f"{PREAMBLE[:start]}{TEMPLATE}"
+                self.assertEqual(first.index(MARK), start, "夹具：那句英文没落在要的位置上")
+                if dispatched:
+                    self.expect([talk(first, *FOLLOW)], [], whole=1, inside=2)
+                else:
+                    self.expect([talk(first, *FOLLOW)], [first, *FOLLOW])
+
+    def test_records_that_do_not_count_do_not_hide_the_template(self) -> None:
+        """验收 3：对话开头先有不算数的记录（isMeta、isSidechain、压缩摘要、工具结果各一条），然后才是模板开头的
+        消息，仍算派给干活窗口的对话。"""
+        tool = record([{"type": "tool_result", "tool_use_id": "toolu_01", "content": NOT_SAID_TOO},
+                       {"type": "text", "text": PASTED}])
+        skipped = {"isMeta": record(NOT_SAID, isMeta=True), "isSidechain": record(NOT_SAID_EITHER, isSidechain=True),
+                   "压缩摘要": summary(PASTED_TOO), "工具结果": tool}
+        spaced = json.dumps(json.loads(tool), ensure_ascii=False)  # 同一条工具结果，JSON 里带空格的写法
+        self.assertIn('"type": "tool_result"', spaced)
+        cases = (*((f"前面只有{name}", [line]) for name, line in skipped.items()),
+                 ("前面只有工具结果，带空格的写法", [spaced]),
+                 ("前面四种各一条", list(skipped.values())))
+        for name, before in cases:
+            with self.subTest(name):
+                self.expect([[*before, reply(REPLY), *talk(TEMPLATE, *FOLLOW)]], [], whole=1, inside=2)
+
+    def test_message_naming_a_lead_brief_is_left_out_alone(self) -> None:
+        """验收 4 之一、做法 2：一条消息开头提到领队任务书的路径，只有这一条不收，后面的平常话照收，不许整份不收。"""
+        mention = f"把 `skills/lead/briefs/plan-review.md` 第三节改一下，{SAID}"
+        cases = (
+            ("第一句提到一份任务书", [mention, *FOLLOW], FOLLOW),
+            ("后面的消息提到任务书", [FOLLOW[0], mention, FOLLOW[1]], FOLLOW),
+            ("不用模板的派工提示：你是", [f"你是这张单的评审，按 {BRIEFS}/review.md 做，ISSUE=12。{NOT_SAID}", *FOLLOW],
+             FOLLOW),
+            ("不用模板的派工提示：Follow", [f"Follow {BRIEFS}/fixer.md. ISSUE=12 BRANCH=issue-12\n{NOT_SAID}", *FOLLOW],
+             FOLLOW),
+            ("不用模板的派工提示：ISSUE=", [f"ISSUE=12 BRANCH=issue-12，任务书是 {BRIEFS}/merge_main2.md\n{NOT_SAID}",
+                                  *FOLLOW], FOLLOW),
+        )
+        for name, contents, kept in cases:
+            with self.subTest(name):
+                self.expect([talk(*contents)], kept, brief=1)
+        with self.subTest("对照：路径在开头的字符之外"):
+            late = f"{PREAMBLE[:HEAD]}{BRIEFS}/review.md"
+            self.expect([talk(late, *FOLLOW)], [late, *FOLLOW])
+
+    def test_brief_named_under_another_directory_is_kept(self) -> None:
+        """验收 4 之二：第一句提到别的目录下的 briefs/<名字>.md（前面没有 skills/lead/），三条都照收。"""
+        cases = (
+            ("别的目录下的 briefs", f"把 docs/briefs/review.md 第三节改一下，{SAID}"),
+            ("只提到那个目录，后面没有文件名", f"skills/lead/briefs/ 这个目录先别动，{SAID}"),
+        )
+        for name, first in cases:
+            with self.subTest(name):
+                self.expect([talk(first, *FOLLOW)], [first, *FOLLOW])
+
+    def test_template_inside_a_closed_paste_does_not_mark_the_conversation(self) -> None:
+        """验收 4 之三：第一条是一句平常话加一个闭合的粘贴块，粘贴块里有模板那句英文和任务书路径；三条都照收，
+        粘贴块里的字不收。"""
+        paste = f"{OPEN_TAG}\n{TEMPLATE}\n{PASTED}\n{CLOSE_TAG}"
+        for name, first in (("平常话在前", f"{SAID}\n{paste}"), ("粘贴块在前", f"{paste}\n{SAID}")):
+            with self.subTest(name):
+                self.expect([talk(first, *FOLLOW)], [SAID, *FOLLOW])
+
+    def test_first_message_that_is_only_a_closed_paste_does_not_mark_the_conversation(self) -> None:
+        """验收 5：第一条整段是一个闭合的粘贴块（里面是固定模板），不算派给干活窗口的对话，后面的消息照收。"""
+        self.expect([talk(f"{OPEN_TAG}\n{TEMPLATE}\n{PASTED}\n{CLOSE_TAG}", *FOLLOW)], [*FOLLOW])
+
+
+class NotTypedByTheOwnerTest(OwnWordsCase):
+    """做法 3、4、5、7：按约定认得出的、方括号标题开头的通知、别的会话转来的，都不是交办人打的字，按文字块不收。"""
+
+    def test_messages_in_the_contract_forms_are_left_out(self) -> None:
+        """验收 6：约定里的六种（自动消息、接班、恢复、别的领队的话、通知、请补推荐）各一条，不收；把这些开头的字
+        放在一句话中间的，照收。"""
+        for name, (shape, text) in not_typed(NOT_SAID).items():
+            with self.subTest(name):
+                self.assertRegex(text, shape, "夹具：这一条不是约定里的写法")
+                self.expect([talk(SAID, text, SAID_TOO)], [SAID, SAID_TOO], contract=1)
+            with self.subTest(f"对照：{name}的开头在一句话中间"):
+                middle = f"{SAID_TOO}，{text}"
+                self.expect([talk(SAID, middle)], [SAID, middle])
+
+    def test_examples_that_ship_with_the_contract(self) -> None:
+        """验收 7：约定文件自带的例子（examples/board-message.json 的 valid，从 1 数）逐条喂进去，照单子上那张表。"""
+        keep, drop = object(), object()
+        table = {1: keep, 2: keep, 3: keep, 4: drop, 5: "A（取消）", 6: "是", 7: "A（取消）", 8: drop, 9: drop,
+                 10: keep, 11: drop, 12: drop, 13: drop, 14: drop}
+        examples = [row["value"] for row in json.loads(EXAMPLES.read_text(encoding="utf-8"))["valid"]]
+        self.assertEqual(len(examples), len(table), "约定文件的例子变了：这张表要照单子重新对")
+        for number, value in enumerate(examples, 1):
+            with self.subTest(例子=number):
+                if table[number] is keep:
+                    self.expect([talk(SAID, value)], [SAID, value])
+                elif table[number] is drop:
+                    self.expect([talk(SAID, value)], [SAID], contract=1)
+                else:  # 答题卡回执：题目不收，冒号后面的照收
+                    self.expect([talk(SAID, value)], [SAID, table[number]], answers=1)
+
+    def test_notice_under_a_bracketed_title_is_left_out(self) -> None:
+        """验收 8：方括号标题开头、标题里有那七个词之一的不收，七个词各一条，LEAD 大写的一条。对照都照收：
+        reserved_prefix 的三种开头；标题里没有那七个词的；右括号在第 61 位的（在第 60 位的不收）；两个括号之间
+        有换行的；左括号出现在句子中间的。"""
+        titles = {"程序": "看守程序", "领队": "tea-ledger 领队", "通知": "技能升级通知", "来自": "来自 tool-shelf",
+                  "转告": "代为转告", "转达": "代为转达", "lead": "tea-ledger lead", "LEAD": "TEA-LEDGER LEAD"}
+        for word, title in titles.items():
+            with self.subTest(标题里的词=word):
+                self.assertEqual([one for one in SEVEN if one in title.lower()], [word.lower()],
+                                 "夹具：标题里要正好有七个词里的这一个")
+                self.expect([talk(SAID, f"【{title}】{NOT_SAID}", SAID_TOO)], [SAID, SAID_TOO], bracket=1)
+
+        filler = plain("".join(MORE))  # 只有字：没有标点、换行、括号
+        for at, left_out in ((60, True), (61, False)):
+            with self.subTest(右括号的位置=at):
+                text = f"【{('看守程序' + filler)[:at - 1]}】{SAID}"
+                self.assertEqual(text.index("】"), at, "夹具：右括号没落在要的位置上")
+                self.expect([talk(text, SAID_TOO)], [SAID_TOO] if left_out else [text, SAID_TOO],
+                            bracket=int(left_out))
+
+        reserved = contract_defs()["reserved_prefix"]["pattern"]
+        controls = (
+            ("旧版看板加在话前面的开头：单聊", f"【看板 · 单聊】{SAID}", True),
+            ("旧版看板加在话前面的开头：群发", f"【看板 · 群发】{SAID}", True),
+            ("旧版看板加在话前面的开头：查询", f"【看板 · 查询】{SAID}", True),
+            ("标题里没有那七个词", f"【紧急】{SAID}", False),
+            ("两个括号之间有换行", f"【看守程序\n{NOT_SAID}】{SAID}", False),
+            ("左括号在句子中间", f"{SAID}【看守程序】{NOT_SAID}", False),
+        )
+        for name, text, is_reserved in controls:
+            with self.subTest(f"对照：{name}"):
+                if is_reserved:
+                    self.assertRegex(text, reserved, "夹具：这一条不是约定里 reserved_prefix 的写法")
+                self.expect([talk(text, SAID_TOO)], [text, SAID_TOO])
+
+    def test_message_relayed_from_another_session_is_left_out(self) -> None:
+        """验收 9：以 Another Claude session sent a message: 开头的不收；这句话出现在句子中间的照收。"""
+        with self.subTest("以这句话开头"):
+            self.expect([talk(SAID, RELAYED_NOTE, SAID_TOO)], [SAID, SAID_TOO], relayed=1)
+        with self.subTest("对照：这句话在句子中间"):
+            middle = f"{SAID} {RELAYED} {SAID_TOO}"
+            self.expect([talk(middle, FOLLOW[0])], [middle, FOLLOW[0]])
+
+    def test_ordinary_block_beside_a_program_notice_is_kept(self) -> None:
+        """验收 10、做法 7：一条记录有两个文字块，第一块是程序通知，第二块是平常话；第二块照收。"""
+        cases = (
+            ("方括号标题的通知", f"【看守程序】{NOT_SAID}", {"bracket": 1}),
+            ("看板自动消息", f"【看板自动消息】{NOT_SAID}", {"contract": 1}),
+            ("别的会话转来的话", RELAYED_NOTE, {"relayed": 1}),
+        )
+        for name, notice, counts in cases:
+            with self.subTest(name):
+                self.expect([talk(SAID, blocks(notice, SAID_TOO))], [SAID, SAID_TOO], **counts)
+
+
+class AnswerCardTest(OwnWordsCase):
+    """做法 6：答题卡回执里的题目是领队写的，不收；冒号后面的回答照收。"""
+
+    def test_question_is_cut_and_the_written_answer_kept(self) -> None:
+        """验收 11：自己写回答的回执，题目里的句子不进摘录，回答里的句子进摘录。有题号和没有题号的各一条；回答
+        有两行的一条，两行都进摘录。"""
+        defs = contract_defs()
+        cases = (
+            ("有题号", "answer_numbered", f"回答 Q7「{NOT_SAID}」：{SAID}", SAID),
+            ("没有题号", "answer_quoted", f"回答「{NOT_SAID}」：{SAID}", SAID),
+            ("回答有两行", "answer_numbered", f"回答 Q7「{NOT_SAID}」：{SAID}\n{SAID_TOO}", f"{SAID}\n{SAID_TOO}"),
+        )
+        for name, shape, text, answer in cases:
+            with self.subTest(name):
+                self.assertRegex(text, defs[shape]["pattern"], "夹具：这一条不是约定里回执的写法")
+                self.expect([talk(FOLLOW[0], text)], [FOLLOW[0], answer], answers=1)
+
+    def test_written_answer_that_ends_in_a_bracket_is_kept(self) -> None:
+        """验收 12：有题号、自己写的回答以全角括号结尾（形状对得上约定里选择题的回答），回答里的句子进摘录。"""
+        choice = contract_defs()["file_choice_answer"]
+        answer = f"{SHORT[13]}（{SAID}）"
+        text = f"回答 Q7「{NOT_SAID}」：{answer}"
+        self.assertRegex(text, choice["pattern"], "夹具：这一条的形状要对得上约定里选择题的回答")
+        self.assertNotRegex(text, choice["not"]["pattern"])
+        self.expect([talk(FOLLOW[0], text)], [FOLLOW[0], answer], answers=1)
+
+    def test_words_whose_first_closing_quote_is_not_followed_by_a_colon_are_kept_whole(self) -> None:
+        """验收 13：以「回答」加引号开头、但第一个右引号后面不是冒号的话（下一行又有一段引号加冒号），整条照收，
+        两句都进摘录；它不算只收回答的回执。"""
+        text = f"回答「{SHORT[3]}」那道题我想了想：{SAID}\n「{SHORT[10]}」：{SAID_TOO}"
+        self.assertRegex(text, contract_defs()["answer_quoted"]["pattern"], "夹具：这句话的形状要对得上没有题号的回执")
+        self.expect([talk(FOLLOW[0], text)], [FOLLOW[0], text])
+
+
+class TallyTest(OwnWordsCase):
+    """做法 8：build 在合计那一行后面多打三行，只有数字。"""
+
+    def test_numbers_match_the_conversations_that_were_made(self) -> None:
+        """验收 14：三行里的数和造的数据逐个对得上，合计行的「有效消息」也对得上；两份语料加在一起。
+        不变式：输出不带对话内容，语料只读。每个数都不一样，数错了地方看得出来。"""
+        own, lost = MORE[:12], MORE[12:15]  # 收下的句子；整份不收的对话里本来会收的句子
+        tool = record([{"type": "tool_result", "tool_use_id": "toolu_02", "content": NOT_SAID_TOO},
+                       {"type": "text", "text": PASTED}])
+        whole_text = f"回答「{SHORT[3]}」那道题我想了想：{own[9]}\n「{SHORT[10]}」：{own[10]}"
+        first = self.source(
+            talk(TEMPLATE, *FOLLOW),  # 整份不收：本来会收 2 条
+            talk(
+                own[0],
+                f"你是这张单的评审，按 {BRIEFS}/review.md 做，ISSUE=12。{NOT_SAID}",  # 任务书路径
+                f"【看板自动消息】{NOT_SAID}",  # 按约定
+                f"TAKEOVER lead-tool-shelf {NOT_SAID_TOO}",  # 按约定
+                f"RESUME：{NOT_SAID_EITHER}",  # 按约定
+                f"【看守程序】{NOT_SAID}",  # 方括号标题
+                f"【值守程序】{NOT_SAID_TOO}",  # 方括号标题
+                blocks(f"【tea-ledger 领队通知】{NOT_SAID_EITHER}", own[1]),  # 方括号标题；第二块照收
+                f"回答 Q7「{NOT_SAID}」：{own[2]}",  # 只收回答
+                f"回答「{NOT_SAID_TOO}」：{own[3]}",  # 只收回答
+                f"回答 Q5「{NOT_SAID_EITHER}」：A（{SHORT[13]}）",  # 只收回答（选择题的形状）
+                f"【紧急】{own[4]}",  # 照收
+                f"【看守程序】请按 {BRIEFS}/plan.md 重新派一次",  # 同时对得上方括号标题：算在前面那条（任务书路径）上
+            ),
+        )
+        second = self.source(
+            [record(NOT_SAID, isMeta=True),  # 不算数的记录在前，模板不在最开头：仍是整份不收，本来会收 3 条
+             *talk(f"ISSUE=14 这一张：{TEMPLATE}",
+                   f"【看守程序】{NOT_SAID}",  # 本来也不收
+                   f"回答 Q3「{NOT_SAID_TOO}」：{lost[0]}",  # 本来会收（回答）
+                   f"Follow {BRIEFS}/fixer.md. ISSUE=14",  # 本来也不收
+                   lost[1],  # 本来会收
+                   blocks(f"【看板自动消息】{NOT_SAID}", lost[2])),  # 本来会收（第二块）
+             tool],  # 本来也不收
+            talk(
+                own[5],
+                f"来自 tea-ledger 领队：{NOT_SAID}",  # 按约定
+                f"来自 tool-shelf 的通知（{NOT_SAID_TOO}）",  # 按约定
+                f"回答 Q13「{NOT_SAID_EITHER}」：{ASK_AGAIN}",  # 按约定：请补推荐不算回执
+                RELAYED_NOTE,  # 别的会话转来
+                blocks(f"【来自 tea-ledger 领队，不需要回我】{NOT_SAID}", f"【看板自动消息】{NOT_SAID_TOO}"),  # 两块各算各的
+                f"Follow {BRIEFS}/fixer.md. ISSUE=15 BRANCH=issue-15",  # 任务书路径
+                f"回答 Q8「{NOT_SAID}」：{own[6]}\n{own[7]}",  # 只收回答，两行
+                f"回答「{NOT_SAID_TOO}」：{SHORT[14]}",  # 只收回答
+                f"回答 Q9「{NOT_SAID_EITHER}」：{SHORT[15]}（{own[8]}）",  # 只收回答（括号结尾）
+                whole_text,  # 第一个右引号后面不是冒号：整条照收，不算回执
+                f"【看板 · 单聊】{own[11]}",  # 照收
+                f"{MARK} the checklist on the shelf door. {NOT_SAID}",  # 现行规矩不收（不是第一条）：哪一处都不算
+            ),
+        )
+        kept = [*EVERYDAY, *EVERYDAY, own[0], own[1], own[2], own[3], f"A（{SHORT[13]}）", f"【紧急】{own[4]}", own[5],
+                f"{own[6]}\n{own[7]}", SHORT[14], f"{SHORT[15]}（{own[8]}）", whole_text, f"【看板 · 单聊】{own[11]}"]
+        expected = tally_of(len(kept), whole=2, inside=5, brief=3, contract=7, bracket=4, relayed=1, answers=6)
+        self.assertEqual(len(set(expected)), len(expected), "夹具：每个数都要不一样")
+        before = snapshot(first), snapshot(second)
+
+        run = self.build(first, second)
+        self.assertEqual(run.code, 0, f"build 没成：{run.err}")
+        self.assert_no_content(run, *OPENINGS, "【", "值守程序")
+        self.assertEqual(self.hidden(), [], "摘录所在的目录里留下了临时文件")
+        self.assertEqual((snapshot(first), snapshot(second)), before, "build 动了语料目录")
+        with self.subTest(看="摘录"):
+            self.assertEqual(sorted(self.messages()), sorted(kept), "摘录里收下的消息不对")
+        with self.subTest(看="统计"):
+            self.assertEqual(self.tally(run), expected, "build 打的数和造的数据对不上")
+
+
+class ContractFileTest(OwnWordsCase):
+    """做法 3、9：写法从领队工具自带的那份约定文件里读；约定文件用不了就拒绝，不悄悄退回全都收。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.copies = 0
+
+    def skill_copy(self, change: Callable[[Path], None] | None = None) -> Path:
+        """领队工具装到别处的样子：scripts/ 里的脚本和 contract/ 各拷一份到临时目录（旁边没有检出，也就没有检出
+        根下那份约定）。change 拿到拷贝里约定文件的路径，改它或者删它。返回拷贝里的脚本。"""
+        self.copies += 1
+        skill = self.dir / f"skill-{self.copies}"
+        (skill / "scripts").mkdir(parents=True)
+        for path in SCRIPTS_DIR.glob("*.py"):
+            shutil.copy2(path, skill / "scripts" / path.name)
+        shutil.copytree(CONTRACT_DIR, skill / "contract", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if change:
+            change(skill / "contract" / SCHEMA_IN_CONTRACT)
+        return skill / "scripts" / SCRIPT.name
+
+    def build_copy(self, script: Path, source: Path) -> Run:
+        return run_copy(script, "build", "--from", str(source), "--out", str(self.extract))
+
+    @staticmethod
+    def rewrite(edit: Callable[[dict], object]) -> Callable[[Path], None]:
+        """改约定文件里的 JSON：edit 拿到 $defs，就地改。"""
+        def change(path: Path) -> None:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            edit(doc["$defs"])
+            path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return change
+
+    def test_forms_are_read_from_the_contract_copy_beside_the_scripts(self) -> None:
+        """同一规则的其他地方：看板和摘录两边都以约定文件为准，摘录读领队工具自带的那一份，写法不在程序里再抄一份。
+        把拷贝里的两种写法换掉，摘录跟着认新的、不再认旧的。"""
+        def swap(defs: dict) -> None:
+            defs["auto"]["pattern"] = r"^【库房自动消息】\S"
+            for entry in defs["lead_skill_message"]["anyOf"]:
+                if entry["title"] == "接班":
+                    entry["pattern"] = "^HANDOVER "
+
+        old = [f"【看板自动消息】{SAID}", f"TAKEOVER lead-tool-shelf {SAID_TOO}"]
+        new = [f"【库房自动消息】{NOT_SAID}", f"HANDOVER lead-tool-shelf {NOT_SAID_TOO}"]
+        source = self.source(talk(FOLLOW[0], *old, *new))
+        for name, change, kept in (("原样的约定：认旧的两种", None, new), ("换了写法的约定：认新的两种", self.rewrite(swap), old)):
+            with self.subTest(name):
+                run = self.build_copy(self.skill_copy(change), source)
+                self.assertEqual(run.code, 0, f"build 没成：{run.err}")
+                self.assert_no_content(run, *OPENINGS)
+                with self.subTest(看="摘录"):
+                    self.assertEqual(sorted(self.messages()), sorted([*EVERYDAY, FOLLOW[0], *kept]),
+                                     "摘录没有照拷贝里那份约定文件的写法认")
+                with self.subTest(看="统计"):
+                    self.assertEqual(self.tally(run), tally_of(len(EVERYDAY) + 1 + len(kept), contract=2),
+                                     "build 打的数和造的数据对不上")
+
+    def test_build_refuses_when_the_contract_file_cannot_be_used(self) -> None:
+        """验收 15、做法 9：约定文件缺失、不是合法的 JSON、缺要用的某一种：build 退出 2，输出是固定的那一行，
+        不产生摘录文件，目录里不留临时文件。语料里用不用得上这些写法都一样拒绝。"""
+        def cut(path: Path) -> None:
+            path.write_text(path.read_text(encoding="utf-8")[:200], encoding="utf-8")
+
+        def without(name: str) -> Callable[[Path], None]:
+            return self.rewrite(lambda defs: defs.pop(name))
+
+        broken = (("约定文件缺失", Path.unlink), ("不是合法的 JSON", cut),
+                  *((f"约定里缺 {name}", without(name)) for name in NEEDED))
+        sources = (self.source(talk(SAID, f"【看板自动消息】{NOT_SAID}", f"回答 Q7「{NOT_SAID_TOO}」：{SAID_TOO}")),
+                   self.source(talk(SAID, SAID_TOO)))
+        with self.subTest("对照：原样的约定文件，拷到别处照样建得出摘录"):
+            intact = self.skill_copy()
+            for source in sources:
+                run = self.build_copy(intact, source)
+                self.assertEqual(run.code, 0, f"build 没成：{run.err}")
+        self.extract.unlink(missing_ok=True)
+        for name, change in broken:
+            with self.subTest(name):
+                script = self.skill_copy(change)
+                reasons = []
+                for source in sources:
+                    run = self.build_copy(script, source)
+                    self.assertEqual(run.code, 2, f"{name}：build 要退出 2，不能悄悄退回全都收")
+                    self.assertEqual(run.out, "", "拒绝的时候不打印统计")
+                    self.assertEqual(len(run.err.splitlines()), 1, "只打印一行原因")
+                    self.assertTrue(run.err.startswith("privacy_corpus: "), "报错要带脚本自己的前缀")
+                    self.assertNotIn("内部错误", run.err, "要打印固定的原因，不是兜底的「内部错误」")
+                    self.assertNotIn("Traceback", run.err)
+                    self.assertIn("约定", run.err, "原因要说明是约定文件的事")
+                    self.assert_no_content(run, *OPENINGS)
+                    self.assertEqual(sorted(path.name for path in self.private.iterdir()), [],
+                                     "不产生摘录文件，目录里也不留临时文件")
+                    reasons.append(run.err)
+                self.assertEqual(reasons[0], reasons[1], "同一种毛病打印的那一行是固定的，不随语料变")
 
 
 if __name__ == "__main__":
