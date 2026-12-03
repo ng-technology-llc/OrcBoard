@@ -15,6 +15,10 @@ secrets 任务和 lead-slow 任务里装 gitleaks 的那一步。只写验收和
 
 假密钥都在运行时拼出来：本文件的文本里没有能被 gitleaks 或 GitHub 推送拦截认出的整串
 （RealGitleaksSelfCheckTest 用被测的脚本自己核对）。
+
+#31 以后密钥检查不认文件里自带的放行记号和放行清单（.gitleaksignore），放行只认 .gitleaks.toml：tree、refs、range
+三个入口的用例在「不认文件里自带的放行记号和放行清单（#31）」一节，提交前、推送前两个入口的在 tests/test_secret_gate.py。
+那一节里今天不通过的用例都用真 gitleaks；标着「保持」的今天就通过，是实现不许改坏的现有行为。
 """
 
 import ast
@@ -883,6 +887,535 @@ class TreeExportTest(StubbedSweepTestCase):
                 self.assertEqual(calls[0]["files"], tracked, "交给 gitleaks 的不是正好那些受版本控制的文件")
                 self.assertFalse(target.exists(), "扫完临时目录还留着")
                 self.assertScratchEmpty(f"替身 {mode}")
+
+
+# ═══ 不认文件里自带的放行记号和放行清单（#31） ═══════════════════════════════════════
+#
+# gitleaks 自己带两种「放行」，写的人不用经过任何人就能用：密钥那一行写上行内放行记号；gitleaks 运行的那个目录根下
+# 放一份 .gitleaksignore。#31 以后两种都不认：
+# - 每一次调 gitleaks 都带 --ignore-gitleaks-allow；
+# - gitleaks 将要运行的那个目录根下有名叫 .gitleaksignore 的东西（普通文件、空文件、目录、符号链接都算），就不调
+#   gitleaks，按「跑不成」退出 2，只打印一行固定的原因。
+# 放行的唯一办法是 .gitleaks.toml 里的放行项。提交前、推送前两个入口的用例在 tests/test_secret_gate.py。
+#
+# 今天不通过的用例都用真 gitleaks（「调没调 gitleaks」「带了哪些参数」用套在真 gitleaks 外面的记账壳看）；
+# 标着「保持」的今天就通过，是实现不许改坏的现有行为。
+
+# 行内放行记号分三段拼：本文件的文本里没有整串记号。
+ALLOW_MARK = "gitleaks" + ":" + "allow"
+ALLOW_FLAG = "--ignore-gitleaks-allow"
+IGNORE_NAME = ".gitleaksignore"
+# .gitleaksignore 的五种样子：（代号，说明）。
+IGNORE_KINDS = (
+    ("listed", "普通文件，列了那一处命中"),
+    ("empty", "空文件"),
+    ("dir", "目录"),
+    ("link", "符号链接，指向一份列了那一处命中的文件"),
+    ("dangling", "符号链接，指向不存在的地方"),
+)
+SAMPLE_FILE = "fixtures/samples/sample.env"
+SAMPLE_LINE = 2
+
+
+def with_allow_mark(text, token):
+    """把写着 token 的那一行末尾接上行内放行记号（`  # <记号>`，写的人最顺手的写法）；别的行不动。"""
+    rows = text.splitlines()
+    marked = [f"{row}  # {ALLOW_MARK}" if token in row else row for row in rows]
+    if marked == rows:
+        raise AssertionError("夹具不对：这段文本里没有这串假密钥")
+    return "\n".join(marked) + "\n"
+
+
+def ignore_rows(*commits, path=LEAK_FILE, line=LEAK_LINE):
+    """放行清单的内容，一行一处：先是一条早先留下的旧条目，再是 path 第 line 行的那一处命中。扫目录的写法是
+    `<文件>:<规则>:<行号>`；扫提交的写法前面多一段提交，commits 里每个提交各写一行。"""
+    rows = ["docs/old-notes.md:generic-api-key:3", f"{path}:{RULE}:{line}"]
+    return rows + [f"{commit}:{path}:{RULE}:{line}" for commit in commits]
+
+
+def plant_ignore(root, kind, rows=()):
+    """在 root 根下放一个名叫 .gitleaksignore 的东西（kind 是 IGNORE_KINDS 里的代号），返回它的路径。"""
+    root = Path(root)
+    path = root / IGNORE_NAME
+    listing = "".join(f"{row}\n" for row in rows)
+    if kind == "listed":
+        path.write_text(listing, encoding="utf-8")
+    elif kind == "empty":
+        path.write_text("", encoding="utf-8")
+    elif kind == "dir":
+        path.mkdir()
+        (path / "known-findings.txt").write_text(listing, encoding="utf-8")
+    elif kind == "link":
+        (root / "notes").mkdir(exist_ok=True)
+        (root / "notes" / "known-findings.txt").write_text(listing, encoding="utf-8")
+        path.symlink_to(Path("notes") / "known-findings.txt")
+    elif kind == "dangling":
+        path.symlink_to(Path("notes") / "no-such-list.txt")
+    else:
+        raise ValueError(kind)
+    return path
+
+
+def sample_token():
+    """运行时拼出的一串「样例令牌」：默认规则 github-pat 认得出，config_with_allow_entry 那条放行项的正则也对得上
+    （前缀后面先是 SAMPLE00，再是 28 个随机字符）。前缀分两段写，文件里没有整串。"""
+    alphabet = string.ascii_letters + string.digits
+    return "gh" + "p_" + "SAMPLE00" + "".join(secrets.choice(alphabet) for _ in range(28))
+
+
+def sample_text(token):
+    """fixtures/samples/sample.env 的内容，第 2 行带着 token。"""
+    return f"SAMPLE_CHANNEL=beta\nSAMPLE_PAT={token}\nSAMPLE_REGION=eu\n"
+
+
+def config_with_allow_entry():
+    """一份 .gitleaks.toml：沿用 gitleaks 自带默认规则，外加一条按「规则 + 路径 + 正则」写的放行项——规则是
+    github-pat、路径是 fixtures/samples/sample.env、令牌是 SAMPLE00 打头的样例令牌，三样都对上才放行。"""
+    prefix = "gh" + "p_"
+    return "\n".join((
+        "# 沿用 gitleaks 自带默认规则，外加一条放行项。",
+        "[extend]",
+        "useDefault = true",
+        "",
+        "[[allowlists]]",
+        'description = "fixtures/samples 下的样例令牌是公开文档里印着的假值"',
+        f'targetRules = ["{RULE}"]',
+        'condition = "AND"',
+        "paths = ['''^fixtures/samples/sample\\.env$''']",
+        f"regexes = ['''{prefix}SAMPLE00[0-9A-Za-z]{{28}}''']",
+    )) + "\n"
+
+
+RECORDING_GITLEAKS = r'''import json
+import os
+import sys
+
+LOG = {log!r}
+REAL = {real!r}
+
+args = sys.argv[1:]
+if args[:1] != ["version"]:
+    with open(LOG, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({{"argv": args, "cwd": os.path.realpath(os.getcwd())}}) + "\n")
+os.execv(REAL, [REAL, *args])
+'''
+
+
+def make_recording_gitleaks(directory, log, real):
+    """套在真 gitleaks 外面的记账壳：每次被调（`version` 除外）在 log 里记一行（参数、当前目录），再原样交给真 gitleaks。
+    调没调、带了哪些参数看 log（stub_calls 读得出）；扫出来的结果还是真 gitleaks 的。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    body = directory / "gitleaks_recorder.py"
+    body.write_text(RECORDING_GITLEAKS.format(log=str(log), real=str(real)), encoding="utf-8")
+    path = directory / "gitleaks"
+    path.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(body))} \"$@\"\n", encoding="utf-8")
+    return make_executable(path)
+
+
+class OwnAllowanceTestCase(RealGitleaksTestCase, StubbedSweepTestCase):
+    """#31 的夹具和断言。用真 gitleaks：本机没设 ORCBOARD_GITLEAKS 时跳过并打印原因，CI 上必须跑。"""
+
+    def leaky_world(self, name, token, marked=False):
+        """一个世界，初始提交之后多提交一次，把假密钥写进 config/deploy.env 第 12 行（marked=True 时那一行带行内
+        放行记号）。返回（世界，这次提交之前的提交，这次提交）。"""
+        world = self.make_world(name)
+        base = self.head(world)
+        text = env_text(token)
+        self.write(world, LEAK_FILE, with_allow_mark(text, token) if marked else text)
+        return world, base, self.commit(world, "add the deploy credential")
+
+    def leaky_plain_dir(self, name, token, marked=False):
+        """一个不是仓库的目录，config/deploy.env 第 12 行写着假密钥（marked=True 时那一行带行内放行记号）。"""
+        directory = self.make_plain_dir(name)
+        text = env_text(token)
+        self.write(directory, LEAK_FILE, with_allow_mark(text, token) if marked else text)
+        return directory
+
+    def recorder(self, name="recorder"):
+        """（记账壳，它的账本）：壳里面是这次测试用的真 gitleaks。"""
+        log = self.tmp / f"{name}.log"
+        return make_recording_gitleaks(self.tmp / name, log, self.gitleaks), log
+
+    def assertMarked(self, text, line, token):
+        """夹具自检：text 的第 line 行同时写着假密钥和行内放行记号。"""
+        row = text.splitlines()[line - 1]
+        self.assertIn(token, row, f"夹具不对：第 {line} 行没有假密钥")
+        self.assertIn(ALLOW_MARK, row, f"夹具不对：第 {line} 行没带行内放行记号")
+
+    def assertKind(self, path, kind):
+        """夹具自检：放下去的确实是这种样子。"""
+        if kind == "empty":
+            ok = path.is_file() and not path.is_symlink() and path.stat().st_size == 0
+        elif kind == "dir":
+            ok = path.is_dir() and not path.is_symlink()
+        elif kind == "dangling":
+            ok = path.is_symlink() and not path.exists()
+        elif kind == "link":
+            ok = path.is_symlink() and path.is_file()
+        else:
+            ok = path.is_file() and not path.is_symlink() and path.stat().st_size > 0
+        self.assertTrue(ok, f"夹具不对：{IGNORE_NAME} 不是「{dict(IGNORE_KINDS)[kind]}」")
+
+    def assertNotTracked(self, repo, rel=IGNORE_NAME):
+        """夹具自检：rel 在工作区里，可是没暂存，也没提交。"""
+        self.assertTrue(os.path.lexists(Path(repo) / rel), f"夹具不对：{rel} 不在")
+        self.assertEqual(self.git(repo, "ls-files", "--", rel).stdout, "", f"夹具不对：{rel} 不该暂存，也不该提交")
+
+    def assertRefusesIgnoreFile(self, res, *tokens):
+        """跑不成：退出 2（退出 0 是没查就说干净，退出 1 是没查就说查出了东西）；只打印一行原因，这一行写明是
+        .gitleaksignore，也写明放行要改 .gitleaks.toml；输出里没有规则名，也没有假密钥。返回那一行。"""
+        output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 2,
+                         f"gitleaks 要运行的目录根下有 {IGNORE_NAME}，应当不扫、退出 2（不是 0，也不是 1）\n{output}")
+        rows = [row for row in output.splitlines() if row.strip()]
+        self.assertEqual(len(rows), 1, f"应只打印一行固定的原因\n{output}")
+        self.assertIn(IGNORE_NAME, rows[0], f"原因里没写明是哪个文件\n{output}")
+        self.assertIn(".gitleaks.toml", rows[0], f"原因里没写明误报要放行得改 .gitleaks.toml\n{output}")
+        self.assertNotIn(RULE, output, f"没查就不能说查出了什么：输出里不该有规则名\n{output}")
+        for token in tokens:
+            self.assertNoSecret(res, token)
+        return rows[0]
+
+
+# ── 行内放行记号 ──────────────────────────────────────────────
+
+
+class RealGitleaksInlineAllowTest(OwnAllowanceTestCase):
+    """验收（#31）：假令牌那一行带行内放行记号，照样报出，退出 1，输出里没有令牌的值。tree（非仓库目录、仓库各一条）、
+    refs、range 各一条。今天都不通过：gitleaks 认这个记号，那一处不报，退出 0。"""
+
+    def test_tree_dir_reports_a_secret_whose_line_carries_the_inline_allow_mark(self):
+        """tree --dir <非仓库目录>：两个文件各有一行带记号的假密钥，两处都报出。"""
+        home = self.make_world("home")
+        first, second = fake_token(), fake_token()
+        plain = self.leaky_plain_dir("plain", first, marked=True)
+        self.write(plain, RELEASE_FILE, with_allow_mark(release_text(second), second))
+        self.assertMarked((plain / LEAK_FILE).read_text(encoding="utf-8"), LEAK_LINE, first)
+        self.assertMarked((plain / RELEASE_FILE).read_text(encoding="utf-8"), RELEASE_LINE, second)
+        res = self.sweep(home, "tree", "--dir", str(plain))
+        self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+        self.assertReportsHit(res, RELEASE_FILE, RELEASE_LINE)
+        self.assertNoSecret(res, first)
+        self.assertNoSecret(res, second)
+
+    def test_tree_on_a_repository_reports_a_secret_whose_line_carries_the_inline_allow_mark(self):
+        """tree 在仓库上跑（扫的是导到临时目录的受版本控制的文件）：不给 --dir、--dir 指向这个仓库，各一例。"""
+        token = fake_token()
+        world, _, leak = self.leaky_world("world", token, marked=True)
+        self.assertMarked(self.git(world, "show", f"{leak}:{LEAK_FILE}").stdout, LEAK_LINE, token)
+        for label, args in (("不给 --dir", ("tree",)), ("--dir 指向这个仓库", ("tree", "--dir", str(world)))):
+            with self.subTest(label):
+                res = self.sweep(world, *args)
+                self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+                self.assertNoSecret(res, token)
+
+    def test_refs_reports_a_secret_whose_line_carries_the_inline_allow_mark(self):
+        """refs：带记号的假密钥在历史里的一个提交里（后面的提交已经把它删了），照样报出。"""
+        token = fake_token()
+        world, _, leak = self.leaky_world("world", token, marked=True)
+        self.assertMarked(self.git(world, "show", f"{leak}:{LEAK_FILE}").stdout, LEAK_LINE, token)
+        self.write(world, LEAK_FILE, env_text(workers="6"))
+        self.commit(world, "move the credential out of the repository")
+        res = self.sweep(world, "refs")
+        self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+        self.assertNoSecret(res, token)
+
+    def test_range_reports_a_secret_whose_line_carries_the_inline_allow_mark(self):
+        """range：带记号的假密钥在这一段新增的提交里，照样报出。"""
+        token = fake_token()
+        world, base, leak = self.leaky_world("world", token, marked=True)
+        self.assertMarked(self.git(world, "show", f"{leak}:{LEAK_FILE}").stdout, LEAK_LINE, token)
+        res = self.sweep(world, "range", base, leak)
+        self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+        self.assertNoSecret(res, token)
+
+
+class RealGitleaksInlineAllowArgumentTest(OwnAllowanceTestCase):
+    def test_every_call_tells_gitleaks_to_ignore_inline_allow_marks(self):
+        """要做的事 1：tree（非仓库目录、仓库）、refs、range 每一次调 gitleaks 都带 --ignore-gitleaks-allow。
+        另加一例 refs 扫一段有三个父的合并的历史（那种合并要另调一次 gitleaks）。壳里面是真 gitleaks，它不认的参数
+        会让它报错退出：每例都退出 0，说明带上的参数真 gitleaks 认。"""
+        recorder, log = self.recorder()
+        env = self.env_with(recorder)
+        world = self.make_world()
+        octopus, _, _ = self.octopus_merge("world-octopus", "")
+        cases = [(label, world, args, 1) for label, args in self.usages(world)]
+        cases.append(("refs，历史里有三个父的合并", octopus, ("refs",), 2))
+        for label, where, args, at_least in cases:
+            with self.subTest(label):
+                seen = len(stub_calls(log))
+                res = self.sweep(where, *args, env=env)
+                self.assertEqual(res.returncode, 0, f"干净的内容应退出 0\n{res.stdout}{res.stderr}")
+                calls = stub_calls(log)[seen:]
+                self.assertGreaterEqual(len(calls), at_least, f"夹具不对：这一例应当至少调 {at_least} 次 gitleaks")
+                for call in calls:
+                    self.assertTrue(any(arg in (ALLOW_FLAG, f"{ALLOW_FLAG}=true") for arg in call["argv"]),
+                                    f"这次调 gitleaks 没带 {ALLOW_FLAG}：{call['argv']}")
+
+
+# ── 放行清单 .gitleaksignore ──────────────────────────────────────────────
+
+
+class RealGitleaksIgnoreFileTest(OwnAllowanceTestCase):
+    """验收（#31）：gitleaks 将要运行的那个目录根下有 .gitleaksignore，不扫，退出 2，输出那行固定的原因。"""
+
+    def test_refs_is_refused_when_the_repository_root_holds_an_ignore_list_naming_the_hit(self):
+        """refs：仓库根下有 .gitleaksignore（不暂存、不提交），里面列了那一处命中：退出 2，输出那行固定的原因；不许退出 0，
+        也不许退出 1。不给 --repo-dir、--repo-dir 指向这个仓库，各一例；扫之前扫之后仓库一样（清单还在原处）。
+        今天退出 0：清单生效，那一处不报。"""
+        home = self.make_world("home")
+        token = fake_token()
+        world, _, leak = self.leaky_world("world", token)
+        plant_ignore(world, "listed", ignore_rows(leak))
+        self.assertNotTracked(world)
+        before = self.snapshot(world)
+        with self.subTest("不给 --repo-dir"):
+            self.assertRefusesIgnoreFile(self.sweep(world, "refs"), token)
+        with self.subTest("--repo-dir 指向这个仓库"):
+            self.assertRefusesIgnoreFile(self.sweep(home, "refs", "--repo-dir", str(world)), token)
+        self.assertEqual(self.snapshot(world), before, "refs 改了被扫的仓库")
+
+    def test_range_is_refused_when_the_repository_root_holds_an_ignore_list_naming_the_hit(self):
+        """range：仓库根下有 .gitleaksignore（不暂存、不提交），里面列了那一处命中：退出 2，输出那行固定的原因；不许退出 0，
+        也不许退出 1。扫之前扫之后仓库一样。今天退出 0：清单生效，那一处不报。"""
+        token = fake_token()
+        world, base, leak = self.leaky_world("world", token)
+        plant_ignore(world, "listed", ignore_rows(leak))
+        self.assertNotTracked(world)
+        before = self.snapshot(world)
+        self.assertRefusesIgnoreFile(self.sweep(world, "range", base, leak), token)
+        self.assertEqual(self.snapshot(world), before, "range 改了被扫的仓库")
+
+    def test_tree_dir_is_refused_when_the_plain_directory_holds_an_ignore_list_naming_the_hit(self):
+        """tree --dir 指到非仓库目录、目录根下有这份文件：退出 2（导出新仓库的工具 #26 走的就是这条路）。
+        被扫的目录扫完原样不动。今天退出 0：清单生效，那一处不报。"""
+        home = self.make_world("home")
+        token = fake_token()
+        plain = self.leaky_plain_dir("plain", token)
+        path = plant_ignore(plain, "listed", ignore_rows())
+        listing = path.read_bytes()
+        self.assertRefusesIgnoreFile(self.sweep(home, "tree", "--dir", str(plain)), token)
+        self.assertTrue(path.is_file() and path.read_bytes() == listing, "tree 动了被扫目录里的清单")
+
+    def test_tree_on_a_repository_is_refused_when_the_ignore_list_is_under_version_control(self):
+        """tree 在仓库上跑、.gitleaksignore 已进版本控制（受版本控制的文件会被导到 gitleaks 运行的那个临时目录的根下）：
+        退出 2。已暂存还没提交、已提交，各一例；不给 --dir 和 --dir 指向这个仓库都跑。拒绝之后临时目录不留。
+        今天退出 0：导出去的清单生效，那一处不报。"""
+        for label, committed in (("已暂存，还没提交", False), ("已提交", True)):
+            with self.subTest(label):
+                token = fake_token()
+                world, _, _ = self.leaky_world(f"world-{int(committed)}", token)
+                plant_ignore(world, "listed", ignore_rows())
+                self.git(world, "add", IGNORE_NAME)
+                if committed:
+                    self.git(world, "commit", "-q", "-m", "keep a list of known findings")
+                self.assertIn(IGNORE_NAME, self.git(world, "ls-files").stdout.splitlines(), "夹具不对：清单没进版本控制")
+                self.assertRefusesIgnoreFile(self.sweep(world, "tree"), token)
+                self.assertRefusesIgnoreFile(self.sweep(world, "tree", "--dir", str(world)), token)
+                self.assertScratchEmpty(label)
+
+    def refuse_plain_dir_holding(self, kind):
+        """一个带假密钥的非仓库目录，根下的 .gitleaksignore 是 kind 这种样子：tree --dir 应当拒绝。"""
+        home = self.make_world("home")
+        token = fake_token()
+        plain = self.leaky_plain_dir("plain", token)
+        self.assertKind(plant_ignore(plain, kind, ignore_rows()), kind)
+        self.assertRefusesIgnoreFile(self.sweep(home, "tree", "--dir", str(plain)), token)
+
+    def test_tree_dir_is_refused_when_the_ignore_file_is_empty(self):
+        """验收：.gitleaksignore 是空文件，退出 2。今天退出 1：空清单什么都不放行，令牌照报——可是 #31 要的是见到这个
+        名字就不扫，不看里面写了什么。"""
+        self.refuse_plain_dir_holding("empty")
+
+    def test_tree_dir_is_refused_when_the_ignore_file_is_a_directory(self):
+        """验收：.gitleaksignore 是目录，退出 2。今天退出 1：gitleaks 读不了目录，令牌照报。"""
+        self.refuse_plain_dir_holding("dir")
+
+    def test_tree_dir_is_refused_when_the_ignore_file_is_a_symlink_to_nowhere(self):
+        """验收：.gitleaksignore 是指向不存在的地方的符号链接，退出 2。今天退出 1：gitleaks 当它不存在，令牌照报。
+        这一条要求「有没有」按名字在不在算，不跟着链接走。"""
+        self.refuse_plain_dir_holding("dangling")
+
+
+class RealGitleaksIgnoreFileNotScannedTest(OwnAllowanceTestCase):
+    def test_gitleaks_is_not_called_whatever_kind_of_ignore_file_the_directory_holds(self):
+        """要做的事 2：调 gitleaks 之前先看它将要运行的那个目录根下有没有名叫 .gitleaksignore 的东西，有就不调 gitleaks。
+        五种样子（普通文件、空文件、目录、指向一份清单的符号链接、指向不存在的地方的符号链接）× 四种用法（tree 扫非仓库
+        目录、refs、range、tree 扫仓库），每格一个 subTest：退出 2、那行固定的原因、gitleaks 一次也没被调。
+        refs 和 range 那两格里这个东西没进版本控制；tree 扫仓库那一格里它已进版本控制。
+        对照：没有 .gitleaksignore 时四种用法照常调 gitleaks，令牌报出，退出 1。"""
+        recorder, log = self.recorder()
+        env = self.env_with(recorder)
+        home = self.make_world("home")
+
+        def runs(plain, world, base, leak):
+            return (("tree --dir <非仓库目录>", home, ("tree", "--dir", str(plain))), ("refs", world, ("refs",)),
+                    ("range", world, ("range", base, leak)))
+
+        token = fake_token()
+        plain = self.leaky_plain_dir("plain-control", token)
+        world, base, leak = self.leaky_world("world-control", token)
+        for usage, where, args in runs(plain, world, base, leak) + (("tree（仓库）", world, ("tree",)),):
+            with self.subTest(f"对照：{usage}，没有 {IGNORE_NAME}"):
+                seen = len(stub_calls(log))
+                res = self.sweep(where, *args, env=env)
+                self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+                self.assertTrue(stub_calls(log)[seen:], "夹具不对：记账壳没记到这次调用")
+
+        for kind, kind_label in IGNORE_KINDS:
+            token = fake_token()
+            plain = self.leaky_plain_dir(f"plain-{kind}", token)
+            world, base, leak = self.leaky_world(f"world-{kind}", token)
+            self.assertKind(plant_ignore(plain, kind, ignore_rows()), kind)
+            self.assertKind(plant_ignore(world, kind, ignore_rows(leak)), kind)
+            self.assertNotTracked(world)
+            for usage, where, args in runs(plain, world, base, leak):
+                with self.subTest(f"{usage}，{kind_label}"):
+                    seen = len(stub_calls(log))
+                    self.assertRefusesIgnoreFile(self.sweep(where, *args, env=env), token)
+                    self.assertEqual(stub_calls(log)[seen:], [], f"根下有 {IGNORE_NAME}，还是调了 gitleaks")
+            self.commit(world, "keep a list of known findings")
+            with self.subTest(f"tree（仓库，{IGNORE_NAME} 已进版本控制），{kind_label}"):
+                seen = len(stub_calls(log))
+                self.assertRefusesIgnoreFile(self.sweep(world, "tree", env=env), token)
+                self.assertEqual(stub_calls(log)[seen:], [], f"导出的目录根下有 {IGNORE_NAME}，还是调了 gitleaks")
+
+    def test_the_reason_is_one_fixed_line(self):
+        """要做的事 2（输出一行固定的原因）：同一个现场跑两次是同一行；refs 和 range 在同一个仓库根下是同一行（检查只放在
+        调 gitleaks 的那两个函数里，入口不各说各的）；清单里换一批内容还是同一行（原因不回显清单里写了什么）；在仓库上跑
+        tree 时跑两次也是同一行，里面不带临时导出目录的路径（那个目录每次不同，扫完就删了）。"""
+        home = self.make_world("home")
+        token = fake_token()
+        plain = self.leaky_plain_dir("plain", token)
+        world, base, leak = self.leaky_world("world", token)
+        plant_ignore(plain, "listed", ignore_rows())
+        plant_ignore(world, "listed", ignore_rows(leak))
+
+        def reason(where, *args):
+            return self.assertRefusesIgnoreFile(self.sweep(where, *args), token)
+
+        plain_line = reason(home, "tree", "--dir", str(plain))
+        self.assertEqual(reason(home, "tree", "--dir", str(plain)), plain_line, "tree --dir 同一个目录跑两次，原因不是同一行")
+        refs_line = reason(world, "refs")
+        self.assertEqual(reason(world, "refs"), refs_line, "refs 同一个仓库跑两次，原因不是同一行")
+        self.assertEqual(reason(world, "range", base, leak), refs_line, "refs 和 range 在同一个仓库根下打印的不是同一行")
+        (world / IGNORE_NAME).write_text("src/app.py:generic-api-key:2\nREADME.md:private-key:1\n", encoding="utf-8")
+        self.assertEqual(reason(world, "refs"), refs_line, "原因跟着清单的内容变了：它应当是固定的，不回显清单里写了什么")
+        self.commit(world, "keep a list of known findings")
+        tree_line = reason(world, "tree")
+        self.assertEqual(reason(world, "tree"), tree_line, "在仓库上跑 tree 两次，原因不是同一行")
+        self.assertNotIn(str(self.scratch), tree_line, "原因里带着临时导出目录的路径：那个目录扫完就删了，说了也找不到")
+
+
+class RealGitleaksIgnoreFileKeptTest(OwnAllowanceTestCase):
+    """验收（#31）里今天就成立、实现不许改坏的几条（保持）。"""
+
+    def test_tree_on_a_repository_still_reports_when_the_root_ignore_list_is_not_under_version_control(self):
+        """验收（保持）：在仓库上跑 tree、根下的 .gitleaksignore 没进版本控制：令牌照样报出，退出 1。没进版本控制的文件
+        不导到 gitleaks 运行的那个临时目录里，gitleaks 读不到它，所以不用拒绝。没进版本控制、没进版本控制且被
+        .git/info/exclude 忽略，各一例；不给 --dir 和 --dir 指向这个仓库都跑。"""
+        for label, excluded in (("没进版本控制", False), ("没进版本控制，又被 .git/info/exclude 忽略", True)):
+            with self.subTest(label):
+                token = fake_token()
+                world, _, _ = self.leaky_world(f"world-{int(excluded)}", token)
+                plant_ignore(world, "listed", ignore_rows())
+                if excluded:
+                    (world / ".git" / "info").mkdir(exist_ok=True)
+                    with open(world / ".git" / "info" / "exclude", "a", encoding="utf-8") as handle:
+                        handle.write(f"/{IGNORE_NAME}\n")
+                self.assertNotTracked(world)
+                for args in (("tree",), ("tree", "--dir", str(world))):
+                    res = self.sweep(world, *args)
+                    self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+                    self.assertNoSecret(res, token)
+
+    def test_ignore_list_only_in_a_subdirectory_still_reports(self):
+        """验收（保持）：.gitleaksignore 只在子目录里、根下没有：令牌照样报出，退出 1。gitleaks 只读它运行的那个目录
+        根下的那一份，子目录里的不算数，所以不用拒绝。清单放在带假密钥的文件旁边（config/），里面按根、按子目录两种
+        相对写法都列了那一处。tree 扫非仓库目录、refs、range（清单没进版本控制）、tree 扫仓库（清单已进版本控制）各一例。"""
+        home = self.make_world("home")
+        nested = f"config/{IGNORE_NAME}"
+
+        def listing(*commits):
+            rows = ignore_rows(*commits) + [f"deploy.env:{RULE}:{LEAK_LINE}"]
+            return "".join(f"{row}\n" for row in rows)
+
+        with self.subTest("tree --dir <非仓库目录>"):
+            token = fake_token()
+            plain = self.leaky_plain_dir("plain", token)
+            self.write(plain, nested, listing())
+            self.assertFalse(os.path.lexists(plain / IGNORE_NAME), "夹具不对：根下不该有清单")
+            res = self.sweep(home, "tree", "--dir", str(plain))
+            self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+            self.assertNoSecret(res, token)
+        with self.subTest("refs 和 range，子目录里的清单没进版本控制"):
+            token = fake_token()
+            world, base, leak = self.leaky_world("world-untracked", token)
+            self.write(world, nested, listing(leak))
+            self.assertNotTracked(world, nested)
+            for args in (("refs",), ("range", base, leak)):
+                res = self.sweep(world, *args)
+                self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+                self.assertNoSecret(res, token)
+        with self.subTest("tree（仓库），子目录里的清单已进版本控制"):
+            token = fake_token()
+            world, _, leak = self.leaky_world("world-tracked", token)
+            self.write(world, nested, listing(leak))
+            self.commit(world, "keep a list of known findings next to the settings")
+            self.assertFalse(os.path.lexists(world / IGNORE_NAME), "夹具不对：根下不该有清单")
+            res = self.sweep(world, "tree")
+            self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+            self.assertNoSecret(res, token)
+
+    def test_allow_entry_in_gitleaks_toml_still_passes_the_matching_secret(self):
+        """验收（保持）：.gitleaks.toml 里按「规则 + 路径 + 正则」写的放行项照旧生效：对上的假令牌不报，退出 0。
+        tree 扫非仓库目录、tree 扫仓库、refs、range 各一例。对照：同一份设置下，样例令牌换一个路径、放行的路径上换一串
+        普通的假令牌，四种用法都照样报出——放行靠的是那一条放行项三样都对上，不是别的。"""
+        def usages(world, base, tip, plain):
+            return (("tree --dir <非仓库目录>", ("tree", "--dir", str(plain))), ("tree", ("tree",)), ("refs", ("refs",)),
+                    ("range", ("range", base, tip)))
+
+        world = self.make_world("world")
+        self.write(world, ".gitleaks.toml", config_with_allow_entry())
+        base = self.commit(world, "allow the documented sample tokens")
+        allowed = sample_token()
+        self.write(world, SAMPLE_FILE, sample_text(allowed))
+        tip = self.commit(world, "add the documented sample")
+        plain = self.make_plain_dir("plain")
+        self.write(plain, SAMPLE_FILE, sample_text(allowed))
+        for label, args in usages(world, base, tip, plain):
+            with self.subTest(label):
+                self.assertClean(self.sweep(world, *args), allowed)
+
+        control = self.make_world("control")
+        self.write(control, ".gitleaks.toml", config_with_allow_entry())
+        base = self.commit(control, "allow the documented sample tokens")
+        elsewhere, ordinary = sample_token(), fake_token()
+        self.write(control, LEAK_FILE, env_text(elsewhere))
+        self.write(control, SAMPLE_FILE, sample_text(ordinary))
+        tip = self.commit(control, "add settings")
+        plain = self.make_plain_dir("plain-control", elsewhere)
+        self.write(plain, SAMPLE_FILE, sample_text(ordinary))
+        for label, args in usages(control, base, tip, plain):
+            with self.subTest(f"对照：{label}"):
+                res = self.sweep(control, *args)
+                self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+                self.assertReportsHit(res, SAMPLE_FILE, SAMPLE_LINE)
+                self.assertNoSecret(res, elsewhere)
+                self.assertNoSecret(res, ordinary)
+
+
+class EarlyExitWithIgnoreFileTest(StubbedSweepTestCase):
+    def test_range_with_nothing_to_scan_still_exits_0_when_the_root_holds_an_ignore_list(self):
+        """要做的事 2（保持）：检查只放在调 gitleaks 的那两个函数里，入口里现有的提前返回不变。range 的两头是同一个提交，
+        没有要扫的：不调 gitleaks，直接退出 0，根下有没有 .gitleaksignore 都一样。"""
+        world = self.make_world()
+        tip = self.head(world)
+        plant_ignore(world, "listed", ignore_rows(tip))
+        stub, log = self.stub("clean-bin", "clean")
+        res = self.sweep(world, "range", tip, tip, env=self.env_with(stub))
+        self.assertEqual(res.returncode, 0, f"没有要扫的提交，应照旧退出 0\n{res.stdout}{res.stderr}")
+        self.assertEqual(stub_calls(log), [], "没有要扫的提交时不该调 gitleaks")
 
 
 # ═══ 只用标准库 ═══════════════════════════════════════
