@@ -29,7 +29,10 @@ DOC_ONLY_EXTENSIONS = {".md", ".scratch", ".txt"}
 # 按文件名匹配找不到对应测试时，用这张表指明测试文件。
 FILE_TEST_ALIASES = {
     "tools/check_fast_runner.py": ["tests/test_check_fast.py"],
-    ".githooks/pre-commit": ["tests/test_check_fast.py"],
+    "tools/get_gitleaks.py": ["tests/test_get_gitleaks.py"],
+    "tools/secret_gate.py": ["tests/test_secret_gate.py"],
+    ".githooks/pre-commit": ["tests/test_check_fast.py", "tests/test_secret_gate.py"],
+    ".githooks/pre-push": ["tests/test_secret_gate.py"],
     "tools/perf_budget.json": ["tests/test_perf_budget.py"],
     "tools/ci-tested-tree.mjs": ["tests/test_ci_plan.py"],
     "common/beats.py": ["tests/test_liveness.py", "tests/test_health_api.py"],

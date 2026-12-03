@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""提交前和推送前用 gitleaks 拦密钥（#1）。
+
+用法（在检出根下跑）：
+  python3 -I tools/secret_gate.py                  扫暂存区里将要提交的内容（提交前钩子）
+  python3 -I tools/secret_gate.py push <推送地址>  扫将要推往 GitHub 的提交（推送钩子），标准输入是 git 给的引用行
+
+退出码：
+  0  通过（或非 GitHub 推送、仅删除引用、无新提交）
+  1  有命中（仅输出规则名、文件、行号，绝不输出命中值）
+  2  找不到固定版本的 gitleaks、配置缺失、工具或 git 出错、参数错误（出错不放行）
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+VERSION = "8.30.1"
+ENV_GITLEAKS = "ORCBOARD_GITLEAKS"
+INSTALL_HINT = "python3 tools/get_gitleaks.py"
+# 真 gitleaks 8.30.1 自己出错时退出 1（读不到设置）或 126（不认识的参数），这里用专用码区分「有命中」和工具出错。
+LEAKS_EXIT_CODE = 10
+LS_REMOTE_TIMEOUT = 120
+GITLEAKS_TIMEOUT = 300
+PUSH_BATCH_SIZE = 200
+
+SCRIPT_ROOT = Path(__file__).resolve().parent.parent
+PUSH_ROW = re.compile(r"\S+ (?P<new>[0-9a-f]{40}|[0-9a-f]{64}) (?P<ref>\S+) (?:[0-9a-f]{40}|[0-9a-f]{64})")
+SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def default_cache_binary() -> Path:
+    """返回固定版本 gitleaks 的默认缓存路径。"""
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    cache_root = Path(os.path.expanduser(xdg)) if xdg else (Path.home() / ".cache")
+    return cache_root / "orcboard" / "gitleaks" / VERSION / "gitleaks"
+
+
+def is_pinned_version(binary: Path) -> bool:
+    """校验默认缓存目录里的 gitleaks 版本与固定版本一致。"""
+    try:
+        res = subprocess.run(
+            [str(binary), "version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if res.returncode != 0:
+        return False
+    return bool(re.search(rf"(?<!\d){re.escape(VERSION)}(?!\d)", res.stdout))
+
+
+def resolve_gitleaks() -> Path | None:
+    """只从 ORCBOARD_GITLEAKS 或固定缓存路径找 gitleaks，不走 PATH。"""
+    override = os.environ.get(ENV_GITLEAKS, "").strip()
+    if override:
+        path = Path(os.path.expanduser(override))
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+        return None
+    cache_bin = default_cache_binary()
+    if cache_bin.is_file() and os.access(cache_bin, os.X_OK) and is_pinned_version(cache_bin):
+        return cache_bin
+    return None
+
+
+def resolve_config(repo_root: Path) -> Path | None:
+    """优先使用检出根目录的 .gitleaks.toml，找不到时回退到工具所在仓库的 .gitleaks.toml。"""
+    for candidate in (repo_root / ".gitleaks.toml", SCRIPT_ROOT / ".gitleaks.toml"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def run_git(
+    repo_root: Path,
+    *args: str,
+    stdin: str | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """在检出根下执行 git；保留 GIT_DIR / GIT_INDEX_FILE 等钩子环境变量。"""
+    return subprocess.run(
+        ["git", *args],
+        cwd=repo_root,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def is_github(dest: str) -> bool:
+    """推送地址的主机是不是 GitHub（含 ssh.github.com）；本地路径与 file:// 返回 False。"""
+    value = dest.strip().lower()
+    if "://" in value:
+        host = value.split("://", 1)[1].split("/", 1)[0].rpartition("@")[2].split(":", 1)[0]
+    else:
+        scp = re.match(r"^(?:[^/:]*@)?([^/:]+):", value)
+        host = scp[1] if scp else ""
+    host = host.rstrip(".")
+    return host == "github.com" or host.endswith(".github.com")
+
+
+def stderr_has_error(stderr: str) -> bool:
+    """gitleaks 遇 git 报错时可能仅打 ERR/FTL 日志而退出 0；有 ERR/FTL 即判工具出错。"""
+    for line in stderr.splitlines():
+        tokens = line.split()
+        if tokens and tokens[0] in ("ERR", "FTL"):
+            return True
+        if len(tokens) >= 2 and tokens[1] in ("ERR", "FTL"):
+            return True
+    return False
+
+
+def run_gitleaks(
+    binary: Path,
+    repo_root: Path,
+    config: Path,
+    git_args: list[str],
+) -> tuple[int, list[dict[str, object]]]:
+    """调用 gitleaks git 扫描，返回 (状态码 0/1/2, 命中列表)。不转发原始命中值。"""
+    argv = [
+        str(binary),
+        "git",
+        *git_args,
+        "--no-banner",
+        "--no-color",
+        "--redact",
+        "--exit-code",
+        str(LEAKS_EXIT_CODE),
+        "-c",
+        str(config),
+        "-f",
+        "json",
+        "-r",
+        "-",
+    ]
+    try:
+        res = subprocess.run(
+            argv,
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GITLEAKS_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        print("secret_gate: gitleaks 运行超时，不放行", file=sys.stderr)
+        return 2, []
+    except OSError as exc:
+        print(f"secret_gate: 无法启动 gitleaks（{exc}），不放行", file=sys.stderr)
+        return 2, []
+
+    if res.returncode == LEAKS_EXIT_CODE:
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            print("secret_gate: gitleaks 输出无法解析，不放行", file=sys.stderr)
+            return 2, []
+        if not isinstance(data, list) or not data:
+            print("secret_gate: gitleaks 命中报告为空或格式异常，不放行", file=sys.stderr)
+            return 2, []
+        findings = [item for item in data if isinstance(item, dict)]
+        if len(findings) != len(data):
+            print("secret_gate: gitleaks 命中条目格式异常，不放行", file=sys.stderr)
+            return 2, []
+        return 1, findings
+
+    if res.returncode == 0:
+        if stderr_has_error(res.stderr):
+            print("secret_gate: gitleaks 日志报 ERR/FTL，不放行", file=sys.stderr)
+            return 2, []
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            print("secret_gate: gitleaks 输出不是有效 JSON，不放行", file=sys.stderr)
+            return 2, []
+        if data not in ([], None):
+            print("secret_gate: gitleaks 返回 0 但报告非空，不放行", file=sys.stderr)
+            return 2, []
+        return 0, []
+
+    print(f"secret_gate: gitleaks 运行失败（退出码 {res.returncode}），不放行", file=sys.stderr)
+    return 2, []
+
+
+def path_in_target(repo_root: Path, commit: str, path: str) -> bool:
+    """判断路径是否存在于指定提交（commit 非空）或暂存区（commit 为空）中。"""
+    spec = f"{commit}:{path}" if commit else f":{path}"
+    res = run_git(repo_root, "cat-file", "-t", "--", spec)
+    return res.returncode == 0 and res.stdout.strip() == "blob"
+
+
+def plain_finding_path(repo_root: Path, commit: str, file_path: str) -> str:
+    """去掉 diff 解析留下的 a/、b/ 前缀；先核对原路径是否真在提交或暂存区里，避免误削真实目录名。"""
+    if not file_path.startswith(("a/", "b/")) or len(file_path) <= 2:
+        return file_path
+    if path_in_target(repo_root, commit, file_path):
+        return file_path
+    stripped = file_path[2:]
+    if path_in_target(repo_root, commit, stripped):
+        return stripped
+    return file_path
+
+
+def report_findings(repo_root: Path, findings: list[dict[str, object]]) -> None:
+    """只打印规则名、文件路径、行号（及提交短 sha），绝不打印命中内容。"""
+    print("secret_gate: 发现疑似密钥，已拦截（规则名 文件 行号）：", file=sys.stderr)
+    for item in findings:
+        rule = str(item.get("RuleID") or "unknown")
+        raw_path = str(item.get("File") or "<unknown>")
+        line = item.get("StartLine")
+        commit = str(item.get("Commit") or "").strip()
+        file_path = plain_finding_path(repo_root, commit, raw_path)
+        loc = f"{file_path}:{line}" if line is not None else file_path
+        suffix = f" ({commit[:12]})" if commit else ""
+        print(f"  {rule}: {loc}{suffix}", file=sys.stderr)
+
+
+def require_gitleaks_and_config(repo_root: Path) -> tuple[Path, Path] | None:
+    binary = resolve_gitleaks()
+    if binary is None:
+        print(f"secret_gate: 未找到固定版本 gitleaks（{VERSION}），请先运行：{INSTALL_HINT}", file=sys.stderr)
+        return None
+    config = resolve_config(repo_root)
+    if config is None:
+        print("secret_gate: 找不到 .gitleaks.toml，不放行", file=sys.stderr)
+        return None
+    return binary, config
+
+
+def scan_staged(repo_root: Path) -> int:
+    resolved = require_gitleaks_and_config(repo_root)
+    if resolved is None:
+        return 2
+    binary, config = resolved
+    code, findings = run_gitleaks(binary, repo_root, config, ["--pre-commit", "--staged"])
+    if code == 1:
+        report_findings(repo_root, findings)
+    return code
+
+
+def destination_commits(repo_root: Path, dest: str) -> list[str] | None:
+    """目的地现在的引用指向、且本地存在的提交；读不到返回 None。"""
+    try:
+        listed = run_git(repo_root, "ls-remote", "--", dest, timeout=LS_REMOTE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
+    if listed.returncode != 0:
+        return None
+    shas = []
+    seen = set()
+    for line in listed.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        sha = line.split("\t", 1)[0].strip()
+        if SHA_RE.fullmatch(sha) and sha not in seen:
+            seen.add(sha)
+            shas.append(sha)
+    if not shas:
+        return []
+    known = run_git(repo_root, "cat-file", "--batch-check=%(objectname) %(objecttype)", stdin="".join(f"{s}\n" for s in shas))
+    if known.returncode != 0:
+        return None
+    return [line.split(" ", 1)[0] for line in known.stdout.splitlines() if line.endswith(" commit")]
+
+
+def has_octopus_merge(repo_root: Path, commits: list[str]) -> bool | None:
+    """待推送提交里是否有三个及以上双亲的合并；git 出错返回 None。"""
+    res = run_git(
+        repo_root,
+        "--no-replace-objects",
+        "rev-list",
+        "--no-walk",
+        "--min-parents=3",
+        "--stdin",
+        stdin="".join(f"{sha}\n" for sha in commits),
+    )
+    if res.returncode != 0:
+        return None
+    return bool(res.stdout.strip())
+
+
+def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
+    if not is_github(dest):
+        return 0
+    pushed = []
+    for row in rows:
+        match = PUSH_ROW.fullmatch(row)
+        if match is None:
+            print("secret_gate: 标准输入不是 git 给推送钩子的引用行，推不了", file=sys.stderr)
+            return 2
+        if set(match["new"]) != {"0"}:
+            pushed.append(match)
+    if not pushed:
+        return 0
+
+    resolved = require_gitleaks_and_config(repo_root)
+    if resolved is None:
+        return 2
+    binary, config = resolved
+
+    present = destination_commits(repo_root, dest)
+    if present is None:
+        print("secret_gate: 读不到目的地现在的引用（git ls-remote 失败），不知道哪些提交要扫，推不了", file=sys.stderr)
+        return 2
+
+    revs = [match["new"] for match in pushed] + [f"^{sha}" for sha in present]
+    listed = run_git(repo_root, "--no-replace-objects", "rev-list", "--stdin", stdin="".join(f"{rev}\n" for rev in revs))
+    if listed.returncode != 0:
+        print("secret_gate: 算不出将要推送的提交（git rev-list 失败），推不了", file=sys.stderr)
+        return 2
+    pending = listed.stdout.split()
+    if not pending:
+        return 0
+
+    octopus = has_octopus_merge(repo_root, pending)
+    if octopus is None:
+        print("secret_gate: 检查待推送提交的双亲数量失败（git rev-list 失败），推不了", file=sys.stderr)
+        return 2
+    if octopus:
+        print("secret_gate: 待推送的提交包含三个及以上双亲的合并，无法扫描净改动，请改用两个双亲的合并", file=sys.stderr)
+        return 2
+
+    all_findings: list[dict[str, object]] = []
+    for start in range(0, len(pending), PUSH_BATCH_SIZE):
+        batch = pending[start : start + PUSH_BATCH_SIZE]
+        # `--remerge-diff` 只比对合并提交相对双亲自动合并结果的净改动：既拦住合并本身新增或解决冲突写入的密钥，
+        # 也不把目的地早已存在的旁支旧提交重报一遍（需要 git 2.36+）。
+        log_opts = "--no-walk=unsorted --remerge-diff " + " ".join(batch)
+        code, findings = run_gitleaks(binary, repo_root, config, [f"--log-opts={log_opts}"])
+        if code == 2:
+            return 2
+        if code == 1:
+            all_findings.extend(findings)
+
+    if all_findings:
+        report_findings(repo_root, all_findings)
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    args = sys.argv[1:] if argv is None else argv
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if top.returncode != 0 or not top.stdout.strip():
+        print("secret_gate: 不在 git 检出里，不放行", file=sys.stderr)
+        return 2
+    repo_root = Path(top.stdout.strip())
+    if not args:
+        return scan_staged(repo_root)
+    if len(args) == 2 and args[0] == "push":
+        rows = sys.stdin.buffer.read().decode("utf-8", "replace").splitlines()
+        return scan_push(repo_root, args[1], rows)
+    print("用法：secret_gate.py | push <推送地址>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
