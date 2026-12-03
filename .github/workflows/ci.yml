@@ -202,6 +202,27 @@ jobs:
             python3 -I tools/secret_sweep.py refs
           fi
 
+  # 每次事件都跑不带词表的隐私规则扫描（#29），不依赖 plan、不按改动范围跳过。
+  privacy:
+    name: privacy
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 扫提交范围和全历史都需要完整历史与父提交，取全量。
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Scan commits and files for privacy rules
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 -I tools/privacy_sweep.py ci
+
   # 领队测试整组（tests/lead：快的，加上真 git 的三个慢模块 test_lead_cleanup、test_lead_audit、test_lead_reclaim，#1358）。
   # test 的「Run checks」步骤设了 LEAD_GROUP_SKIP=1，tests/lead/__init__.py 据此整组不收；这一个任务和 test 并行，整组跑（#1472）。
   # 要不要跑，用的是 tools/ci-plan.mjs 的 python.scope，和 tools/check.sh 同一条规则：scope 为 lead 或 all 时跑，
