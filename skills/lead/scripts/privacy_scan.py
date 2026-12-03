@@ -16,7 +16,14 @@
 格式 `{"account|machine|project": [{"term": "…", "word": true, "allow": ["…"]}], "allow": ["…"]}`。
 `allow` 按整词匹配，连同含它的整个标识符（字母、数字、下划线连成的一段）一起放行；连字符不算进标识符，
 否则 `-home-<名>-…-<放行词>` 这种目录名会整段漏掉。命中整个落在放行范围里才不报。
-检出里可以有 `config/privacy-examples.txt`，每行一个示例地址或主机名，`machine` 的通用规则遇到它们放行。
+检出里可以有 `config/privacy-examples.txt`，每行一个，`#` 开头的是注释，不分大小写：`machine` 的通用规则遇到
+列出的地址或主机名放行；`project` 的通用规则（别的仓库的单号写法）遇到列出的光名字只放行不带组织的写法，
+整条列出的 `<组织>/<名字>` 才放行带组织的写法。不在检出里跑 `text` 时读不到它，只认内置的通用词。
+`--rules-only` 只去掉名单规则：`project` 的通用规则照跑，`account` 只有名单规则，单查它时没有规则可跑。
+
+通用规则里几处放行：`git@` 只对公共代码托管站和示例域名放行，`noreply@` 只对点了名的域名放行；
+systemd 带实例的单元名（`<名>@<实例>.service` 这类七种后缀）不当邮箱，`target` 是真实的顶级域名，不在其中。
+`machine` 规则序号 4 是内网后缀的主机名：`.lan`、`.corp` 这类在哪都报，`.local`、`.internal` 只在紧跟 `://` 时报。
 """
 from __future__ import annotations
 
@@ -71,14 +78,21 @@ EMAIL_RE = re.compile(
 EMAIL_OK_DOMAIN = re.compile(
     r"(?:[a-z0-9-]+\.)*example\.[a-z]{2,}(?:\.[a-z]{2})?|(?:.+\.)?(?:invalid|test)|test\.local|users\.noreply\.github\.com"
 )
+# `git@<主机>` 是 ssh 地址，只对公共代码托管站放行（GitHub 连同子域，和 tools/privacy_gate.py 的认法一致）。
+GIT_HOST_OK = re.compile(r"(?:[a-z0-9-]+\.)*github\.com|gitlab\.com|bitbucket\.org|codeberg\.org")
+NOREPLY_DOMAIN_OK = frozenset({"github.com", "anthropic.com"})
+# systemd 带实例的单元名 <名>@<实例>.<后缀>。这七个都不是 IANA 的顶级域名；target 是，不放。
+UNIT_SUFFIXES = frozenset({"service", "socket", "timer", "mount", "path", "slice", "scope"})
 # icon@2x.png 这类倍率图的文件名不是邮箱。只认「倍率.图片后缀」：单看后缀会放过 <邮箱>.json 这种导出文件名。
 SCALED_IMAGE = re.compile(r"\d+(?:\.\d+)?x\.(?:png|jpe?g|gif|svg|webp)")
 
 HOME_NAMES_OK = frozenset({"owner", "example", "u", "user", "runner", "me"})
 NAME = r"(?P<name>[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)"
 PATH_RULES = (
-    # 仓库里的相对路径 src/home/… 不算；/mnt/c/Users/…、/Volumes/Data/Users/…、紧贴选项的 -I/home/… 算。
-    re.compile(r"(?:(?<![A-Za-z0-9_.~)-])|(?<=/mnt/[a-z])|(?<=/Data)|(?<=[\s\"'=]-[A-Za-z]))/(?:home|Users)/" + NAME),
+    # 仓库里的相对路径 src/home/…、x-y/home/… 不算；/mnt/c/Users/…、/Volumes/Data/Users/…、紧贴选项的 -I/home/… 算。
+    # 选项的连字符在文字最开头、或者前面不是字母、数字、下划线、连字符时，就当选项。
+    re.compile(r"(?:(?<![A-Za-z0-9_.~)-])|(?<=/mnt/[a-z])|(?<=/Data)|(?<=(?<![A-Za-z0-9_-])-[A-Za-z]))/(?:home|Users)/"
+               + NAME),
     re.compile(r"(?<![A-Za-z0-9_-])-(?:home|Users)-(?P<name>[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)"),
     re.compile(r"%(?:25)*2[Ff](?:home|Users)%(?:25)*2[Ff]" + NAME),
 )
@@ -93,6 +107,25 @@ IPV6_LOCAL_RE = re.compile(r"(?<![0-9A-Za-z:])[fF][cdCD][0-9A-Fa-f]{2}(?::[0-9A-
 TAILNET_RE = re.compile(
     r"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+(?:ts\.net|beta\.tailscale\.net)(?![A-Za-z0-9-])", re.IGNORECASE
 )
+# 内网后缀的主机名。.local、.internal 在代码里太常见（threading.local、settings.local.json），只认紧跟 :// 的。
+_HOST_LABELS = r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+INTERNAL_HOST_RE = re.compile(
+    rf"(?<![A-Za-z0-9.-]){_HOST_LABELS}(?:lan|corp|intranet|localdomain|home\.arpa)(?![A-Za-z0-9-])"
+    rf"|(?<=://){_HOST_LABELS}(?:local|internal)(?!\.?[A-Za-z0-9-])",
+    re.IGNORECASE,
+)
+INTERNAL_HOST_OK = frozenset({"host.docker.internal", "gateway.docker.internal"})
+
+# 别的仓库的单号写法：<名字>#<数字>、<组织>/<名字>#<数字>，命中的是井号前面那一段。前面不许连着路径里的字符，
+# 所以匹配总从整串路径的开头起：斜杠超过一个的（网址、相对路径，含紧跟 :// 的主机）对不上，不报。
+REF_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])(?:(?P<org>[A-Za-z][A-Za-z0-9_-]+)/)?(?P<name>[A-Za-z][A-Za-z0-9_.-]+)(?=#\d+(?![A-Za-z0-9]))"
+)
+# 内置的通用词：只放行不带组织的写法，不分大小写。
+REF_WORDS_OK = frozenset({
+    "pr", "mr", "issue", "issues", "pull", "gh", "pkcs", "fix", "fixes", "fixed", "close", "closes", "closed",
+    "resolve", "resolves", "resolved", "bug", "ticket", "task", "step", "item",
+})
 
 # 交办人 + （日期、时间、单号、「说／定／问…」）+ 引号。中间夹了别的动作（例如「点」某个按钮）不算原话。
 _WHO = r"(?<![A-Za-z0-9_])(?:Owner(?![A-Za-z0-9_])|交办人)"
@@ -121,9 +154,11 @@ QID_RE = re.compile(r"(?<![A-Za-z0-9_-])Q-(?!DEMO|EXAMPLE)[A-Z][A-Za-z0-9_-]*")
 
 
 def email_ok(local: str, domain: str) -> bool:
-    domain = domain.lower()
+    local, domain = local.lower(), domain.lower()
     return (
-        local.lower() in ("noreply", "git")  # git 加主机名是 ssh 地址，不是邮箱
+        (local == "git" and GIT_HOST_OK.fullmatch(domain) is not None)
+        or (local == "noreply" and domain in NOREPLY_DOMAIN_OK)
+        or domain.rpartition(".")[2] in UNIT_SUFFIXES
         or EMAIL_OK_DOMAIN.fullmatch(domain) is not None
         or SCALED_IMAGE.fullmatch(domain) is not None
     )
@@ -289,7 +324,8 @@ class Scanner:
         path = root / EXAMPLES_FILE if root else None
         if path is None or not path.is_file():
             return frozenset()
-        return frozenset(line.strip().lower() for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        lines = (line.strip().lower() for line in path.read_text(encoding="utf-8").splitlines())
+        return frozenset(line for line in lines if line and not line.startswith("#"))
 
     def _is_fiction(self, value: str) -> bool:
         if value not in self.fiction_seen:
@@ -310,6 +346,14 @@ class Scanner:
             for match in pattern.finditer(text):
                 if match[0].lower() not in self.examples and (index > 1 or private_ip(match[0])):
                     yield Hit("machine", str(index), *match.span())
+        for match in INTERNAL_HOST_RE.finditer(text):
+            name = match[0].lower()
+            if name not in self.examples and name not in INTERNAL_HOST_OK and not EMAIL_OK_DOMAIN.fullmatch(name):
+                yield Hit("machine", "4", *match.span())
+        for match in REF_RE.finditer(text):
+            name = match[0].lower()
+            if name not in self.examples and not (match["org"] is None and name in REF_WORDS_OK):
+                yield Hit("project", "1", *match.span())
         for index, pattern in enumerate(SPEECH_RULES, 1):
             for match in pattern.finditer(text):
                 yield Hit("speech", str(index), *match.span())
@@ -726,7 +770,8 @@ def run(argv: list[str]) -> int:
         rewrite(args.repo_dir, args.paths, args.map, args.dry_run)
         return 0
 
-    classes = [cls for cls in args.classes if not (args.rules_only and cls in ("account", "project"))]
+    # account 只有名单规则；project 还有一条通用规则，--rules-only 时照跑。
+    classes = [cls for cls in args.classes if not (args.rules_only and cls == "account")]
     if not classes:
         raise Refuse("--rules-only 时这几类没有规则可跑")
     terms = None if args.rules_only else load_terms()
