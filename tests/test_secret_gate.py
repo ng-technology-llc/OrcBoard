@@ -209,6 +209,14 @@ class GateTestCase(unittest.TestCase):
             self.assertTrue(any(re.search(rf"(?<!\d){line}(?!\d)", row) for row in rows),
                             f"写着 {path} 的行里没有行号 {line}\n{output}")
 
+    def assertPlainFileName(self, res, path):
+        """打印的文件名就是仓库里的路径 path 本身：前面不接别的路径字符，也没有多出 a/、b/ 这类前缀。"""
+        output = res.stdout + res.stderr
+        self.assertRegex(output, rf"(?<![\w./-]){re.escape(path)}",
+                         f"打印的文件名不是 {path} 本身（前面多了 a/、b/ 这类前缀？）\n{output}")
+        self.assertNotRegex(output, rf"(?<![\w./-])\w/{re.escape(path)}",
+                            f"打印的文件名 {path} 前面带了 a/、b/ 这类前缀\n{output}")
+
     # ── 推送 ──────────────────────────────────────────────
 
     def make_push_world(self, tag=""):
@@ -509,6 +517,84 @@ class RealGitleaksPushTest(GateTestCase):
                             stdin=push_rows(("refs/heads/main", merge, "refs/heads/main", base)))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertNoSecret(res, token)
+
+    def octopus_merge(self, tag, token):
+        """从初始提交分出 x、y 两个分支各提交一次，main 自己再提交一次，然后把 x、y 一起合进 main（三个双亲的章鱼合并），
+        合并提交里另外新加 ops/octopus.env（第 2 行是 BOT_PAT）；返回（仓库，目的地裸仓库，分叉点，合并提交）。"""
+        work, bare = self.make_push_world(tag)
+        base = self.head(work)
+        self.branch_commit(work, "x", base, {"docs/x.md": "# x\n\n- first\n- second\n"}, "x work")
+        self.branch_commit(work, "y", base, {"docs/y.md": "# y\n\n- first\n- second\n"}, "y work")
+        self.write(work, "README.md", "# demo service\n\nMain keeps moving.\n")
+        self.commit(work, "main work")
+        self.git(work, "merge", "-q", "--no-ff", "--no-commit", "x", "y")
+        self.write(work, "ops/octopus.env", f"CHANNEL=beta\nBOT_PAT={token}\nREGION=eu\n")
+        merge = self.commit(work, "merge x and y")
+        self.assertEqual(len(self.parents(work)), 3, "夹具不对：这不是三个双亲的合并")
+        return work, bare, base, merge
+
+    def assertRefusesOctopus(self, res, token):
+        """拒推：退出 2，只打印一行原因（说的是合并），输出不带假密钥，也不带文件内容。"""
+        output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 2, f"待推送的提交里有三个及以上双亲的合并，应拒推、退出 2\n{output}")
+        rows = [row for row in output.splitlines() if row.strip()]
+        self.assertEqual(len(rows), 1, f"应只打印一行原因\n{output}")
+        self.assertIn("合并", rows[0], f"原因里没说是三个及以上双亲的合并（请改用两个双亲的合并）\n{output}")
+        self.assertNoSecret(res, token)
+        self.assertNotIn("BOT_PAT", output, "输出里带出了文件内容")
+
+    def test_octopus_merge_among_the_pending_commits_is_refused(self):
+        """验收：待推送的提交里有三个及以上双亲的合并（章鱼合并），拒推，退出 2，打印一行原因，输出不带任何内容
+        （PR #4 第二轮评审，领队裁定）。这种合并的净改动扫不出来，按「出错不放行」拦下。
+        章鱼合并在最上面、章鱼合并上面又有普通提交，各一例；对照：章鱼合并早已在目的地，在它上面推干净的提交，放行。"""
+        with self.subTest("章鱼合并本身新加一个带假密钥的文件"):
+            token = fake_token()
+            work, _, base, merge = self.octopus_merge("-tip", token)
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", merge, "refs/heads/main", base)))
+            self.assertRefusesOctopus(res, token)
+        with self.subTest("章鱼合并上面又有一个干净的普通提交"):
+            token = fake_token()
+            work, _, base, _ = self.octopus_merge("-under", token)
+            self.write(work, "docs/guide.md", "# guide\n\n- install\n- run\n")
+            tip = self.commit(work, "add guide")
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", tip, "refs/heads/main", base)))
+            self.assertRefusesOctopus(res, token)
+        with self.subTest("对照：章鱼合并早已在目的地，在它上面推干净的提交，放行"):
+            token = fake_token()
+            work, bare, _, merge = self.octopus_merge("-known", token)
+            self.push_direct(work, bare, "main")
+            self.write(work, "docs/guide.md", "# guide\n\n- install\n- run\n")
+            tip = self.commit(work, "add guide")
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", tip, "refs/heads/main", merge)))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertNoSecret(res, token)
+
+    def test_reported_file_name_has_no_diff_prefix(self):
+        """验收：有命中时打印的文件名不带 a/、b/ 这类前缀（PR #4 第二轮评审，领队裁定）。
+        解决冲突的合并那一例：gitleaks 解析这种合并的 diff 时会在文件名前留下 b/，闸要打印 config/deploy.env 本身。
+        对照：文件真放在 b/ 目录下时，b/ 是文件名的一部分，照原样打印，不能当成前缀削掉。"""
+        with self.subTest("解决冲突时把假密钥写进冲突的文件"):
+            token = fake_token()
+            work, base, merge = self.merge_side_resolving_a_conflict("-conflict", token)
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", merge, "refs/heads/main", base)))
+            self.assertReportsHit(res, LEAK_FILE, LEAK_LINE)
+            self.assertPlainFileName(res, LEAK_FILE)
+            self.assertNoSecret(res, token)
+        with self.subTest("对照：文件真在 b/ 目录下"):
+            work, _ = self.make_push_world("-bdir")
+            base = self.head(work)
+            token = fake_token()
+            self.write(work, "b/notes.env", f"OWNER=ops\nNOTES_PAT={token}\n")
+            leak = self.commit(work, "add notes settings")
+            res = self.run_gate(work, "push", GITHUB_HTTPS,
+                                stdin=push_rows(("refs/heads/main", leak, "refs/heads/main", base)))
+            self.assertReportsHit(res, "b/notes.env", 2)
+            self.assertPlainFileName(res, "b/notes.env")
+            self.assertNoSecret(res, token)
 
     def test_commits_the_destination_already_has_are_not_scanned_again(self):
         """不变式（只读将要推送的内容）：目的地早已有一个带假密钥的提交（闸出现以前推上去的），在它上面推干净的提交放行，
