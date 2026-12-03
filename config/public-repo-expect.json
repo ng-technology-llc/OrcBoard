@@ -1,0 +1,23 @@
+{
+  "说明": "公开仓库期望设置与参与账号（#7）。只放公开可见的设置期望和账号名，不放隐私信息。",
+  "secret_scanning": "enabled",
+  "secret_scanning_push_protection": "enabled",
+  "default_workflow_permissions": "read",
+  "can_approve_pull_request_reviews": false,
+  "forbidden_variables": [
+    "CI_RUNNER"
+  ],
+  "protected_branches": [
+    "main",
+    "dev"
+  ],
+  "interaction_limit": {
+    "limit": "collaborators_only",
+    "min_days_remaining": 30
+  },
+  "has_discussions": false,
+  "accounts": [
+    "ng-technology-llc",
+    "web-flow"
+  ]
+}
