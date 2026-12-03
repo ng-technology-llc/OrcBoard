@@ -540,7 +540,7 @@ def fetch_open_issue_metadata(repo: str) -> list[dict[str, Any]]:
         "--state",
         "open",
         "--json",
-        "number,title,labels,updatedAt",
+        "number,title,labels,updatedAt,body,createdAt",
     ]
     # Fallback without --limit for older gh versions
     variants = [base + ["--limit", "1000"], base]
@@ -581,15 +581,56 @@ def extract_label_names(issue: dict[str, Any]) -> list[str]:
     return names
 
 
+def format_new_issue_line(
+    iss: dict[str, Any],
+    labels: list[str],
+    scan_privacy: bool,
+    privacy_since: datetime | None,
+) -> tuple[str, bool, bool]:
+    """Return ``(line, record_in_seen, inconclusive)`` for one reported issue."""
+    num = iss["number"]
+    label_text = ",".join(labels)
+    if scan_privacy:
+        try:
+            leaks = privacy_classes(iss, privacy_since)
+        except PrivacyScanError:
+            return f"new: #{num} *** labels={label_text} 隐私=没有结论", False, True
+        if leaks:
+            return (
+                f"new: #{num} *** labels={label_text} 隐私={','.join(leaks)}",
+                False,
+                False,
+            )
+    title = str(iss.get("title", "") or "").strip()
+    return f"new: #{num} {title} labels={label_text}", True, False
+
+
+def emit_new_issues(lines: list[str], no_verdict: int) -> int:
+    """Print ``new:`` lines and exit 2 with one fixed stderr line when any scan failed."""
+    for line in lines:
+        print(line)
+    sys.stdout.flush()
+    if no_verdict:
+        print(f"error: 隐私扫描没有结论：{no_verdict} 张", file=sys.stderr)
+        sys.stderr.flush()
+        return 2
+    return 0
+
+
 def check_and_update_new_issues(
     repo: str, coord_dir: str | None
-) -> list[str]:
+) -> tuple[list[str], int]:
     """Report open issues that are unseen or whose label set changed.
 
+    Returns ``(lines, no_verdict_count)``. When ``dispatch.json`` sets
+    ``privacy`` to ``required``, each reported issue at or after
+    ``privacy_since`` is scanned via ``privacy_classes``; hits and inconclusive
+    scans mask the title as ``***`` and are not recorded in ``gate-seen.json``.
     gate-seen.json maps issue number to ``{"labels": [sorted label names]}``.
     Older records hold an updatedAt string; those numbers count as seen with
     unknown labels, so they are not reported once, and are rewritten here.
     """
+    scan_privacy, privacy_since = load_privacy_settings(coord_dir)
     gate_seen_path = (
         os.path.join(coord_dir, "gate-seen.json") if coord_dir else None
     )
@@ -605,6 +646,7 @@ def check_and_update_new_issues(
 
     issues = fetch_open_issue_metadata(repo)
     new_items: list[tuple[int, str]] = []
+    no_verdict = 0
     changed = False
     for iss in issues:
         if iss.get("state", "OPEN").upper() == "CLOSED":
@@ -624,11 +666,15 @@ def check_and_update_new_issues(
             seen[num_str] = {"labels": label_key}
             changed = True
             continue
-        title = str(iss.get("title", "") or "").strip()
-        line = f"new: #{num} {title} labels={','.join(labels)}"
+        line, record_in_seen, inconclusive = format_new_issue_line(
+            iss, labels, scan_privacy, privacy_since
+        )
         new_items.append((num, line))
-        seen[num_str] = {"labels": label_key}
-        changed = True
+        if inconclusive:
+            no_verdict += 1
+        if record_in_seen:
+            seen[num_str] = {"labels": label_key}
+            changed = True
 
     new_items.sort(key=lambda x: x[0])
     if changed and gate_seen_path:
@@ -640,15 +686,12 @@ def check_and_update_new_issues(
         except Exception as e:
             sys.stderr.write(f"warning: failed to write {gate_seen_path}: {e}\n")
 
-    return [line for _, line in new_items]
+    return [line for _, line in new_items], no_verdict
 
 
 def run_new(repo: str, coord_dir: str | None) -> int:
-    lines = check_and_update_new_issues(repo, coord_dir)
-    for line in lines:
-        print(line)
-    sys.stdout.flush()
-    return 0
+    lines, no_verdict = check_and_update_new_issues(repo, coord_dir)
+    return emit_new_issues(lines, no_verdict)
 
 
 WAIT_NEW_MAX_FAILURES = 3
@@ -661,7 +704,7 @@ def run_wait_new(
     try:
         while True:
             try:
-                lines = check_and_update_new_issues(repo, coord_dir)
+                lines, no_verdict = check_and_update_new_issues(repo, coord_dir)
             except GhError as exc:
                 # One failed check is not an empty repository: say so and try
                 # again at the next interval. Only a run of failures stops.
@@ -675,11 +718,8 @@ def run_wait_new(
                 time.sleep(interval)
                 continue
             failures = 0
-            if lines:
-                for line in lines:
-                    print(line)
-                sys.stdout.flush()
-                return 0
+            if lines or no_verdict:
+                return emit_new_issues(lines, no_verdict)
             time.sleep(interval)
     except KeyboardInterrupt:
         return 0

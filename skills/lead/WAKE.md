@@ -21,7 +21,12 @@ Handle each printed line in order:
 - `review-needed:`: the ticket waits for its approach check (做法复核). Send the
   batch of such tickets from one Owner answer to one `plan-review` worker in
   做法复核 mode, once for the batch, and dispatch none of them until §2 says so.
-- `new:`: normalize the issue, add labels, or notify the Owner.
+- `new:`: normalize the issue, add labels, or notify the Owner. When a `new:`
+  line carries `隐私=`, the public issue had a privacy hit or an inconclusive
+  scan (`隐私=没有结论`); follow the project's leak procedure, never quote the
+  issue text in your reply, and do not restart `--wait-new` until every such
+  line clears (it returns immediately while one remains), then restart it once
+  cleared.
 - `version: content-changed <hash>`: **keep this session / 不换会话**;
   immediately reread `SKILL.md`, `DISPATCH.md`, `WAKE.md`, `PLAN.md`, and
   `DELIVERY.md` under `<skill-dir>`; workers read the briefs, so the lead need
