@@ -154,6 +154,54 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # 每次事件都用固定版本 gitleaks 扫密钥（#14），不依赖 plan、不按改动范围跳过。
+  secrets:
+    name: secrets
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 扫提交范围和全历史都需要完整历史与父提交，取全量。
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install the pinned gitleaks
+        run: |
+          gitleaks_path=$(python3 tools/get_gitleaks.py)
+          echo "ORCBOARD_GITLEAKS=$gitleaks_path" >> "$GITHUB_ENV"
+      - name: Scan commits for secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -e
+          if [ "$EVENT" = "pull_request" ]; then
+            if git rev-parse --verify -q 'HEAD^2^{commit}' >/dev/null; then
+              python3 -I tools/secret_sweep.py range "$(git rev-parse HEAD^1)" "$(git rev-parse HEAD^2)"
+            else
+              echo "secrets: pull_request 检出缺少两个父提交，改扫全部历史" >&2
+              python3 -I tools/secret_sweep.py refs
+            fi
+          elif [ "$EVENT" = "push" ] && { [ "$REF" = "refs/heads/dev" ] || [ "$REF" = "refs/heads/ui-a" ]; }; then
+            # dev 和 ui-a 连续推送时会取消前一轮，改扫 origin/main 之后的全部提交。
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            python3 -I tools/secret_sweep.py range origin/main "$SHA"
+          elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            if [ -n "${BEFORE//0/}" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              python3 -I tools/secret_sweep.py range "$BEFORE" "$SHA"
+            else
+              git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+              python3 -I tools/secret_sweep.py refs
+            fi
+          else
+            git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+            python3 -I tools/secret_sweep.py refs
+          fi
+
   # 领队测试整组（tests/lead：快的，加上真 git 的三个慢模块 test_lead_cleanup、test_lead_audit、test_lead_reclaim，#1358）。
   # test 的「Run checks」步骤设了 LEAD_GROUP_SKIP=1，tests/lead/__init__.py 据此整组不收；这一个任务和 test 并行，整组跑（#1472）。
   # 要不要跑，用的是 tools/ci-plan.mjs 的 python.scope，和 tools/check.sh 同一条规则：scope 为 lead 或 all 时跑，
@@ -211,6 +259,11 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "lead-slow: 事件 $EVENT，分支 $REF，run=$run（$why）"
+      - name: Install the pinned gitleaks
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        run: |
+          gitleaks_path=$(python3 tools/get_gitleaks.py)
+          echo "ORCBOARD_GITLEAKS=$gitleaks_path" >> "$GITHUB_ENV"
       - name: Run the lead tests
         if: ${{ steps.decide.outputs.run == 'true' }}
         run: |
