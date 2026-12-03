@@ -1,0 +1,7 @@
+{
+  "rules": {
+    "no-debugger": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/ban-ts-comment": "error"
+  }
+}

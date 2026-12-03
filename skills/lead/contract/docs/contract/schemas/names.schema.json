@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/names.schema.json",
+  "title": "窗格名",
+  "description": "领队给 Herdr 窗格起的名字。看板靠名字认领队、工人、接力窗口（board.is_lead_name、board._parse_worker_name、resources.is_relay_window）。见 lead-board.md「窗格和工人的命名」。",
+  "x-contract-version": 1,
+  "type": "string",
+  "anyOf": [
+    {"$ref": "#/$defs/lead"},
+    {"$ref": "#/$defs/old_lead"},
+    {"$ref": "#/$defs/worker"},
+    {"$ref": "#/$defs/relay_window"}
+  ],
+  "$defs": {
+    "lead": {
+      "title": "现任领队",
+      "type": "string",
+      "pattern": "^lead-\\S",
+      "not": {"pattern": "-old\\d*$", "description": "以 -old 结尾的是被换下的领队，不是现任"}
+    },
+    "old_lead": {
+      "title": "被换下的领队",
+      "type": "string",
+      "pattern": "^lead-.*-old\\d*$"
+    },
+    "worker": {
+      "title": "工人",
+      "type": "string",
+      "pattern": "^(?:[a-z]+-)?[a-z]+\\d+(?:-\\d+|[b-z])?$",
+      "description": "应为 [<项目前缀>-]<角色字母><单号>[-<序号>|<b-z>]，例如 ab-x602、x602b、ab-r598-2"
+    },
+    "relay_window": {
+      "title": "接力窗口",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*-q\\d+[b-z]?$",
+      "description": "应为 <项目前缀>-q<单号>[<b-z>]"
+    }
+  }
+}

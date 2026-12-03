@@ -1,0 +1,298 @@
+.wbk-block[data-block='cards'] {
+  /* 对话栏的末段、输入框上方，只住那条固定提醒条（#1197，docs/design/lead-desk.md :117）：
+     整张卡按题的时刻排进上面的对话时间线（:115），这里不再放卡，所以块随提醒条定高、不块内滚。 */
+  flex: 0 0 auto;
+  min-height: 0;
+  overflow: visible;
+}
+
+/* 没有卡时提醒条就没有了：这一块连同它的栏距一起让出，对话和发送框之间和以前一样没有缝（B-workbench-541）。
+   只写了「领队等你定」、没有题时这一块照样要露出来，那句才看得见（#1880） */
+.wbk-block[data-block='cards']:not(:has(.lp-reminder, .wb-owner-waiting)) {
+  display: none;
+}
+
+/* 「领队等你定」那句：标签和要定的事之间留一点空，宽屏和手机共用（#1880） */
+.wb-owner-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.wb-cards {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* 提醒条处展开的是新样子的卡（#1637）：内边距、间距照卡自己的，不再压紧；卡底不留外边距，和提醒条之间的距离由展开区给 */
+.lp-reminder-expanded .ask-card {
+  margin: 0;
+}
+
+/* 时间线里那一行卡（#1197）：卡片按题的时刻排进对话（`MessageItem.slot`，见 timeline/buildItems），
+   不跟着消息左右靠边，占满整条记录流的宽度。 */
+.message-list-container > .message-slot {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 4px 0;
+}
+
+.message-slot .ask-card,
+.message-slot .action-card {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.lp-timeline-summary {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  background: var(--hover, rgba(0, 0, 0, 0.03));
+  border-radius: 6px;
+}
+
+.lp-timeline-summary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  font-size: 14px;
+  color: var(--ink, #141312);
+  text-align: left;
+  max-width: 100%;
+}
+
+.lp-timeline-summary-k {
+  color: var(--accent, #c92a2a);
+  flex-shrink: 0;
+}
+
+.lp-timeline-summary-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 浮动跳转按钮 */
+.lp-jump {
+  /* 贴着提醒条上方浮起来（#1197）：块里只住提醒条那一段，这个按钮一占位就会把上面的
+     对话时间线挤矮 44 像素，停在底部的那条消息就被裁在视口外（B-workbench-735）。
+     不用 fixed：窄屏 fixed 会压住底部页签栏，挡住点击。 */
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 6px 16px;
+  min-height: 44px;
+  border-radius: 22px;
+  background: var(--ink, #141312);
+  color: var(--on-ink);
+  font-weight: var(--w-strong, 600);
+  border: none;
+  cursor: pointer;
+  /* 15px：第二档字（meta），全站最小字号（#1648，#1554） */
+  font-size: var(--fs-meta);
+  box-shadow: var(--shadow-float);
+  z-index: 10;
+  transition: opacity 0.2s ease;
+}
+
+.lp-jump[hidden] {
+  display: none !important;
+}
+
+/* 发送框上方浮起的提醒条（#1648，方案 #1621 1.9「提醒条」）：白底整圆的胶囊「● 待你回答 N · 题目」，
+   居中，底边离发送框顶边 10（留白在这一块自己的下内边距里，手机首屏对齐「提醒条下沿到发送框上沿」时一起算进去）。
+   点它，卡在胶囊上方就地展开；上一题、下一题在胶囊里。 */
+.lp-reminder {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: auto;
+  padding-bottom: 10px;
+}
+
+.lp-reminder-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  width: fit-content;
+  max-width: 100%;
+  height: 44px;
+  max-height: 46px;
+  margin: 0 auto;
+  padding: 0 var(--sp-1) 0 var(--sp-4);
+  background: var(--surface);
+  border: 0;
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-bar);
+  box-sizing: border-box;
+}
+
+.lp-remind-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 44px;
+  background: none;
+  border: none;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  text-align: left;
+  padding: 0 var(--sp-2) 0 0;
+  font-size: var(--fs-body);
+  color: var(--ink);
+}
+
+/* 按钮还带着折叠入口的 .more-row（status.css：上边线、整宽、灰底悬停）：在胶囊里一概不要，
+   胶囊自己就是浮起的一块；悬停时题目加下划线 */
+.lp-reminder-bar .lp-remind-toggle,
+.lp-reminder-bar .lp-remind-toggle:hover {
+  width: auto;
+  justify-content: flex-start;
+  padding: 0 var(--sp-2) 0 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+}
+
+.lp-reminder-bar .lp-remind-toggle:hover .lp-remind-title {
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+}
+
+/* 「● 待你回答 N」：红字红记号（红只给「待你回答」「待办」的字和记号，方案 1.2） */
+.lp-remind-lead {
+  color: var(--red);
+  font-weight: var(--w-strong, 600);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.lp-remind-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-remind-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  flex-shrink: 0;
+}
+
+/* 上一题、下一题：胶囊里 44 的圆按钮，只有一个箭头 */
+.lp-remind-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: var(--fs-title);
+  line-height: 1;
+}
+
+.lp-remind-step:disabled {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+
+.lp-remind-num {
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  min-width: 28px;
+  text-align: center;
+}
+
+/* 卡在胶囊上方就地展开：新样子的卡自己是白卡，这一层不另画底色和线，只在卡和胶囊之间留 8 */
+.lp-reminder-expanded {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0 0 var(--sp-2);
+  background: transparent;
+}
+
+.lp-reminder-expanded[hidden] {
+  display: none !important;
+}
+
+.lp-reminder-expanded > .lp-reminder-card {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.lp-nudge-message {
+  padding: 8px 12px;
+  margin: 8px 0;
+  background: var(--hover, rgba(0, 0, 0, 0.04));
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--dim, #666666);
+  text-align: right;
+  align-self: flex-end;
+}
+
+/* 窄屏自适应与键盘贴底 */
+/*
+ * 块式工作台窄于 1024、和 1024–1279 的矮视口（workbench.css）：提醒条那一块钉成一条 46 高、贴着块底，
+ * 这里不再留离发送框的 10，免得条被块裁掉。手机聊天页（phone/）和宽屏照上面留 10。
+ */
+@media (max-width: 1023px), (max-height: 700px) and (max-width: 1279px) {
+  .wb-cards > .lp-reminder {
+    padding-bottom: 0;
+  }
+}
+
+/*
+ * 窄屏展开卡（#1314，S41b 复验二 D-4）：390×844 上题目、「发送」「跳过（领队定）」要一起看得见、点得中，
+ * 输入区不动。工作台根是一屏高（顶栏、页头一行、底部切换条、发送框占掉约 400），卡要近 500，
+ * 只让时间线让到 0 时卡的下半截落在发送框底下。展开时对话整段让出（时间线连同它的栏距不占位），
+ * 页头那一行和底部切换条也让出（点提醒条收起就回来，和手机整页 `#leads/` 展开时一样只剩卡和输入区）；
+ * 卡还是放不下时在答题卡块里滚，提醒条贴在块底，不压到发送框上。
+ * 只管高于 700 的窄屏：矮视口那一档整页滚（workbench.css，#1252），不用让。
+ */
+@media (max-width: 1023px) and (min-height: 701px) {
+  .wbk-root:has(.lp-reminder-expanded:not([hidden])) > .wbk-header,
+  .wbk-root:has(.lp-reminder-expanded:not([hidden])) > .wbk-switch,
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='conversation/timeline'] {
+    display: none;
+  }
+
+  .wbk-col-conversation > .wbk-block[data-block='cards']:has(.lp-reminder-expanded:not([hidden])) {
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .wb-cards .lp-reminder-expanded {
+    padding-top: 4px;
+  }
+}

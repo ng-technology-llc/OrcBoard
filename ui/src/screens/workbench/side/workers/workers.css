@@ -1,0 +1,56 @@
+/* 工作台工人块：标题、计数、折起的去向行。工人行本身的样式在 parts/worker-row。 */
+
+.wk-block {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wk-title {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wk-sum {
+  margin: 0 0 8px;
+  color: var(--ink-2, #4d4943);
+  font-size: 15px;
+}
+
+.wk-more,
+.wk-group-btn {
+  display: block;
+  margin: 6px 0 0;
+  padding: 4px 0;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: var(--ink-2, #4d4943);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wk-group {
+  margin-top: 6px;
+}
+
+.wk-resources {
+  display: block;
+  margin: 12px 0 0;
+  padding: 4px 0;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: var(--ink, #141312);
+  font: inherit;
+  font-size: 15px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.wk-resources:disabled {
+  color: var(--ink-2, #4d4943);
+  cursor: default;
+}

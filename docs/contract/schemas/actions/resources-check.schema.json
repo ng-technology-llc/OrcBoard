@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/resources-check.schema.json",
+  "title": "/api/resources/check",
+  "description": "触发后台起 audit.py 进行闲置资源审计检查。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "state",
+    "items"
+  ],
+  "properties": {
+    "state": {
+      "type": "string",
+      "description": "调度器状态"
+    },
+    "checked_at": {
+      "type": ["number", "null"],
+      "description": "上次检查时间戳"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "../endpoints/resources.schema.json#/$defs/resource_item"
+      },
+      "description": "资源项列表，形状同 GET /api/resources 的 items"
+    },
+    "unchecked": {
+      "$ref": "../endpoints/resources.schema.json#/properties/unchecked",
+      "description": "未检查项列表，形状同 GET /api/resources 的 unchecked"
+    },
+    "storage_totals": {
+      "$ref": "../endpoints/resources.schema.json#/properties/storage_totals",
+      "description": "磁盘占用统计，形状同 GET /api/resources 的 storage_totals"
+    },
+    "error": {
+      "type": ["string", "null"],
+      "description": "错误说明"
+    },
+    "audit_seconds": {
+      "type": ["number", "null"],
+      "description": "审计耗时"
+    },
+    "clean": {
+      "$ref": "../endpoints/resources.schema.json#/properties/clean",
+      "description": "清理状态，形状同 GET /api/resources 的 clean"
+    },
+    "audit_stages": {
+      "$ref": "../endpoints/resources.schema.json#/properties/audit_stages",
+      "description": "扫描各阶段耗时拆解，形状同 GET /api/resources 的 audit_stages"
+    },
+    "check_id": {
+      "$ref": "../endpoints/resources.schema.json#/properties/check_id",
+      "description": "当前批次检查 ID，形状同 GET /api/resources 的 check_id"
+    },
+    "board_keep_only": {
+      "$ref": "../endpoints/resources.schema.json#/properties/board_keep_only",
+      "description": "由看板保护保留的条目数，形状同 GET /api/resources 的 board_keep_only"
+    },
+    "ready": {
+      "$ref": "../endpoints/resources.schema.json#/properties/ready",
+      "description": "可直接安全清理的资源概览，形状同 GET /api/resources 的 ready"
+    },
+    "clean_log_path": {
+      "$ref": "../endpoints/resources.schema.json#/properties/clean_log_path",
+      "description": "清理日志路径，形状同 GET /api/resources 的 clean_log_path"
+    },
+    "decide_count": {
+      "$ref": "../endpoints/resources.schema.json#/properties/decide_count",
+      "description": "待你决定的项数，形状同 GET /api/resources 的 decide_count"
+    },
+    "auto_clean": {
+      "$ref": "../endpoints/resources.schema.json#/properties/auto_clean",
+      "description": "看板在后台自己清理确定安全的项的状态，形状同 GET /api/resources 的 auto_clean"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "description": "空请求体",
+      "properties": {}
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

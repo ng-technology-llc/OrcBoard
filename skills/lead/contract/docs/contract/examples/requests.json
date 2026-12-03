@@ -1,0 +1,40 @@
+{
+  "valid": [
+    {"value": {"version": 1, "updated_at": "2026-01-05T10:00:00+00:00", "lead": {"name": "lead-orcboard", "pane": "wP:pM4"},
+      "requests": [
+        {"id": "R5", "said": "原话", "said_at": "2026-01-05T09:00:00+00:00", "did": "做了", "result": "结果", "state": "doing",
+         "issues": [416], "waiting_on": null, "reason": "", "updated_at": "2026-01-05T10:00:00+00:00",
+         "title": "把借书登记修成能用", "now": "结论是不用等签字。", "next": "另一张单修登记被盖掉的问题。"},
+        {"id": "R6", "said": "原话", "said_at": "2026-01-05T09:00:00+00:00", "state": "queued", "waiting_on": {"issue": 12}},
+        {"id": "R7", "said": "原话", "said_at": "2026-01-05T09:00:00+00:00", "state": "waiting_owner", "waiting_on": {"question": "Q5"}},
+        {"id": "R8", "said": "原话", "said_at": "2026-01-05T09:00:00+00:00", "state": "declined", "reason": "不值得做"},
+        {"id": "R9", "origin": "owner", "said": "原话", "said_at": "2026-01-05T09:00:00+00:00", "state": "done", "issues": [], "unknown": 1},
+        {"id": "R10", "origin": "lead", "said": "原话", "said_at": "2026-01-05T09:00:00+00:00", "state": "handed_off", "handed_to": "kiosk", "taken_from": {"project": "flower-shop", "id": "R3"}}
+      ]}},
+    {"expect": "warn", "value": {"version": 1, "lead": {"pane": "wP:pM4"}, "updated_at": "2026-01-05T10:00:00Z", "requests": [
+      {"id": "R1", "said": "原话", "said_at": "2026-01-05T09:00:00Z", "state": "doing", "title": "这是一个远远超过二十四个字的标题，看板会把它当成没写并且标出来"}]}},
+    {"expect": "warn", "value": {"version": 1, "lead": {"pane": "wP:pM4"}, "updated_at": "2026-01-05T10:00:00Z", "requests": [
+      {"id": "R1", "said": "原话", "said_at": "2026-01-05T09:00:00Z", "state": "doing", "now": 5}]}},
+    {"expect": "warn", "value": {"version": 1, "lead": {"pane": "wP:pM4"}, "updated_at": "2026-01-05T10:00:00Z", "requests": [
+      {"id": "R1", "said": "原话", "said_at": "2026-01-05T09:00:00Z", "state": "doing", "taken_from": {"project": "", "id": "R2"}}]}}
+  ],
+  "invalid": [
+    {"path": "$.version", "value": {"version": "1", "requests": []}},
+    {"path": "$.requests", "value": {"version": 1}},
+    {"path": "$.requests[0].state", "value": {"version": 1, "requests": [{"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "paused"}]}},
+    {"path": "$.requests[0].said", "value": {"version": 1, "requests": [{"id": "R1", "said_at": "2026-01-05T09:00:00Z", "state": "done"}]}},
+    {"path": "$.requests[0].waiting_on", "value": {"version": 1, "requests": [{"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "queued"}]}},
+    {"path": "$.requests[0].waiting_on.question", "value": {"version": 1, "requests": [{"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "waiting_owner", "waiting_on": {"issue": 3}}]}},
+    {"path": "$.requests[0].reason", "value": {"version": 1, "requests": [{"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "unplanned", "reason": " "}]}},
+    {"path": "$.requests[0].issues[0]", "value": {"version": 1, "requests": [{"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "done", "issues": [0]}]}},
+    {"path": "$.requests[0].issues[0]", "value": {"version": 1, "requests": [{"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "done", "issues": ["#3"]}]}},
+    {"path": "$.requests[1].id", "value": {"version": 1, "requests": [
+      {"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "done"}, {"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "done"}]}},
+    {"expect": "warn", "path": "$.requests[0].next", "value": {"version": 1, "lead": {"pane": "p"}, "updated_at": "2026-01-05T10:00:00Z", "requests": [
+      {"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "doing", "next": "这一句下一步写得太长了，超过了约定里四十个字的上限，看板会把它当成没写，并在这一条上标出来"}]}},
+    {"path": "$.requests[0].origin", "value": {"version": 1, "requests": [
+      {"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "doing", "origin": "bot"}]}},
+    {"path": "$.requests[0].handed_to", "value": {"version": 1, "requests": [
+      {"id": "R1", "said": "s", "said_at": "2026-01-05T09:00:00Z", "state": "handed_off", "handed_to": ""}]}}
+  ]
+}

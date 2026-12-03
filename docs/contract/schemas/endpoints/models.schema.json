@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/models.schema.json",
+  "title": "/api/models",
+  "description": "各工种模型选择与可用模型配置清单，以及「自定义地址」（直连）的当前设置。server.py 产出，页面只读；POST /api/models 回的也是这个形状。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["jobs", "available", "default"],
+  "properties": {
+    "jobs": {
+      "type": "object",
+      "required": ["brief", "replies", "titles", "summaries", "tasks", "tidy", "fallback"],
+      "properties": {
+        "brief": { "$ref": "#/$defs/job" },
+        "replies": { "$ref": "#/$defs/job" },
+        "titles": { "$ref": "#/$defs/job" },
+        "summaries": { "$ref": "#/$defs/job" },
+        "tasks": { "$ref": "#/$defs/job" },
+        "tidy": { "$ref": "#/$defs/tidy_job" },
+        "fallback": { "$ref": "#/$defs/fallback_job" }
+      }
+    },
+    "available": {
+      "type": "array",
+      "description": "全局可用模型列表",
+      "items": { "$ref": "#/$defs/model_info" }
+    },
+    "default": {
+      "type": "string",
+      "description": "默认兜底模型标识"
+    },
+    "direct": {
+      "type": "object",
+      "description": "自定义地址（直连，#1420）：~/.config/orcboard/direct.json 的当前内容，和密钥有没有。永远不含密钥本身，没有任何字段返回密钥的值。",
+      "required": ["configured", "url", "model", "timeout", "key_set"],
+      "properties": {
+        "configured": { "type": "boolean", "description": "有可用的地址时为 true；为 true 时每项用途的下拉里都有直连项：代理上的全部模型（#2602，每次打开时向代理实时读取），列不出时是配置里的模型名加各项已选的直连模型" },
+        "url": { "type": "string", "description": "完整的 /chat/completions 地址；没有配置时为空串。地址里的用户名和密码不会返回" },
+        "model": { "type": "string", "description": "模型名：列不出代理上的模型时用这一个（#2602）；没有配置时为空串" },
+        "timeout": { "type": ["number", "null"], "description": "超时（秒）；没填时为 null，实际按 60 秒算" },
+        "key_set": { "type": "boolean", "description": "密钥有没有配置（环境变量 ORCBOARD_DIRECT_KEY 或钥匙串 orcboard-direct），只判断有没有；没有地址时不查，恒为 false。认证命令不算在内" },
+        "key_command": { "type": "string", "description": "认证命令（#2090）：direct.json 里 key_command 的可执行文件路径，环境变量和钥匙串都没有密钥时运行它取密钥；没有时为空串。打开模型设置时为列模型可能运行它（#2602，取到的密钥同样留 5 分钟）。后台每次都给，旧场景可以没有" },
+        "key_command_ok": { "type": ["boolean", "null"], "description": "这条路径在本进程里最近一次取密钥是否成功；还没运行过（或换了路径）为 null。打开模型设置时为列模型取密钥也算一次（#2602）。后台每次都给，旧场景可以没有" },
+        "list_error": { "type": "string", "description": "列不出代理上的模型时的原因（#2602），一句话，不含密钥；列出了或没有配置时不给。这时已选的直连模型照旧保留，不判为已不存在" }
+      }
+    },
+    "direct_reverted": {
+      "type": "array",
+      "description": "只在清空地址的那次 POST 回包里出现：原来选了直连、现在退回「未设置时」默认模型的用途，按面板顺序",
+      "items": {
+        "type": "object",
+        "required": ["job", "label"],
+        "properties": {
+          "job": { "type": "string", "enum": ["brief", "replies", "titles", "summaries", "tasks", "tidy", "fallback"] },
+          "label": { "type": "string", "description": "用途的中文名" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "model_info": {
+      "type": "object",
+      "required": ["id", "provider", "name", "avg_seconds", "failed"],
+      "properties": {
+        "id": { "type": "string", "description": "模型标识" },
+        "provider": { "type": "string", "description": "模型提供方" },
+        "name": { "type": "string", "description": "模型显示名称" },
+        "avg_seconds": { "type": ["number", "null"], "description": "平均耗时（秒）" },
+        "failed": { "type": "integer", "description": "今日失败次数" },
+        "failed_24h": { "type": "integer", "minimum": 0, "description": "近 24 小时失败次数（#1076）；按用途的列表里只算这项用途的失败，全局列表算全部用途。后台每次都给，旧场景可以没有" },
+        "last_error": { "type": "string", "description": "近 24 小时最近一次失败的原因；近 24 小时没有失败时不出现" }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": ["label", "note", "model", "available"],
+      "properties": {
+        "label": { "type": "string", "description": "任务中文名称" },
+        "note": { "type": "string", "description": "任务功能说明" },
+        "model": { "type": "string", "description": "当前选中的模型标识" },
+        "direct_missing": {
+          "type": "boolean",
+          "description": "这一项选了直连，但地址已不存在，或代理的模型清单（成功读到时，#2602）里已没有所选模型时为 true；此时 model 是实际在用的默认模型，恢复后自动改回直连。列不出清单时不判"
+        },
+        "available": {
+          "type": "array",
+          "description": "该任务可选模型列表",
+          "items": { "$ref": "#/$defs/model_info" }
+        }
+      }
+    },
+    "tidy_job": {
+      "type": "object",
+      "required": ["label", "note", "model", "available"],
+      "properties": {
+        "label": { "type": "string", "description": "任务中文名称" },
+        "note": { "type": "string", "description": "任务功能说明" },
+        "model": { "type": "string", "description": "当前选中的模型标识" },
+        "available": {
+          "type": "array",
+          "description": "该任务可选模型列表（有自定义地址时含直连）",
+          "items": { "$ref": "#/$defs/model_info" }
+        },
+        "direct_missing": {
+          "type": "boolean",
+          "description": "这一项选了直连，但地址已不存在，或代理的模型清单（成功读到时，#2602）里已没有所选模型时为 true；此时 model 是实际在用的默认模型，恢复后自动改回直连。列不出清单时不判"
+        }
+      }
+    },
+    "fallback_job": {
+      "type": "object",
+      "required": ["label", "note", "model", "available", "same_as"],
+      "properties": {
+        "label": { "type": "string", "description": "任务中文名称" },
+        "note": { "type": "string", "description": "任务功能说明" },
+        "model": { "type": "string", "description": "当前选中的模型标识" },
+        "available": {
+          "type": "array",
+          "description": "可选模型列表",
+          "items": { "$ref": "#/$defs/model_info" }
+        },
+        "direct_missing": {
+          "type": "boolean",
+          "description": "这一项选了直连，但地址已不存在，或代理的模型清单（成功读到时，#2602）里已没有所选模型时为 true；此时 model 是实际在用的默认模型，恢复后自动改回直连。列不出清单时不判"
+        },
+        "same_as": {
+          "type": "array",
+          "description": "与备用模型相同的任务标签列表",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

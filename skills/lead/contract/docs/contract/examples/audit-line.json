@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {"value": "reclaim: object=worktree /Users/u/project/orcboard-wt/ab-x590 project=orcboard issue=590 issue_state=CLOSED evidence=merged"},
+    {"value": "in-use: object=worker ab-x602 project=orcboard workspace=wP pane=wP:pA1 status=working issue=602"},
+    {"value": "unsure: object=process 4242 cwd=/tmp/x command=python3 server.py --port 7702 issue=602 evidence=no-issue"},
+    {"value": "reclaim: object=images count=3 unused=2 size=1.2G"},
+    {"value": "unsure: herdr unavailable"},
+    {"ref": "#/$defs/row", "value": "in-use: object=container web-1 status=running"},
+    {"value": "unsure: object=worktree /Users/u/a=b project=orcboard"},
+    {"expect": "warn", "value": "unsure: object=worktree /Users/u/my dir a=b project=orcboard"},
+    {"value": "reclaim: object=terminal wP:pVW name=ab-q521 tab=wP:tVV workspace=wP workspace_name=orcboard project=orcboard prefix=ab registered=yes fg=none bg=0 last_cmd=ended idle=2h59m idle_s=10778 tab_panes=1 evidence=empty-shell"},
+    {"value": "unsure: object=terminal wC:p3 name='main codex' tab=wC:t3 workspace=wC workspace_name=garden-planner-api project=garden-planner-api prefix=- registered=no fg=none bg=0 last_cmd=ended idle=1d11h idle_s=126000 tab_panes=1 evidence=unregistered-prefix"},
+    {"expect": "warn", "value": "reclaim: object=terminal wP:pVW name=ab-q521 tab=wP:tVV evidence=empty-shell"},
+    {"value": "reclaim: object=worker ab-p852 project=orcboard workspace=w1 pane=w1:p1 tab=w1:t1 cwd=/Users/u/project/orcboard-wt/ab-p852 status=done issue=#852 issue_state=finished evidence=delivered"}
+  ],
+  "invalid": [
+    {"path": "$", "value": "reclaim: object=printer lp0"},
+    {"path": "$", "value": "maybe: object=worktree /x project=p"},
+    {"path": "$", "value": "worktree /x project=p"},
+    {"expect": "warn", "path": "$", "value": "unsure: object=process 4242 cwd=/tmp/x"}
+  ]
+}

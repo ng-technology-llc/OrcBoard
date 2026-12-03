@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/health.schema.json",
+  "title": "/api/health",
+  "description": "/api/health 接口的返回格式。随时可问到各后台线程是否停了、停在哪、大锁在谁手里。见 docs/contract/board-api.md。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["ok", "threads", "lock", "store", "started_seconds"],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "description": "看板各常驻线程与大锁是否一切正常（无 stalled 线程且大锁未超限）。"
+    },
+    "threads": {
+      "type": "object",
+      "description": "常驻线程心跳与状态，按线程名索引。",
+      "properties": {},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["state", "step", "step_seconds", "since_round_end_seconds", "limit_seconds"],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": ["ok", "stalled", "waiting"]
+          },
+          "step": {
+            "type": "string"
+          },
+          "step_seconds": {
+            "type": "number"
+          },
+          "since_round_end_seconds": {
+            "type": "number"
+          },
+          "limit_seconds": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "lock": {
+      "type": "object",
+      "required": ["holder", "held_seconds"],
+      "properties": {
+        "holder": {
+          "type": ["string", "null"]
+        },
+        "held_seconds": {
+          "type": "number"
+        }
+      }
+    },
+    "store": {
+      "type": "string",
+      "description": "存储层状态（store.db.status()），如 ok、degraded 等。"
+    },
+    "started_seconds": {
+      "type": "number",
+      "description": "服务启动以来过去的秒数。"
+    }
+  }
+}

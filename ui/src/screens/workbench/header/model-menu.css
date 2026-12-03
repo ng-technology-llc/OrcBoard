@@ -1,0 +1,53 @@
+/* ── 领队模型菜单（只由按需加载的 ModelMenu.tsx 导入；触发按钮外层 .wb-model-picker 留在 header.css） ── */
+.wb-model-menu {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  z-index: 20;
+  min-width: 220px;
+  margin-top: 4px;
+  padding: 6px 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius, 4px);
+  background: var(--paper);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+
+.wb-model-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-model-group-label {
+  padding: 6px 12px 2px;
+  color: var(--ink3);
+  font-size: var(--fs-meta, 15px);
+}
+
+.wb-model-item {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-model-item.is-current {
+  font-weight: 600;
+}
+
+.wb-model-note {
+  margin: 0;
+  padding: 6px 12px;
+  color: var(--ink3);
+  font-size: var(--fs-meta, 15px);
+}
+
+.wb-model-failure {
+  color: var(--amber);
+}

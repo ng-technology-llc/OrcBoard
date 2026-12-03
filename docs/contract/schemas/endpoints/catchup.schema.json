@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/catchup.schema.json",
+  "title": "/api/catchup",
+  "description": "Owner 简报接口（GET /api/catchup 与 POST /api/catchup）：返回结构化事项列表、一屏以内聊天简报正文、写入正文的 key、未写入数量、冷读提示以及看过与刷新时刻。查询参数在 $defs.query。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "items",
+    "text",
+    "keys",
+    "more",
+    "problems",
+    "last_shown_at",
+    "updated_at"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "description": "简报事项列表；默认不含已看或超过 72 小时的最近完成，all=1 时含全部",
+      "items": {
+        "$ref": "#/$defs/catchup_item"
+      }
+    },
+    "text": {
+      "type": "string",
+      "description": "按项目分组、一屏以内的聊天简报正文"
+    },
+    "keys": {
+      "type": "array",
+      "description": "本次写入 text 正文的事项 key 列表",
+      "items": {
+        "type": "string"
+      }
+    },
+    "more": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "未写进 text 正文的可见事项条数"
+    },
+    "problems": {
+      "type": "array",
+      "description": "plain_problems 对 text 的冷读提示列表",
+      "items": {
+        "type": "string"
+      }
+    },
+    "last_shown_at": {
+      "type": ["string", "null"],
+      "description": "最近一次给 Owner 看过（via 为 chat 或 board，不含 seed）的时刻（ISO 8601），没有时为 null"
+    },
+    "updated_at": {
+      "type": ["string", "null"],
+      "description": "看板最近一轮刷新时刻（ISO 8601），尚未刷新时为 null"
+    },
+    "sig": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "简报内容指纹（与同一时刻 SSE board 事件里的 catchup_sig 同算法：对 all=1 完整回包去掉 updated_at 与 board-age-fields.json 字段后按 sort_keys 序列化取 SHA-256 前 16 位十六进制）"
+    }
+  },
+  "$defs": {
+    "catchup_item": {
+      "type": "object",
+      "required": [
+        "project",
+        "key",
+        "section",
+        "title",
+        "step",
+        "blocker",
+        "eta",
+        "why",
+        "changed",
+        "seen_at",
+        "ended_at",
+        "all",
+        "waiting_since",
+        "problem"
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "description": "项目显示名（未接手的跨项目转交挂在目标项目名下）"
+        },
+        "key": {
+          "type": "string",
+          "description": "事项版本标识：<项目名>:<事项 id>:<版本哈希>"
+        },
+        "section": {
+          "type": "string",
+          "enum": ["wait", "doing", "done"],
+          "description": "分段：等你（wait）、进行中（doing）、最近完成（done）"
+        },
+        "title": {
+          "type": "string",
+          "description": "事项标题"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4,
+          "description": "当前阶段步数（0–4）"
+        },
+        "blocker": {
+          "type": "string",
+          "description": "当前阻塞原因或阶段说明"
+        },
+        "eta": {
+          "type": ["string", "null"],
+          "description": "领队填写的下一步或预计完成说明"
+        },
+        "why": {
+          "type": "string",
+          "description": "起因说明（Owner 原话摘录、领队发现或领队提问）"
+        },
+        "changed": {
+          "type": "boolean",
+          "description": "该版本 key 是否尚未对 Owner 记为看过"
+        },
+        "seen_at": {
+          "type": ["string", "null"],
+          "description": "该 key 首次被记为看过的时刻（ISO 8601），未看过时为 null"
+        },
+        "ended_at": {
+          "type": ["string", "null"],
+          "description": "已完成事项的结束时刻（ISO 8601），非已完成时为 null"
+        },
+        "all": {
+          "type": "boolean",
+          "description": "是否仅在 all=1 时返回（已看过的完成件或超过 72 小时）"
+        },
+        "waiting_since": {
+          "type": ["string", "null"],
+          "description": "等待开始的时刻（ISO 8601），非等待或未知时为 null"
+        },
+        "problem": {
+          "type": "boolean",
+          "description": "是否存在需要留意的异常阻塞（如接力唤醒领队或主干检查未通过）"
+        },
+        "advice": {
+          "type": ["string", "null"],
+          "description": "待你回答问题的推荐建议（含推荐选项与理由，或「还没有建议。」），非问题或未提供时为 null"
+        }
+      }
+    },
+    "query": {
+      "title": "/api/catchup 查询参数",
+      "type": "object",
+      "required": [],
+      "properties": {
+        "all": {
+          "type": "string",
+          "enum": ["0", "1"],
+          "description": "为 1 时在 items 中也返回已看过或超过 72 小时的最近完成"
+        }
+      }
+    }
+  }
+}

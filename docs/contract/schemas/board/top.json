@@ -1,0 +1,1545 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board/top.json",
+  "title": "board-top",
+  "description": "看板顶层其余字段和各个 map 数据格式说明",
+  "type": "object",
+  "$defs": {
+    "project": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "name",
+        "number",
+        "focused",
+        "rows",
+        "need",
+        "glance",
+        "lead",
+        "lead_conflict",
+        "repo",
+        "done_log",
+        "done",
+        "total",
+        "batch",
+        "summary",
+        "requests",
+        "agents",
+        "all_agents",
+        "last_activity_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "rows.json#/$defs/row"
+              },
+              {
+                "$ref": "rows.json#/$defs/agent"
+              }
+            ]
+          }
+        },
+        "need": {
+          "type": "integer"
+        },
+        "glance": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "open": {
+              "type": "integer"
+            },
+            "you": {
+              "type": "integer"
+            },
+            "doing": {
+              "type": "integer"
+            },
+            "nobody": {
+              "type": "integer"
+            },
+            "closed_7d": {
+              "type": "integer"
+            },
+            "no_issue": {
+              "type": "integer"
+            },
+            "groups": {
+              "type": "object",
+              "required": [
+                "you",
+                "doing",
+                "nobody",
+                "closed"
+              ],
+              "propertyNames": {
+                "enum": [
+                  "you",
+                  "doing",
+                  "nobody",
+                  "closed",
+                  "waiting"
+                ]
+              },
+              "properties": {
+                "you": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "more"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "number"
+                        ],
+                        "properties": {
+                          "number": {
+                            "type": [
+                              "integer",
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "title_src": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "plain": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "stage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "agents": {
+                            "type": "array",
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "roles": {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "word"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "word": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_ago": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "waiting_on": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "ask": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "waiting_owner": {
+                            "type": "boolean"
+                          },
+                          "waiting_owner_texts": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "relay": {
+                            "type": "string"
+                          },
+                          "relay_wait": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "queued",
+                              "approval",
+                              null
+                            ]
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "name",
+                                "role",
+                                "status"
+                              ],
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "model": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "正在进行",
+                                    "结束"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "workers": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "issue": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "more": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "doing": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "more"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "number"
+                        ],
+                        "properties": {
+                          "number": {
+                            "type": [
+                              "integer",
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "title_src": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "plain": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "stage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "agents": {
+                            "type": "array",
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "roles": {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "word"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "word": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_ago": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "waiting_on": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "ask": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "waiting_owner": {
+                            "type": "boolean"
+                          },
+                          "waiting_owner_texts": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "relay": {
+                            "type": "string"
+                          },
+                          "relay_wait": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "queued",
+                              "approval",
+                              null
+                            ]
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "name",
+                                "role",
+                                "status"
+                              ],
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "model": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "正在进行",
+                                    "结束"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "workers": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "issue": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "more": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "nobody": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "more"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "number"
+                        ],
+                        "properties": {
+                          "number": {
+                            "type": [
+                              "integer",
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "title_src": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "plain": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "stage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "agents": {
+                            "type": "array",
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "roles": {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "word"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "word": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_ago": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "waiting_on": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "ask": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "waiting_owner": {
+                            "type": "boolean"
+                          },
+                          "waiting_owner_texts": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "relay": {
+                            "type": "string"
+                          },
+                          "relay_wait": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "queued",
+                              "approval",
+                              null
+                            ]
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "name",
+                                "role",
+                                "status"
+                              ],
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "model": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "正在进行",
+                                    "结束"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "workers": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "issue": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "more": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "closed": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "more"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "number"
+                        ],
+                        "properties": {
+                          "number": {
+                            "type": [
+                              "integer",
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "title_src": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "plain": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "stage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "agents": {
+                            "type": "array",
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "roles": {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "word"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "word": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_ago": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "waiting_on": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "ask": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "waiting_owner": {
+                            "type": "boolean"
+                          },
+                          "waiting_owner_texts": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "relay": {
+                            "type": "string"
+                          },
+                          "relay_wait": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "queued",
+                              "approval",
+                              null
+                            ]
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "name",
+                                "role",
+                                "status"
+                              ],
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "model": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "正在进行",
+                                    "结束"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "workers": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "issue": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "more": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "waiting": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "more"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "number"
+                        ],
+                        "properties": {
+                          "number": {
+                            "type": [
+                              "integer",
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "title_src": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "plain": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "stage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "agents": {
+                            "type": "array",
+                            "items": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "roles": {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "word"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "word": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_ago": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "waiting_on": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "ask": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "waiting_owner": {
+                            "type": "boolean"
+                          },
+                          "waiting_owner_texts": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "relay": {
+                            "type": "string"
+                          },
+                          "relay_wait": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "queued",
+                              "approval",
+                              null
+                            ]
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "name",
+                                "role",
+                                "status"
+                              ],
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "model": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "正在进行",
+                                    "结束"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "workers": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "issue": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "more": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": {
+                "type": "object",
+                "required": [
+                  "items",
+                  "more"
+                ],
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "number"
+                      ],
+                      "properties": {
+                        "number": {
+                          "type": [
+                            "integer",
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "title_src": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plain": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "stage": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "agents": {
+                          "type": "array",
+                          "items": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "roles": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "object",
+                                "required": [
+                                  "kind",
+                                  "word"
+                                ],
+                                "properties": {
+                                  "kind": {
+                                    "type": "string"
+                                  },
+                                  "word": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "url": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "closed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "closed_ago": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "waiting_on": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "ask": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "waiting_owner": {
+                          "type": "boolean"
+                        },
+                        "waiting_owner_texts": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "relay": {
+                          "type": "string"
+                        },
+                        "relay_wait": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "enum": [
+                            "queued",
+                            "approval",
+                            null
+                          ]
+                        },
+                        "windows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "name",
+                              "role",
+                              "status"
+                            ],
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "role": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "model": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "正在进行",
+                                  "结束"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "workers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "issue": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "more": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "loose": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "title",
+                  "issue",
+                  "model"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "issue": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "waiting": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "excluded_7d": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "open",
+            "you",
+            "doing",
+            "nobody",
+            "closed_7d",
+            "groups"
+          ]
+        },
+        "glance_count": {
+          "type": "integer"
+        },
+        "asking": {
+          "type": "integer"
+        },
+        "working": {
+          "type": "integer"
+        },
+        "alerts": {
+          "type": "integer"
+        },
+        "warnings": {
+          "type": "integer"
+        },
+        "agents": {
+          "type": "integer"
+        },
+        "all_agents": {
+          "type": "array",
+          "items": {
+            "$ref": "rows.json#/$defs/agent"
+          }
+        },
+        "lead": {
+          "$ref": "lead.json#/$defs/lead"
+        },
+        "watchdog": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "state",
+            "last_scan_at",
+            "has_live_work"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "running",
+                "reported",
+                "stopped",
+                "unknown"
+              ]
+            },
+            "last_scan_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reported": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "has_live_work": {
+              "type": "boolean"
+            },
+            "between_rounds": {
+              "type": "boolean"
+            },
+            "unknown": {
+              "type": "boolean"
+            }
+          }
+        },
+        "lead_conflict": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "done_log": {
+          "type": "array",
+          "items": {
+            "$ref": "_common.json#/$defs/done_log_entry"
+          }
+        },
+        "done": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "batch": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "issues": {
+              "type": "integer"
+            },
+            "issues_done": {
+              "type": "integer"
+            },
+            "other_open": {
+              "type": "integer"
+            },
+            "issues_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "inferred_seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "seen_seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "quiet": {
+          "type": "boolean"
+        },
+        "last_activity_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requests": {
+          "$ref": "requests.json#/$defs/requests"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "need",
+        "asking",
+        "glance",
+        "alerts",
+        "working",
+        "agents",
+        "llm_calls"
+      ],
+      "properties": {
+        "need": {
+          "type": "integer"
+        },
+        "asking": {
+          "type": "integer"
+        },
+        "glance": {
+          "type": "integer"
+        },
+        "alerts": {
+          "type": "integer"
+        },
+        "working": {
+          "type": "integer"
+        },
+        "agents": {
+          "type": "integer"
+        },
+        "llm_calls": {
+          "type": "integer"
+        }
+      }
+    },
+    "workspace_labels": {
+      "type": "object",
+      "description": "工作区ID到工作区标签的映射",
+      "properties": {},
+      "required": [],
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "workspace_names": {
+      "type": "object",
+      "description": "工作区ID到工作区名称的映射",
+      "properties": {},
+      "required": [],
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "properties": {
+    "project": {
+      "$ref": "#/$defs/project"
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    },
+    "workspace_labels": {
+      "$ref": "#/$defs/workspace_labels"
+    },
+    "workspace_names": {
+      "$ref": "#/$defs/workspace_names"
+    }
+  },
+  "required": [
+    "project",
+    "summary"
+  ]
+}

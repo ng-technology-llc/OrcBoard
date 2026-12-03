@@ -1,0 +1,2677 @@
+{
+  "valid": [
+    {
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 3,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w-1",
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [
+                {
+                  "type": "item",
+                  "id": "w-1-item-1",
+                  "number": 101,
+                  "corrected": false,
+                  "title": "优化数据解析逻辑",
+                  "title_src": "lead",
+                  "issue": "101",
+                  "status": "working",
+                  "needs_you": false,
+                  "shelved": false,
+                  "waiting_on": null,
+                  "decide": false,
+                  "stage": "实现中",
+                  "owner": "worker-1",
+                  "synthetic": false,
+                  "links": [],
+                  "chain": [],
+                  "harness": "cli",
+                  "model": "claude-3-5-sonnet",
+                  "effort": null,
+                  "cross": false,
+                  "label": "工作中",
+                  "source": "github",
+                  "agents": [],
+                  "repo": "org/project-a",
+                  "issue_state": "OPEN",
+                  "issue_closed_ago": null,
+                  "prs": [],
+                  "for_seconds": 300.0,
+                  "exact": true,
+                  "alert": false,
+                  "anomaly": null,
+                  "anomaly_kind": null,
+                  "anomaly_since": "2026-11-14T09:00:00Z",
+                  "level": null,
+                  "detail": "正在编写单测",
+                  "updated_seconds": 10,
+                  "waits_for_owner": false,
+                  "unticketed": false,
+                  "outside": false,
+                  "group": "working"
+                }
+              ],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "no_issue": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                },
+                "loose": []
+              },
+              "glance_count": 0,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [
+                {
+                  "pane": "w-1:0.0",
+                  "name": "lead-project-a",
+                  "named": true,
+                  "worker": false,
+                  "worker_issue": null,
+                  "role": {
+                    "role": "lead",
+                    "title": "领队"
+                  },
+                  "kind": "claude",
+                  "harness": "cli",
+                  "model": "claude-3-7-sonnet",
+                  "effort": "high",
+                  "cross": false,
+                  "title": "项目甲 领队",
+                  "brief": "负责项目推进与协调",
+                  "status": "idle",
+                  "label": "空闲",
+                  "needs_you": false,
+                  "decide": false,
+                  "for_seconds": 120.0,
+                  "exact": true,
+                  "alert": false,
+                  "asked": false,
+                  "context": 0.15,
+                  "context_used": "15%",
+                  "tab_label": "领队",
+                  "background": {},
+                  "waiting_background": 0,
+                  "activity": {
+                    "said": "这一步已经做完，接下来核对花店的营业时间",
+                    "what": "检查代码",
+                    "said_seconds": 30
+                  },
+                  "anomaly": null,
+                  "level": null,
+                  "detail": "运行正常",
+                  "anomaly_kind": null,
+                  "type": "agent",
+                  "group": "idle"
+                },
+                {
+                  "pane": "host-a/w1:p3",
+                  "name": "pa-r12",
+                  "named": true,
+                  "worker": true,
+                  "worker_issue": 12,
+                  "role": {
+                    "kind": "reviewer",
+                    "word": "评审"
+                  },
+                  "kind": "claude",
+                  "harness": "Claude Code",
+                  "model": "Opus 5.5",
+                  "effort": "high",
+                  "cross": false,
+                  "title": "评审 #12",
+                  "brief": "评审 #12",
+                  "status": "idle",
+                  "label": "空闲",
+                  "needs_you": false,
+                  "decide": false,
+                  "for_seconds": 300,
+                  "exact": false,
+                  "alert": false,
+                  "asked": false,
+                  "context": 40.0,
+                  "context_used": "397k/1M",
+                  "tab_label": null,
+                  "background": null,
+                  "waiting_background": 0,
+                  "activity": null,
+                  "anomaly": null,
+                  "level": null,
+                  "detail": "",
+                  "anomaly_kind": null,
+                  "type": "agent",
+                  "group": "idle",
+                  "machine": "host-a",
+                  "remote": true,
+                  "machine_offline": false,
+                  "machine_last_ok_at": "2026-01-05T21:00:00Z",
+                  "project": "w-1",
+                  "remote_workspace": "host-a/w1"
+                }
+              ],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "worker_issue": null,
+                "role": {
+                  "kind": "lead",
+                  "word": "领队"
+                },
+                "kind": "claude",
+                "harness": "cli",
+                "model": "claude-3-7-sonnet",
+                "effort": "high",
+                "cross": false,
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "context": 0.15,
+                "context_used": "15%",
+                "tab_label": "领队",
+                "background": {
+                  "agents": 0,
+                  "monitors": 0,
+                  "shells": 0
+                },
+                "waiting_background": 0,
+                "activity": {
+                  "tool": "Bash",
+                  "what": "检查代码",
+                  "tool_seconds": 30,
+                  "tool_running": false,
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "said_seconds": 30,
+                  "read_seconds": 30
+                },
+                "anomaly": null,
+                "level": null,
+                "detail": "运行正常",
+                "anomaly_kind": null,
+                "terminal_title": "project-a-main",
+                "answered_notes": [],
+                "report": {
+                  "headline": "正常推进",
+                  "waiting_on_owner": "",
+                  "waiting_answered": false,
+                  "asks": [],
+                  "done": [],
+                  "next": [],
+                  "covered_at": "2026-11-14T10:00:00Z",
+                  "made_at": "2026-11-14T10:00:00Z",
+                  "stale": false,
+                  "model": "claude-3-7-sonnet",
+                  "fallback": null
+                },
+                "recently_cleared": [],
+                "last_exchange": {
+                  "you": {
+                    "text": "开始",
+                    "at": "2026-11-14T09:59:00Z"
+                  },
+                  "lead": {
+                    "text": "已启动",
+                    "at": "2026-11-14T10:00:00Z"
+                  }
+                },
+                "question": null,
+                "dialog": null,
+                "terminal_approval": null,
+                "open_asks": 0,
+                "report_error": null,
+                "questions_file": null,
+                "waiting_owner": [],
+                "report_status": null,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "state": "ok"
+                  },
+                  "handoff": {
+                    "age_seconds": 60,
+                    "behind": {
+                      "dispatched": 0,
+                      "merged": 0
+                    },
+                    "error": null
+                  },
+                  "relays": {
+                    "stopped": 0,
+                    "issues": [],
+                    "woken": []
+                  },
+                  "relay_stops": {
+                    "stopped": [],
+                    "held": []
+                  },
+                  "watchdog": {
+                    "state": "running"
+                  },
+                  "questions": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "requests": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "context_used": "15%",
+                  "problems": [],
+                  "notice": null
+                },
+                "held": null,
+                "operate": null,
+                "model_since": "2026-11-14T09:00:00Z"
+              },
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-14T10:00:00Z",
+                "has_live_work": true
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [
+                {
+                  "kind": "issue",
+                  "number": 99,
+                  "title": "修复心跳解析异常",
+                  "at": "2026-11-14T08:00:00Z",
+                  "url": "https://github.com/org/project-a/issues/99",
+                  "reason": "COMPLETED"
+                }
+              ],
+              "done": 1,
+              "total": 2,
+              "batch": {
+                "issues": 2,
+                "issues_done": 1,
+                "other_open": 0,
+                "issues_url": "https://github.com/org/project-a/issues"
+              },
+              "summary": "运行正常",
+              "inferred_seconds": 50.0,
+              "seen_seconds": 10.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {
+            "w-1": "project-a",
+            "w-2": "project-b"
+          },
+          "workspace_names": {
+            "w-1": "项目甲",
+            "w-2": "项目乙"
+          },
+          "rail_pins": [],
+          "machines": [
+            {
+              "label": "host-a",
+              "target": "host-a",
+              "state": "online",
+              "last_ok_at": "2026-01-05T21:00:00Z",
+              "last_try_at": "2026-01-05T21:00:00Z",
+              "seconds": 0.6,
+              "error": null,
+              "agent_count": 2,
+              "agents": [
+                {
+                  "pane": "host-a/w1:p2",
+                  "name": "p2",
+                  "named": false,
+                  "worker": false,
+                  "worker_issue": null,
+                  "role": null,
+                  "kind": "claude",
+                  "harness": "Claude Code",
+                  "model": null,
+                  "effort": null,
+                  "cross": false,
+                  "title": "未命名会话 · dem",
+                  "brief": "",
+                  "status": "idle",
+                  "label": "空闲",
+                  "needs_you": false,
+                  "decide": false,
+                  "for_seconds": 600,
+                  "exact": false,
+                  "alert": false,
+                  "asked": false,
+                  "context": null,
+                  "context_used": null,
+                  "tab_label": null,
+                  "background": null,
+                  "waiting_background": 0,
+                  "activity": null,
+                  "anomaly": null,
+                  "level": null,
+                  "detail": "",
+                  "anomaly_kind": null,
+                  "type": "agent",
+                  "group": "idle",
+                  "machine": "host-a",
+                  "remote": true,
+                  "machine_offline": false,
+                  "machine_last_ok_at": "2026-01-05T21:00:00Z",
+                  "project": null,
+                  "remote_workspace": "host-a/w1"
+                }
+              ],
+              "assigned": [
+                {
+                  "pane": "host-a/w1:p3",
+                  "project": "w-1"
+                }
+              ]
+            },
+            {
+              "label": "host-b",
+              "target": "host-c",
+              "state": "offline",
+              "last_ok_at": "2026-01-05T20:00:00Z",
+              "last_try_at": "2026-01-05T22:00:00Z",
+              "seconds": 0.8,
+              "error": "Error: Custom { kind: ConnectionAborted, error: \"machine 'host-b' (session default): remote SSH connection faile",
+              "agent_count": 1,
+              "agents": [
+                {
+                  "pane": "host-b/w2:p1",
+                  "name": "zz-x1",
+                  "named": true,
+                  "worker": true,
+                  "worker_issue": 1,
+                  "role": {
+                    "kind": "worker",
+                    "word": "实现"
+                  },
+                  "kind": "claude",
+                  "harness": "Claude Code",
+                  "model": "Sonnet 5.5",
+                  "effort": "high",
+                  "cross": false,
+                  "title": "试验",
+                  "brief": "",
+                  "status": "working",
+                  "label": "工作中",
+                  "needs_you": false,
+                  "decide": false,
+                  "for_seconds": 6400,
+                  "exact": false,
+                  "alert": false,
+                  "asked": false,
+                  "context": 40.0,
+                  "context_used": "397k/1M",
+                  "tab_label": null,
+                  "background": null,
+                  "waiting_background": 0,
+                  "activity": null,
+                  "anomaly": null,
+                  "level": null,
+                  "detail": "",
+                  "anomaly_kind": null,
+                  "type": "agent",
+                  "group": "working",
+                  "machine": "host-b",
+                  "remote": true,
+                  "machine_offline": true,
+                  "machine_last_ok_at": "2026-01-05T20:00:00Z",
+                  "project": null,
+                  "remote_workspace": "host-b/w2"
+                }
+              ],
+              "assigned": []
+            }
+          ]
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {
+            "org/project-a": "2026-11-14T10:00:00Z"
+          }
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "resources_decide": 3,
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 3,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w-1",
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "no_issue": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                },
+                "loose": []
+              },
+              "glance_count": 0,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "worker_issue": null,
+                "role": {
+                  "kind": "lead",
+                  "word": "领队"
+                },
+                "kind": "claude",
+                "harness": "cli",
+                "model": "claude-3-7-sonnet",
+                "effort": "high",
+                "cross": false,
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "context": 0.15,
+                "context_used": "15%",
+                "tab_label": "领队",
+                "background": {
+                  "agents": 0,
+                  "monitors": 0,
+                  "shells": 0
+                },
+                "waiting_background": 0,
+                "activity": {
+                  "tool": "Bash",
+                  "what": "检查代码",
+                  "tool_seconds": 30,
+                  "tool_running": false,
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "said_seconds": 30,
+                  "read_seconds": 30
+                },
+                "anomaly": null,
+                "level": null,
+                "detail": "运行正常",
+                "anomaly_kind": null,
+                "terminal_title": "project-a-main",
+                "answered_notes": [],
+                "report": {
+                  "headline": "正常推进",
+                  "waiting_on_owner": "",
+                  "waiting_answered": false,
+                  "asks": [],
+                  "done": [],
+                  "next": [],
+                  "covered_at": "2026-11-14T10:00:00Z",
+                  "made_at": "2026-11-14T10:00:00Z",
+                  "stale": false,
+                  "model": "claude-3-7-sonnet",
+                  "fallback": null
+                },
+                "recently_cleared": [],
+                "last_exchange": {
+                  "you": {
+                    "text": "开始",
+                    "at": "2026-11-14T09:59:00Z"
+                  },
+                  "lead": {
+                    "text": "已启动",
+                    "at": "2026-11-14T10:00:00Z"
+                  }
+                },
+                "question": null,
+                "dialog": null,
+                "terminal_approval": null,
+                "open_asks": 0,
+                "report_error": null,
+                "questions_file": null,
+                "waiting_owner": [],
+                "report_status": null,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "state": "ok"
+                  },
+                  "handoff": {
+                    "age_seconds": 60,
+                    "behind": {
+                      "dispatched": 0,
+                      "merged": 0
+                    },
+                    "error": null
+                  },
+                  "relays": {
+                    "stopped": 0,
+                    "issues": [],
+                    "woken": []
+                  },
+                  "relay_stops": {
+                    "stopped": [],
+                    "held": []
+                  },
+                  "watchdog": {
+                    "state": "running"
+                  },
+                  "questions": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "requests": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "context_used": "15%",
+                  "problems": [],
+                  "notice": null
+                },
+                "held": null,
+                "operate": null,
+                "model_since": "2026-11-14T09:00:00Z"
+              },
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-14T10:00:00Z",
+                "has_live_work": true
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {
+                "issues": 2,
+                "issues_done": 1,
+                "other_open": 0,
+                "issues_url": "https://github.com/org/project-a/issues"
+              },
+              "summary": "运行正常",
+              "inferred_seconds": 50.0,
+              "seen_seconds": 10.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {
+            "w-1": "project-a",
+            "w-2": "project-b"
+          },
+          "workspace_names": {
+            "w-1": "项目甲",
+            "w-2": "项目乙"
+          },
+          "rail_pins": [],
+          "machines": [
+            {
+              "label": "host-a",
+              "target": "host-a",
+              "state": "online",
+              "last_ok_at": "2026-01-05T21:00:00Z",
+              "last_try_at": "2026-01-05T21:00:00Z",
+              "seconds": 0.6,
+              "error": null,
+              "agent_count": 2,
+              "agents": [],
+              "assigned": [],
+              "held": {
+                "items": [
+                  {
+                    "id": "r-5d0c9e1f2a3b4c",
+                    "send_id": "s-0a1b2c3d4e5f",
+                    "project": "host-a/",
+                    "pane": "host-a/w1:p2",
+                    "kind": "chat",
+                    "question_id": null,
+                    "status": "uncertain",
+                    "status_at": "2026-01-06T00:00:00+00:00",
+                    "attempts": 0,
+                    "retry_of": "page-9a8b7c6d",
+                    "proof": null,
+                    "screen_tail": [],
+                    "text": "这台 host-a 上的盘点脚本跑完了吗？跑完把输出贴给我",
+                    "created_at": "2026-01-05T23:00:00+00:00",
+                    "abandon_reason": null
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {
+            "org/project-a": "2026-11-14T10:00:00Z"
+          }
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "resources_decide": 3,
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "value": {
+        "board": null,
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {
+            "org/project-a": "2026-11-14T10:00:00Z"
+          }
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": null,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "value": {
+        "board": null,
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {
+            "org/project-a": "2026-11-14T10:00:00Z"
+          }
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": null,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": "Herdr 服务未运行",
+        "error_type": "herdr_missing",
+        "herdr_state": "not_running",
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w-1",
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "no_issue": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                },
+                "loose": []
+              },
+              "glance_count": 0,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "worker_issue": null,
+                "role": {
+                  "kind": "lead",
+                  "word": "领队"
+                },
+                "kind": "claude",
+                "harness": "cli",
+                "model": "claude-3-7-sonnet",
+                "effort": "high",
+                "cross": false,
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "context": 0.15,
+                "context_used": "15%",
+                "tab_label": "领队",
+                "background": {
+                  "agents": 0,
+                  "monitors": 0,
+                  "shells": 0
+                },
+                "waiting_background": 0,
+                "activity": {
+                  "tool": "Bash",
+                  "what": "检查代码",
+                  "tool_seconds": 30,
+                  "tool_running": false,
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "said_seconds": 30,
+                  "read_seconds": 30
+                },
+                "anomaly": null,
+                "level": null,
+                "detail": "运行正常",
+                "anomaly_kind": null,
+                "terminal_title": "project-a-main",
+                "answered_notes": [],
+                "report": {
+                  "headline": "正常推进",
+                  "waiting_on_owner": "",
+                  "waiting_answered": false,
+                  "asks": [],
+                  "done": [],
+                  "next": [],
+                  "covered_at": "2026-11-14T10:00:00Z",
+                  "made_at": "2026-11-14T10:00:00Z",
+                  "stale": false,
+                  "model": "claude-3-7-sonnet",
+                  "fallback": null
+                },
+                "recently_cleared": [],
+                "last_exchange": {
+                  "you": {
+                    "text": "开始",
+                    "at": "2026-11-14T09:59:00Z"
+                  },
+                  "lead": {
+                    "text": "已启动",
+                    "at": "2026-11-14T10:00:00Z"
+                  }
+                },
+                "question": null,
+                "dialog": null,
+                "terminal_approval": null,
+                "open_asks": 0,
+                "report_error": null,
+                "questions_file": null,
+                "waiting_owner": [],
+                "report_status": null,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "state": "ok"
+                  },
+                  "handoff": {
+                    "age_seconds": 60,
+                    "behind": {
+                      "dispatched": 0,
+                      "merged": 0
+                    },
+                    "error": null
+                  },
+                  "relays": {
+                    "stopped": 0,
+                    "issues": [],
+                    "woken": []
+                  },
+                  "relay_stops": {
+                    "stopped": [],
+                    "held": []
+                  },
+                  "watchdog": {
+                    "state": "running"
+                  },
+                  "questions": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "requests": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "context_used": "15%",
+                  "problems": [],
+                  "notice": null
+                },
+                "held": null,
+                "operate": null,
+                "model_since": "2026-11-14T09:00:00Z"
+              },
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-14T10:00:00Z",
+                "has_live_work": true
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {
+                "issues": 2,
+                "issues_done": 1,
+                "other_open": 0,
+                "issues_url": "https://github.com/org/project-a/issues"
+              },
+              "summary": "运行正常",
+              "inferred_seconds": 50.0,
+              "seen_seconds": 10.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {
+            "w-1": "project-a",
+            "w-2": "project-b"
+          },
+          "workspace_names": {
+            "w-1": "项目甲",
+            "w-2": "项目乙"
+          },
+          "rail_pins": []
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {
+            "org/project-a": "2026-11-14T10:00:00Z"
+          }
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        },
+        "access": {
+          "remote": true,
+          "device": "iPhone-16"
+        }
+      }
+    },
+    {
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 0,
+            "alerts": 0,
+            "working": 0,
+            "agents": 1,
+            "llm_calls": 0
+          },
+          "projects": [
+            {
+              "id": "w-new",
+              "label": "project-new",
+              "name": "新项目",
+              "number": 3,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "no_issue": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                },
+                "loose": []
+              },
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-new:0.0",
+                "name": "lead-project-new",
+                "named": true,
+                "worker": false,
+                "worker_issue": null,
+                "role": {
+                  "kind": "lead",
+                  "word": "领队"
+                },
+                "kind": "claude",
+                "harness": "cli",
+                "model": "claude-3-7-sonnet",
+                "effort": "high",
+                "cross": false,
+                "title": "新项目 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "context": 0.15,
+                "context_used": "15%",
+                "tab_label": "领队",
+                "background": {
+                  "agents": 0,
+                  "monitors": 0,
+                  "shells": 0
+                },
+                "waiting_background": 0,
+                "activity": {
+                  "tool": "Bash",
+                  "what": "检查代码",
+                  "tool_seconds": 30,
+                  "tool_running": false,
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "said_seconds": 30,
+                  "read_seconds": 30
+                },
+                "anomaly": null,
+                "level": null,
+                "detail": "运行正常",
+                "anomaly_kind": null,
+                "terminal_title": "project-new-main",
+                "answered_notes": [],
+                "report": {
+                  "headline": "正常推进",
+                  "waiting_on_owner": "",
+                  "waiting_answered": false,
+                  "asks": [],
+                  "done": [],
+                  "next": [],
+                  "covered_at": "2026-11-14T10:00:00Z",
+                  "made_at": "2026-11-14T10:00:00Z",
+                  "stale": false,
+                  "model": "claude-3-7-sonnet",
+                  "fallback": null
+                },
+                "recently_cleared": [],
+                "last_exchange": null,
+                "question": null,
+                "dialog": null,
+                "terminal_approval": null,
+                "open_asks": 0,
+                "report_error": null,
+                "questions_file": null,
+                "waiting_owner": [],
+                "report_status": null,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "state": "ok"
+                  },
+                  "handoff": {
+                    "age_seconds": 60,
+                    "behind": {
+                      "dispatched": 0,
+                      "merged": 0
+                    },
+                    "error": null
+                  },
+                  "relays": {
+                    "stopped": 0,
+                    "issues": [],
+                    "woken": []
+                  },
+                  "relay_stops": {
+                    "stopped": [],
+                    "held": []
+                  },
+                  "watchdog": {
+                    "state": "running"
+                  },
+                  "questions": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "requests": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "context_used": "15%",
+                  "problems": [],
+                  "notice": null
+                },
+                "held": null,
+                "operate": null,
+                "model_since": "2026-11-14T09:00:00Z"
+              },
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-14T10:00:00Z",
+                "has_live_work": true
+              },
+              "lead_conflict": [],
+              "repo": "org/project-new",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {
+                "issues": 2,
+                "issues_done": 1,
+                "other_open": 0,
+                "issues_url": "https://github.com/org/project-new/issues"
+              },
+              "summary": "运行正常",
+              "inferred_seconds": 50.0,
+              "seen_seconds": 10.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-new:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {
+            "w-new": "project-new"
+          },
+          "workspace_names": {
+            "w-new": "新项目"
+          },
+          "rail_pins": []
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {
+            "org/project-a": "2026-11-14T10:00:00Z"
+          }
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w-1",
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [
+                {
+                  "type": "agent",
+                  "pane": "w1:x888",
+                  "name": "ab-x888",
+                  "named": true,
+                  "worker": true,
+                  "worker_issue": 888,
+                  "role": {
+                    "kind": "worker",
+                    "word": "实现"
+                  },
+                  "kind": "codex",
+                  "harness": "Codex",
+                  "model": "Sonnet 5.5",
+                  "effort": "high",
+                  "cross": false,
+                  "title": "散工任务",
+                  "brief": "正在处理散工任务",
+                  "status": "working",
+                  "label": "工作中",
+                  "needs_you": false,
+                  "decide": false,
+                  "for_seconds": 120.0,
+                  "exact": true,
+                  "alert": false,
+                  "asked": false,
+                  "context": 10.0,
+                  "context_used": "100k/1M",
+                  "tab_label": "ab-x888",
+                  "background": {
+                    "agents": 0,
+                    "monitors": 0,
+                    "shells": 0
+                  },
+                  "waiting_background": 0,
+                  "activity": null,
+                  "anomaly": null,
+                  "level": null,
+                  "detail": "",
+                  "anomaly_kind": null,
+                  "group": "working"
+                }
+              ],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "no_issue": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                },
+                "loose": []
+              },
+              "glance_count": 0,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "worker_issue": null,
+                "role": {
+                  "kind": "lead",
+                  "word": "领队"
+                },
+                "kind": "claude",
+                "harness": "cli",
+                "model": "claude-3-7-sonnet",
+                "effort": "high",
+                "cross": false,
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "context": 0.15,
+                "context_used": "15%",
+                "tab_label": "领队",
+                "background": {
+                  "agents": 0,
+                  "monitors": 0,
+                  "shells": 0
+                },
+                "waiting_background": 0,
+                "activity": {
+                  "tool": "Bash",
+                  "what": "检查代码",
+                  "tool_seconds": 30,
+                  "tool_running": false,
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "said_seconds": 30,
+                  "read_seconds": 30
+                },
+                "anomaly": null,
+                "level": null,
+                "detail": "运行正常",
+                "anomaly_kind": null,
+                "terminal_title": "project-a-main",
+                "answered_notes": [],
+                "report": {
+                  "headline": "正常推进",
+                  "waiting_on_owner": "",
+                  "waiting_answered": false,
+                  "asks": [],
+                  "done": [],
+                  "next": [],
+                  "covered_at": "2026-11-14T10:00:00Z",
+                  "made_at": "2026-11-14T10:00:00Z",
+                  "stale": false,
+                  "model": "claude-3-7-sonnet",
+                  "fallback": null
+                },
+                "recently_cleared": [],
+                "last_exchange": {
+                  "you": {
+                    "text": "开始",
+                    "at": "2026-11-14T09:59:00Z"
+                  },
+                  "lead": {
+                    "text": "已启动",
+                    "at": "2026-11-14T10:00:00Z"
+                  }
+                },
+                "question": null,
+                "dialog": null,
+                "terminal_approval": null,
+                "open_asks": 0,
+                "report_error": null,
+                "questions_file": null,
+                "waiting_owner": [],
+                "report_status": null,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "state": "ok"
+                  },
+                  "handoff": {
+                    "age_seconds": 60,
+                    "behind": {
+                      "dispatched": 0,
+                      "merged": 0
+                    },
+                    "error": null
+                  },
+                  "relays": {
+                    "stopped": 0,
+                    "issues": [],
+                    "woken": []
+                  },
+                  "relay_stops": {
+                    "stopped": [],
+                    "held": []
+                  },
+                  "watchdog": {
+                    "state": "running"
+                  },
+                  "questions": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "requests": {
+                    "state": "current",
+                    "older_than_chat": false
+                  },
+                  "context_used": "15%",
+                  "problems": [],
+                  "notice": null
+                },
+                "held": {
+                  "items": [
+                    {
+                      "id": "h-1",
+                      "send_id": "s-1a2b3c",
+                      "project": "w1",
+                      "pane": "w1:p0",
+                      "kind": "chat",
+                      "question_id": "q-7",
+                      "status": "uncertain",
+                      "status_at": "2026-11-16T08:00:00+00:00",
+                      "attempts": 1,
+                      "retry_of": "h-0",
+                      "proof": "owner",
+                      "screen_tail": [],
+                      "text": "消息待发",
+                      "created_at": "2026-11-16T07:59:00+00:00",
+                      "window_until": "2026-11-16T08:00:05+00:00"
+                    }
+                  ]
+                },
+                "operate": null,
+                "model_since": "2026-11-14T09:00:00Z"
+              },
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-14T10:00:00Z",
+                "has_live_work": true
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {
+                "issues": 2,
+                "issues_done": 1,
+                "other_open": 0,
+                "issues_url": "https://github.com/org/project-a/issues"
+              },
+              "summary": "运行正常",
+              "inferred_seconds": 50.0,
+              "seen_seconds": 10.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {
+            "w-1": "project-a",
+            "w-2": "project-b"
+          },
+          "workspace_names": {
+            "w-1": "项目甲",
+            "w-2": "项目乙"
+          },
+          "rail_pins": []
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {
+            "org/project-a": "2026-11-14T10:00:00Z"
+          }
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        },
+        "ui_publish": {
+          "state": "ok",
+          "tree": "cee4a69",
+          "at": "2026-11-15T22:00:00Z",
+          "seconds": 45.2,
+          "error_tail": null
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.started_seconds",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w-1",
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                }
+              },
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "role": {
+                  "role": "lead",
+                  "title": "领队"
+                },
+                "kind": "claude",
+                "model": "claude-3-7-sonnet",
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "tab_label": "领队",
+                "background": {},
+                "waiting_background": 0,
+                "activity": {
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "what": "检查代码",
+                  "said_seconds": 30
+                },
+                "report": {
+                  "headline": "正常推进",
+                  "asks": []
+                },
+                "last_exchange": {
+                  "at": "2026-11-14T10:00:00Z",
+                  "user": "开始",
+                  "lead": "已启动"
+                },
+                "open_asks": 0,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "status": "ok"
+                  },
+                  "handoff": {
+                    "status": "ok"
+                  },
+                  "relays": {
+                    "status": "ok"
+                  },
+                  "watchdog": {
+                    "status": "ok"
+                  }
+                }
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {},
+              "summary": "运行正常",
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            },
+            {
+              "id": "w-2",
+              "label": "project-b",
+              "name": "项目乙",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                }
+              },
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-2:0.0",
+                "name": "lead-project-b",
+                "named": true,
+                "worker": false,
+                "role": {
+                  "role": "lead",
+                  "title": "领队"
+                },
+                "kind": "claude",
+                "model": "claude-3-7-sonnet",
+                "title": "项目乙 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "tab_label": "领队",
+                "background": {},
+                "waiting_background": 0,
+                "activity": {
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "what": "检查代码",
+                  "said_seconds": 30
+                },
+                "report": {
+                  "headline": "正常推进",
+                  "asks": []
+                },
+                "last_exchange": {
+                  "at": "2026-11-14T10:00:00Z",
+                  "user": "开始",
+                  "lead": "已启动"
+                },
+                "open_asks": 0,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "status": "ok"
+                  },
+                  "handoff": {
+                    "status": "ok"
+                  },
+                  "relays": {
+                    "status": "ok"
+                  },
+                  "watchdog": {
+                    "status": "ok"
+                  }
+                }
+              },
+              "lead_conflict": [],
+              "repo": "org/project-b",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {},
+              "summary": "运行正常",
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-2:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {},
+          "workspace_names": {}
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "path": "$.ui_version",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w-1",
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                }
+              },
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "role": {
+                  "role": "lead",
+                  "title": "领队"
+                },
+                "kind": "claude",
+                "model": "claude-3-7-sonnet",
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "tab_label": "领队",
+                "background": {},
+                "waiting_background": 0,
+                "activity": {
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "what": "检查代码",
+                  "said_seconds": 30
+                },
+                "report": {
+                  "headline": "正常推进",
+                  "asks": []
+                },
+                "last_exchange": {
+                  "at": "2026-11-14T10:00:00Z",
+                  "user": "开始",
+                  "lead": "已启动"
+                },
+                "open_asks": 0,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "status": "ok"
+                  },
+                  "handoff": {
+                    "status": "ok"
+                  },
+                  "relays": {
+                    "status": "ok"
+                  },
+                  "watchdog": {
+                    "status": "ok"
+                  }
+                }
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {},
+              "summary": "运行正常",
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            },
+            {
+              "id": "w-2",
+              "label": "project-b",
+              "name": "项目乙",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                }
+              },
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-2:0.0",
+                "name": "lead-project-b",
+                "named": true,
+                "worker": false,
+                "role": {
+                  "role": "lead",
+                  "title": "领队"
+                },
+                "kind": "claude",
+                "model": "claude-3-7-sonnet",
+                "title": "项目乙 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "tab_label": "领队",
+                "background": {},
+                "waiting_background": 0,
+                "activity": {
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "what": "检查代码",
+                  "said_seconds": 30
+                },
+                "report": {
+                  "headline": "正常推进",
+                  "asks": []
+                },
+                "last_exchange": {
+                  "at": "2026-11-14T10:00:00Z",
+                  "user": "开始",
+                  "lead": "已启动"
+                },
+                "open_asks": 0,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "status": "ok"
+                  },
+                  "handoff": {
+                    "status": "ok"
+                  },
+                  "relays": {
+                    "status": "ok"
+                  },
+                  "watchdog": {
+                    "status": "ok"
+                  }
+                }
+              },
+              "lead_conflict": [],
+              "repo": "org/project-b",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {},
+              "summary": "运行正常",
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-2:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {},
+          "workspace_names": {}
+        },
+        "ui_version": true,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "path": "$.board.projects[0].id",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                }
+              },
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "role": {
+                  "role": "lead",
+                  "title": "领队"
+                },
+                "kind": "claude",
+                "model": "claude-3-7-sonnet",
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "tab_label": "领队",
+                "background": {},
+                "waiting_background": 0,
+                "activity": {
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "what": "检查代码",
+                  "said_seconds": 30
+                },
+                "report": {
+                  "headline": "正常推进",
+                  "asks": []
+                },
+                "last_exchange": {
+                  "at": "2026-11-14T10:00:00Z",
+                  "user": "开始",
+                  "lead": "已启动"
+                },
+                "open_asks": 0,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "status": "ok"
+                  },
+                  "handoff": {
+                    "status": "ok"
+                  },
+                  "relays": {
+                    "status": "ok"
+                  },
+                  "watchdog": {
+                    "status": "ok"
+                  }
+                }
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {},
+              "summary": "运行正常",
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {},
+          "workspace_names": {}
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        }
+      }
+    },
+    {
+      "path": "$.board.projects[0].lead.held",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 0,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 2,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w-1",
+              "label": "project-a",
+              "name": "项目甲",
+              "number": 1,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                }
+              },
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-1:0.0",
+                "name": "lead-project-a",
+                "named": true,
+                "worker": false,
+                "role": {
+                  "role": "lead",
+                  "title": "领队"
+                },
+                "kind": "claude",
+                "model": "claude-3-7-sonnet",
+                "title": "项目甲 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "tab_label": "领队",
+                "background": {},
+                "waiting_background": 0,
+                "activity": {
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "what": "检查代码",
+                  "said_seconds": 30
+                },
+                "report": {
+                  "headline": "正常推进",
+                  "asks": []
+                },
+                "last_exchange": {
+                  "at": "2026-11-14T10:00:00Z",
+                  "user": "开始",
+                  "lead": "已启动"
+                },
+                "open_asks": 0,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "status": "ok"
+                  },
+                  "handoff": {
+                    "status": "ok"
+                  },
+                  "relays": {
+                    "status": "ok"
+                  },
+                  "watchdog": {
+                    "status": "ok"
+                  }
+                },
+                "held": []
+              },
+              "lead_conflict": [],
+              "repo": "org/project-a",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {},
+              "summary": "运行正常",
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-1:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            },
+            {
+              "id": "w-2",
+              "label": "project-b",
+              "name": "项目乙",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": {
+                "open": 1,
+                "you": 0,
+                "doing": 1,
+                "nobody": 0,
+                "closed_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [],
+                    "more": 0
+                  }
+                }
+              },
+              "agents": 1,
+              "all_agents": [],
+              "lead": {
+                "pane": "w-2:0.0",
+                "name": "lead-project-b",
+                "named": true,
+                "worker": false,
+                "role": {
+                  "role": "lead",
+                  "title": "领队"
+                },
+                "kind": "claude",
+                "model": "claude-3-7-sonnet",
+                "title": "项目乙 领队",
+                "brief": "负责项目推进与协调",
+                "status": "idle",
+                "label": "空闲",
+                "needs_you": false,
+                "decide": false,
+                "for_seconds": 120.0,
+                "exact": true,
+                "alert": false,
+                "asked": false,
+                "tab_label": "领队",
+                "background": {},
+                "waiting_background": 0,
+                "activity": {
+                  "said": "这一步已经做完，接下来核对花店的营业时间",
+                  "what": "检查代码",
+                  "said_seconds": 30
+                },
+                "report": {
+                  "headline": "正常推进",
+                  "asks": []
+                },
+                "last_exchange": {
+                  "at": "2026-11-14T10:00:00Z",
+                  "user": "开始",
+                  "lead": "已启动"
+                },
+                "open_asks": 0,
+                "type": "agent",
+                "group": "idle",
+                "health": {
+                  "seat": {
+                    "status": "ok"
+                  },
+                  "handoff": {
+                    "status": "ok"
+                  },
+                  "relays": {
+                    "status": "ok"
+                  },
+                  "watchdog": {
+                    "status": "ok"
+                  }
+                }
+              },
+              "lead_conflict": [],
+              "repo": "org/project-b",
+              "done_log": [],
+              "done": 1,
+              "total": 2,
+              "batch": {},
+              "summary": "运行正常",
+              "last_activity_at": "2026-11-14T10:00:00Z",
+              "requests": {
+                "present": true,
+                "error": null,
+                "stale": false,
+                "error_since": null,
+                "updated_at": "2026-11-14T10:00:00Z",
+                "lead_pane": "w-2:0.0",
+                "mine": true,
+                "counts": {
+                  "done": 1,
+                  "doing": 1,
+                  "queued": 0,
+                  "waiting_owner": 0,
+                  "unplanned": 0,
+                  "declined": 0
+                },
+                "rows": []
+              }
+            }
+          ],
+          "idle": [],
+          "workspace_labels": {},
+          "workspace_names": {}
+        },
+        "ui_version": "ui-hash-20261114",
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 2.5,
+        "collected_seconds": 12.0,
+        "started_seconds": 600.0,
+        "done_since": "2026-11-13T10:00:00Z",
+        "error": null,
+        "error_type": null,
+        "herdr_state": null,
+        "infer": {
+          "running": null,
+          "error": null,
+          "brief_running": null,
+          "brief_error": null
+        },
+        "watch": {
+          "poll": true
+        }
+      }
+    }
+  ]
+}

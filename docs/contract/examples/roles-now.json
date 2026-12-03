@@ -1,0 +1,215 @@
+{
+  "valid": [
+    {
+      "value": {
+        "checked_at": "2026-01-05T23:00:00Z",
+        "sha256": "5997affadca179067ce19cd5a21db98b36e6ae61cb90578d31d045fb503b33ed",
+        "roles": {
+          "lead": {
+            "agent": "opus-xhigh",
+            "model": "claude-opus-5-5",
+            "effort": "xhigh",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          },
+          "implement": {
+            "agent": "agy",
+            "model": "gemini-3.8-flash-high",
+            "effort": "high",
+            "pool": "account-pool",
+            "skipped": [],
+            "dormant": false,
+            "by_risk": {
+              "high": {
+                "agent": "agy",
+                "model": "gemini-3.8-flash-high",
+                "effort": "high",
+                "pool": "account-pool",
+                "skipped": [],
+                "dormant": false
+              },
+              "normal": {
+                "agent": "agy",
+                "model": "gemini-3.8-flash-high",
+                "effort": "high",
+                "pool": "account-pool",
+                "skipped": [],
+                "dormant": false
+              },
+              "low": {
+                "agent": "agy",
+                "model": "gemini-3.8-flash-high",
+                "effort": "high",
+                "pool": "account-pool",
+                "skipped": [],
+                "dormant": false
+              }
+            }
+          },
+          "review": {
+            "agent": "sonnet",
+            "model": "claude-sonnet-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false,
+            "by_risk": {
+              "high": {
+                "agent": "sonnet",
+                "model": "claude-sonnet-5-5",
+                "effort": "high",
+                "pool": null,
+                "skipped": [],
+                "dormant": false
+              },
+              "normal": {
+                "agent": "sonnet",
+                "model": "claude-sonnet-5-5",
+                "effort": "high",
+                "pool": null,
+                "skipped": [],
+                "dormant": false
+              },
+              "low": {
+                "agent": "sonnet",
+                "model": "claude-sonnet-5-5",
+                "effort": "high",
+                "pool": null,
+                "skipped": [],
+                "dormant": false
+              }
+            }
+          },
+          "test-writer": {
+            "agent": "agy",
+            "model": "gemini-3.8-flash-high",
+            "effort": "high",
+            "pool": "account-pool",
+            "skipped": [],
+            "dormant": false
+          },
+          "fixer": {
+            "agent": "agy",
+            "model": "gemini-3.8-flash-high",
+            "effort": "high",
+            "pool": "account-pool",
+            "skipped": [],
+            "dormant": false
+          },
+          "merge-main": {
+            "agent": "haiku",
+            "model": "claude-haiku-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          },
+          "plan": {
+            "agent": "opus",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          },
+          "plan-review": {
+            "agent": "opus",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          },
+          "judge": {
+            "agent": "haiku",
+            "model": "claude-haiku-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [
+              {
+                "agent": "codex",
+                "reason": "exhausted",
+                "until": "2026-01-06T03:00:00Z",
+                "basis": "ledger"
+              }
+            ],
+            "dormant": true
+          },
+          "research": {
+            "agent": "haiku",
+            "model": "claude-haiku-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          },
+          "prod-evidence": {
+            "agent": "opus",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          }
+        }
+      }
+    },
+    {
+      "value": {
+        "checked_at": "2026-01-05T23:00:00Z",
+        "sha256": null,
+        "roles": {}
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.roles",
+      "value": {
+        "checked_at": "2026-01-05T23:00:00Z",
+        "sha256": null
+      }
+    },
+    {
+      "path": "$.roles",
+      "value": {
+        "checked_at": "2026-01-05T23:00:00Z",
+        "sha256": null,
+        "roles": [
+          "implement"
+        ]
+      }
+    },
+    {
+      "path": "$.sha256",
+      "value": {
+        "checked_at": "2026-01-05T23:00:00Z",
+        "sha256": "not-valid-sha256",
+        "roles": {}
+      }
+    },
+    {
+      "path": "$.roles.judge.skipped[0].reason",
+      "value": {
+        "checked_at": "2026-01-05T23:00:00Z",
+        "sha256": null,
+        "roles": {
+          "judge": {
+            "agent": "sonnet",
+            "model": "claude-sonnet-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [
+              {
+                "agent": "agy",
+                "reason": "tired"
+              }
+            ],
+            "dormant": false
+          }
+        }
+      }
+    }
+  ]
+}

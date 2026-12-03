@@ -1,0 +1,7 @@
+interface:
+  display_name: "Lead"
+  short_description: "Manage one project's Herdr workspace as its lead"
+  default_prompt: "Use $lead only when I explicitly ask you to take over as this project's Herdr lead."
+
+policy:
+  allow_implicit_invocation: false

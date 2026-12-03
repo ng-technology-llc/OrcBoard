@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/issue.schema.json",
+  "title": "/api/issue",
+  "description": "工单 AI 中文摘要与复选框勾选状态接口。server.py 产出，页面只读。入参校验在 $defs.query。",
+  "x-contract-version": 1,
+  "type": "object",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "summary",
+        "checks",
+        "updated_at",
+        "url",
+        "at"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string",
+          "description": "工单的中文要点概括"
+        },
+        "checks": {
+          "type": "array",
+          "description": "工单正文中的验收清单复选框项",
+          "items": {
+            "type": "object",
+            "required": ["text", "done"],
+            "properties": {
+              "text": {
+                "type": "string",
+                "description": "复选框文字（已翻译或原样格式化）"
+              },
+              "done": {
+                "type": "boolean",
+                "description": "是否已勾选"
+              }
+            }
+          }
+        },
+        "updated_at": {
+          "type": "string",
+          "description": "GitHub 记录的工单更新时间戳"
+        },
+        "url": {
+          "type": "string",
+          "description": "工单网页地址"
+        },
+        "at": {
+          "type": "number",
+          "description": "摘要生成时刻的本地时间戳"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "string",
+          "description": "AI 摘要失败或读取失败的说明"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "工单摘要"
+    },
+    "checks": {
+      "type": "array",
+      "description": "复选框项列表",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {"type": "string"},
+          "done": {"type": "boolean"}
+        }
+      }
+    },
+    "updated_at": {
+      "type": "string",
+      "description": "更新时间"
+    },
+    "url": {
+      "type": "string",
+      "description": "工单链接"
+    },
+    "at": {
+      "type": "number",
+      "description": "生成时刻"
+    },
+    "error": {
+      "type": "string",
+      "description": "错误说明"
+    }
+  },
+  "$defs": {
+    "query": {
+      "title": "/api/issue 查询参数",
+      "type": "object",
+      "required": ["repo", "n"],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[\\w.-]+/[\\w.-]+$",
+          "description": "GitHub 仓库标识符，如 owner/repo"
+        },
+        "n": {
+          "type": "string",
+          "pattern": "^[0-9]{1,18}$",
+          "description": "工单编号（纯数字）"
+        }
+      }
+    }
+  }
+}

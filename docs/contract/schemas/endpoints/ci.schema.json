@@ -1,0 +1,425 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/ci.schema.json",
+  "title": "/api/ci",
+  "description": "各仓库 CI 运行器池状态、排队队列与关联工单任务。server.py 产出，页面只读。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "checked_at",
+    "stale",
+    "error",
+    "all_failed",
+    "failed",
+    "limited_until",
+    "waiting_repos",
+    "scanning_seconds",
+    "interval_seconds",
+    "runners_known",
+    "repos",
+    "pools",
+    "jobless",
+    "recent"
+  ],
+  "properties": {
+    "checked_at": {
+      "type": ["number", "null"],
+      "description": "上次检查完成时间戳"
+    },
+    "stale": {
+      "type": "boolean",
+      "description": "数据是否过时"
+    },
+    "error": {
+      "type": "string",
+      "description": "全局错误说明"
+    },
+    "all_failed": {
+      "type": "boolean",
+      "description": "是否所有仓库检查均失败"
+    },
+    "failed": {
+      "type": "array",
+      "description": "扫描失败的仓库列表",
+      "items": {
+        "$ref": "#/$defs/failed_item"
+      }
+    },
+    "limited_until": {
+      "type": ["string", "null"],
+      "description": "限流解除时刻"
+    },
+    "waiting_repos": {
+      "type": "boolean",
+      "description": "是否有仓库等待扫描"
+    },
+    "scanning_seconds": {
+      "type": ["number", "null"],
+      "description": "当前扫描已耗用秒数"
+    },
+    "interval_seconds": {
+      "type": "integer",
+      "description": "刷新轮询间隔秒数"
+    },
+    "runners_known": {
+      "type": "boolean",
+      "description": "运行器列表是否已就绪"
+    },
+    "repos": {
+      "type": "array",
+      "description": "各仓库限流与开放状态",
+      "items": {
+        "$ref": "#/$defs/repo_item"
+      }
+    },
+    "pools": {
+      "type": "array",
+      "description": "各 runner 资源池状态",
+      "items": {
+        "$ref": "#/$defs/pool_item"
+      }
+    },
+    "jobless": {
+      "type": "array",
+      "description": "尚未分配到具体 job 的运行任务",
+      "items": {
+        "$ref": "#/$defs/job_item"
+      }
+    },
+    "recent": {
+      "type": "array",
+      "description": "最近已结束的 CI 任务",
+      "items": {
+        "$ref": "#/$defs/job_item"
+      }
+    },
+    "calls": {
+      "type": "object",
+      "description": "上一轮读取 GitHub 的应答次数统计（可选，不在 required 里）",
+      "required": ["200", "304", "other"],
+      "properties": {
+        "200": {
+          "type": "integer",
+          "description": "HTTP 200 应答次数（扣额度）"
+        },
+        "304": {
+          "type": "integer",
+          "description": "HTTP 304 应答次数（不扣额度）"
+        },
+        "other": {
+          "type": "integer",
+          "description": "其他应答次数"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "machine_item": {
+      "type": "object",
+      "required": ["name", "total", "busy", "offline"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "机器名称"
+        },
+        "total": {
+          "type": "integer",
+          "description": "运行器总数"
+        },
+        "busy": {
+          "type": "integer",
+          "description": "忙碌数"
+        },
+        "offline": {
+          "type": "integer",
+          "description": "离线数"
+        }
+      }
+    },
+    "failed_item": {
+      "type": "object",
+      "required": ["repo", "error"],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "仓库名称"
+        },
+        "error": {
+          "type": "string",
+          "description": "失败原因"
+        },
+        "last_good_at": {
+          "type": ["number", "null"],
+          "description": "这一项上次读取成功的时间戳；从未读到过为 null。可选字段（不在 required 里），页面用它写「显示的是 HH:MM:SS 的数据」"
+        }
+      }
+    },
+    "repo_item": {
+      "type": "object",
+      "required": ["repo", "open", "until"],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "仓库标识"
+        },
+        "open": {
+          "type": "boolean",
+          "description": "是否可调度"
+        },
+        "until": {
+          "type": ["number", "string", "null"],
+          "description": "限流截至时间"
+        }
+      }
+    },
+    "pool_item": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "runners",
+        "running",
+        "queued",
+        "pending",
+        "waiting",
+        "untracked_busy"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "池标识"
+        },
+        "label": {
+          "type": "string",
+          "description": "池名称"
+        },
+        "runners": {
+          "type": "object",
+          "required": ["total", "busy", "offline"],
+          "properties": {
+            "total": {
+              "type": "integer",
+              "description": "运行器总数"
+            },
+            "busy": {
+              "type": "integer",
+              "description": "忙碌数"
+            },
+            "offline": {
+              "type": "integer",
+              "description": "离线数"
+            },
+            "machines": {
+              "type": "array",
+              "description": "按机器统计的运行器台数（可选，不进 required，兼容旧回包与场景）",
+              "items": {
+                "$ref": "#/$defs/machine_item"
+              }
+            }
+          }
+        },
+        "running": {
+          "type": "array",
+          "description": "执行中的任务",
+          "items": {
+            "$ref": "#/$defs/job_item"
+          }
+        },
+        "queued": {
+          "type": "array",
+          "description": "已入队任务",
+          "items": {
+            "$ref": "#/$defs/job_item"
+          }
+        },
+        "pending": {
+          "type": "array",
+          "description": "待处理任务",
+          "items": {
+            "$ref": "#/$defs/job_item"
+          }
+        },
+        "waiting": {
+          "type": "array",
+          "description": "等待中的任务",
+          "items": {
+            "$ref": "#/$defs/job_item"
+          }
+        },
+        "untracked_busy": {
+          "type": "integer",
+          "description": "未关联 job 的忙碌运行器数"
+        }
+      }
+    },
+    "job_item": {
+      "type": "object",
+      "required": [
+        "repo",
+        "run_id",
+        "job_id",
+        "workflow",
+        "job",
+        "branch",
+        "event",
+        "title",
+        "html_url",
+        "status",
+        "conclusion",
+        "created_at",
+        "started_at",
+        "completed_at",
+        "runner_name",
+        "labels",
+        "pool",
+        "waiting_seconds",
+        "running_seconds",
+        "link"
+      ],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "所属仓库"
+        },
+        "run_id": {
+          "type": "integer",
+          "description": "Workflow Run ID"
+        },
+        "job_id": {
+          "type": ["integer", "null"],
+          "description": "具体的 Job ID"
+        },
+        "workflow": {
+          "type": ["string", "null"],
+          "description": "工作流名称"
+        },
+        "job": {
+          "type": ["string", "null"],
+          "description": "Job 名称"
+        },
+        "branch": {
+          "type": ["string", "null"],
+          "description": "目标分支"
+        },
+        "event": {
+          "type": ["string", "null"],
+          "description": "触发事件"
+        },
+        "title": {
+          "type": ["string", "null"],
+          "description": "Commit 标题"
+        },
+        "html_url": {
+          "type": "string",
+          "description": "GitHub Actions 页面链接"
+        },
+        "status": {
+          "type": "string",
+          "description": "任务运行状态"
+        },
+        "conclusion": {
+          "type": ["string", "null"],
+          "description": "最终结论"
+        },
+        "created_at": {
+          "type": ["string", "null"],
+          "description": "创建时间"
+        },
+        "started_at": {
+          "type": ["string", "null"],
+          "description": "启动时间"
+        },
+        "completed_at": {
+          "type": ["string", "null"],
+          "description": "结束时间"
+        },
+        "runner_name": {
+          "type": ["string", "null"],
+          "description": "分配的运行器名字"
+        },
+        "labels": {
+          "type": "array",
+          "description": "所需 runner 标签",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pool": {
+          "type": ["string", "null"],
+          "description": "归属运行器池"
+        },
+        "waiting_seconds": {
+          "type": ["number", "null"],
+          "description": "已排队等待秒数"
+        },
+        "running_seconds": {
+          "type": ["number", "null"],
+          "description": "已执行秒数"
+        },
+        "jobless_kind": {
+          "type": ["string", "null"],
+          "description": "无 job 时的类型分类"
+        },
+        "link": {
+          "$ref": "#/$defs/link_item"
+        }
+      }
+    },
+    "link_item": {
+      "type": "object",
+      "required": [
+        "kind",
+        "issue",
+        "title",
+        "state",
+        "pr",
+        "workers"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["issue", "branch", "issue_event", "none"],
+          "description": "关联对象类别"
+        },
+        "issue": {
+          "type": ["integer", "null"],
+          "description": "关联工单编号"
+        },
+        "title": {
+          "type": ["string", "null"],
+          "description": "工单标题"
+        },
+        "state": {
+          "type": ["string", "null"],
+          "description": "工单状态"
+        },
+        "pr": {
+          "type": ["integer", "null"],
+          "description": "关联 PR 编号"
+        },
+        "workers": {
+          "type": "array",
+          "description": "在处理该工单的工人窗格",
+          "items": {
+            "type": "object",
+            "required": ["name", "status", "label"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "工人窗格名"
+              },
+              "status": {
+                "type": ["string", "null"],
+                "description": "工人窗格的状态（看板原始值）"
+              },
+              "label": {
+                "type": ["string", "null"],
+                "description": "工人窗格的状态文字，页面写在名字后面"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

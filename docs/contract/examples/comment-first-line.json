@@ -1,0 +1,15 @@
+{
+  "valid": [
+    {"value": "DONE 8f56e1b0000000000000000000000000000000ab"},
+    {"value": "REVIEW PASS 8f56e1b0000000000000000000000000000000ab"},
+    {"value": "REVIEW FAIL 8f56e1b0000000000000000000000000000000ab"},
+    {"value": "BLOCKED tools/x.py 不在可写清单里"},
+    {"value": "RESEARCH DONE"}
+  ],
+  "invalid": [
+    {"path": "$", "value": "DONE 8f56e1b"},
+    {"path": "$", "value": "REVIEW OK 8f56e1b0000000000000000000000000000000ab"},
+    {"path": "$", "value": "BLOCKED"},
+    {"path": "$", "value": "done 8f56e1b0000000000000000000000000000000ab"}
+  ]
+}

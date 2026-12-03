@@ -1,0 +1,11 @@
+{
+  "pane": "wP:p1GX",
+  "state": "ready",
+  "summary": "工人已完成模型设置加说明接口的单元测试与契约定义，正在进行整套自检与格式校验。",
+  "made_at": 1731748700.0,
+  "model": "codex:deepseek-v4.1-flash",
+  "model_name": "deepseek-v4.1-flash",
+  "source": "reply",
+  "stale": false,
+  "error": null
+}

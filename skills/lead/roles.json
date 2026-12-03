@@ -1,0 +1,186 @@
+{
+  "claude_usage_threshold": 70,
+  "max_working_workers": 72,
+  "check_budget": {
+    "reserve_system_gb": 44,
+    "reserve_sessions_gb": 30,
+    "reserve_cache_pct": 10,
+    "reserve_cores": 5,
+    "unseen_mem_gb": 8,
+    "unseen_cores": 2
+  },
+  "agents": {
+    "codex": {
+      "kind": "codex",
+      "args": [
+        "--dangerously-bypass-approvals-and-sandbox"
+      ],
+      "family": "openai-codex"
+    },
+    "deepseek-flash-max": {
+      "kind": "codex",
+      "args": [
+        "-m",
+        "deepseek-v4.1-flash",
+        "-c",
+        "model_reasoning_effort=\"max\"",
+        "--dangerously-bypass-approvals-and-sandbox"
+      ],
+      "family": "deepseek"
+    },
+    "agy": {
+      "kind": "agy",
+      "args": [
+        "--dangerously-skip-permissions",
+        "--model",
+        "gemini-4-hydrogen-high"
+      ],
+      "family": "google"
+    },
+    "sonnet": {
+      "kind": "claude",
+      "args": [
+        "--model",
+        "claude-sonnet-5-5",
+        "--effort",
+        "high",
+        "--permission-mode",
+        "auto",
+        "--add-dir",
+        "~/.claude/skills/lead"
+      ],
+      "family": "anthropic"
+    },
+    "opus": {
+      "kind": "claude",
+      "args": [
+        "--model",
+        "claude-opus-5-5",
+        "--effort",
+        "high",
+        "--permission-mode",
+        "auto",
+        "--add-dir",
+        "~/.claude/skills/lead"
+      ],
+      "family": "anthropic"
+    },
+    "haiku": {
+      "kind": "claude",
+      "args": [
+        "--model",
+        "claude-haiku-5-5",
+        "--effort",
+        "high",
+        "--permission-mode",
+        "auto",
+        "--add-dir",
+        "~/.claude/skills/lead"
+      ],
+      "family": "anthropic"
+    }
+  },
+  "roles": {
+    "lead": {
+      "use": "opus",
+      "fallback": []
+    },
+    "plan": {
+      "letter": "n",
+      "use": "opus",
+      "fallback": []
+    },
+    "plan-review": {
+      "letter": "p",
+      "pool": "account-pool",
+      "tier": "strong",
+      "use": "agy",
+      "model": "claude-opus-5-5-high",
+      "fallback": [
+        "opus",
+        "sonnet"
+      ]
+    },
+    "implement": {
+      "letter": "x",
+      "pool": "account-pool",
+      "use": "agy",
+      "fallback": [
+        "codex",
+        "haiku"
+      ]
+    },
+    "test-writer": {
+      "letter": "t",
+      "pool": "account-pool",
+      "use": "agy",
+      "fallback": [
+        "codex",
+        "haiku"
+      ]
+    },
+    "fixer": {
+      "letter": "f",
+      "pool": "account-pool",
+      "use": "agy",
+      "fallback": [
+        "codex",
+        "haiku"
+      ]
+    },
+    "review": {
+      "letter": "r",
+      "pool": "account-pool",
+      "tier": "strong",
+      "use": "agy",
+      "model": "claude-sonnet-5-5-high",
+      "fallback": [
+        "deepseek-flash-max"
+      ],
+      "by_risk": {
+        "low": {
+          "use": "agy",
+          "model": "gemini-3.8-flash-high",
+          "fallback": [
+            "haiku"
+          ]
+        },
+        "high": {
+          "use": "agy",
+          "model": "claude-opus-5-5-high",
+          "fallback": [
+            "opus"
+          ]
+        }
+      }
+    },
+    "research": {
+      "letter": "s",
+      "pool": "account-pool",
+      "tier": "flash",
+      "use": "agy",
+      "fallback": [
+        "codex",
+        "haiku"
+      ]
+    },
+    "prod-evidence": {
+      "letter": "e",
+      "use": "opus",
+      "fallback": []
+    },
+    "merge-main": {
+      "letter": "m",
+      "pool": "account-pool",
+      "use": "agy",
+      "fallback": [
+        "codex",
+        "haiku"
+      ]
+    },
+    "relay": {
+      "letter": "q",
+      "kind": "process"
+    }
+  }
+}

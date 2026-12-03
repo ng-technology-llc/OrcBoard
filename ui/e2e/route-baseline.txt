@@ -1,0 +1,36 @@
+# ui/e2e/route-baseline.txt
+# 手写 /api/ 假接口的基线（#1916，U·四·S2），由 ui/scripts/check-e2e-routes.mjs 核对，npm run check 会跑它。
+# 格式：<文件（仓库相对路径）> | <条数>
+#
+# 规则：
+# - 命中：e2e 用例或帮手里 `.route(` 指向 /api/、又自己回数据（fulfill，或交给别的帮手回）。
+#   这类路由绕过了假后台的契约校验；改用 mockBoard / mockEndpoint。只 abort / continue / fallback 的不算。
+# - 只许减不许加：基线外的文件、条数比这里多，都失败；各模块单改掉自己的命中后，条数比这里少也失败，
+#   要把这一行改小或删掉。
+# - 重写本文件：node ui/scripts/check-e2e-routes.mjs --print 列出当前全部命中。
+# - ui/e2e/support/fixtures.strict.e2e.ts 的 2 条是支架自测故意手写的（证明 mockBoard 之前的手写路由会被记成死路由），不清零。
+# - ui/src/cards/ask/ask-show.e2e.ts 的 3 条、ask-uncertain.e2e.ts 的 2 条是注入后台错误回包（422、500）：mockEndpoint 只回 200，
+#   注入错误只能手写；这几条在回错误之前先按契约校验请求体（#1983）。
+# - ui/src/overlays/detail/detail.e2e.ts 的 2 条同理：B-detail-009、010 注入回复失败的 500，回之前按契约校验请求体、
+#   错误回包也过 error.schema.json；010 的重发交回给假后台（#1991）。
+# - ui/src/screens/project/head-info-1655.e2e.ts、actions/actions.e2e.ts 各 1 条同理：注入 500（刷新出错、「不算」失败后重试），
+#   回之前按契约校验请求体、错误回包也过 error.schema.json，重试那次 fallback 给假后台（#1984）。
+# - ui/src/screens/project/requests/followup.e2e.ts 的 1 条同理：注入「跟进」发送失败（403 SendRefused、不带 code 的 500），
+#   回之前按契约校验请求体（actions/reply.schema.json 的 $defs.body）、错误回包也过 error.schema.json（#1985）。
+# - ui/src/screens/issues/issues.e2e.ts 的 1 条同理：注入看板首轮采集未完成时 /api/issues 的 503，
+#   错误回包先过 error.schema.json，采集完成后 fallback 给假后台照常回列表（#2080）。
+# - ui/src/app/usage-strip.e2e.ts 的 1 条同理：验收要求和「/api/usage 返回 404」（没有这个接口的旧后台）时比主导航的位置，
+#   mockEndpoint 只回 200；404 的回包先过 error.schema.json（#2286）。
+# - ui/src/screens/workbench/conversation/timeline/held-retry-fail-d25.e2e.ts 的 1 条同理：注入发件箱「重试」失败的 500（#2471 D25），
+#   回之前按契约校验请求体（actions/outbox-retry.schema.json 的 $defs.body）、错误回包也过 error.schema.json。
+# - ui/src/screens/home/home-ask-lead-fail-d12.e2e.ts 的 1 条同理：注入首页「转给领队」「已处理」的 POST /api/reply 500
+#   （另有断线 abort、一直不回到页面时限），回之前按契约校验请求体（actions/reply.schema.json 的 $defs.body）、
+#   错误回包也过 error.schema.json，该成功的那次 fallback 给假后台（#2469）。
+# - ui/src/screens/roles/roles-e2e-support.ts 的 1 条同理（roles-edit-2184.e2e.ts 用它）：角色与模型页改表（#2441）要注入 POST /api/roles 的 409「表已被改过」、
+#   503、断网、一直挂着，以及 POST 之后挂住 GET（证明页面直接用写入的回包）；mockEndpoint 只回 200、不分方法。
+#   请求体先过 actions/roles.schema.json 的 $defs.body，GET 回包、POST 200 回包、错误回包在打开页面前分别过
+#   endpoints/roles.schema.json、actions/roles.schema.json、error.schema.json。
+# - ui/src/overlays/detail/detail-remote.support.ts 的 1 条同理（detail-remote-2607.e2e.ts 用它）：远程 agent 详情里答屏幕选项（#2620），
+#   注入 POST /api/answer-dialog 的 409「问题已更新」（后台重读远程屏幕发现题变了）；请求体先过 actions/answer-dialog.schema.json
+#   的 $defs.body，错误回包也过 error.schema.json。
+

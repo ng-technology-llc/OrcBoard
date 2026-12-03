@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/push-unsubscribe.schema.json",
+  "title": "/api/push/unsubscribe",
+  "description": "移除已放行设备的指定网页推送订阅。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "操作成功"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint"
+      ],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "要移除的推送订阅地址"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

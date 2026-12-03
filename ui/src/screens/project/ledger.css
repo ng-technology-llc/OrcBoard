@@ -1,0 +1,76 @@
+/* 项目页「工单进度」。颜色只用 tokens.css 里的名字，两套主题自动跟。 */
+.ledger { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ledger-title-h { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: var(--w-strong); margin: 0; }
+.ledger-stats { display: flex; flex-wrap: wrap; gap: 8px 24px; list-style: none; margin: 0; padding: 0; }
+.ledger-stat { display: flex; align-items: baseline; gap: 8px; min-height: var(--hit); }
+.ledger-stat-num { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ledger-stat-num--you { color: var(--you); }
+.ledger-stat-num--doing { color: var(--doing); }
+.ledger-stat-num--nobody { color: var(--ink); font-weight: 500; }
+.ledger-stat-num--closed { color: var(--done); }
+.ledger-stat--zero .ledger-stat-num:not(.ledger-stat-num--doing) { color: var(--ink4); }
+.ledger-stat-link { display: inline-flex; align-items: baseline; gap: 8px; min-height: var(--hit); color: inherit; text-decoration: none; }
+.ledger-stat-link:hover .ledger-stat-label { text-decoration: underline; text-decoration-color: var(--rule2); }
+.ledger-stat-label { font-size: 15px; color: var(--ink-2); }
+.ledger-group { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.ledger-group-title { font-size: 17px; font-weight: 700; margin: 0; display: flex; gap: 8px; align-items: baseline; }
+.ledger-group-link { color: inherit; text-decoration: none; display: inline-flex; align-items: center; min-height: var(--hit); }
+.ledger-group-link:hover { text-decoration: underline; text-decoration-color: var(--rule2); }
+.ledger-list { list-style: none; margin: 0; padding: 0; min-width: 0; }
+/* 项与项之间不画线，靠留白分开（规范「清单四层」「分区手段」） */
+.ledger-row { min-width: 0; }
+.ledger-head { box-sizing: border-box; display: flex; gap: 8px; align-items: flex-start; padding: 10px 0; min-height: var(--hit); cursor: pointer; min-width: 0; }
+.ledger-head:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.ledger-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.ledger-line { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 17px; font-weight: 400; min-width: 0; }
+.ledger-num { font-family: var(--mono); font-variant-numeric: tabular-nums; display: inline-block; min-width: 56px; text-align: right; }
+.ledger-title { overflow-wrap: anywhere; }
+.ledger-head:hover .ledger-title { text-decoration: underline; text-decoration-color: var(--rule2); }
+.ledger-stage { display: block; font-weight: 700; font-size: 15px; }
+.ledger-stage--you { color: var(--you-ink); }
+.ledger-stage--waiting { color: var(--ink); }
+.ledger-stage--doing { color: var(--doing-ink); }
+.ledger-stage--nobody { color: var(--ink-2); }
+.ledger-stage--closed { color: var(--ink-2); }
+.ledger-mark { display: inline-block; width: 24px; flex: none; text-align: center; }
+/* 最近完成：只有 ✓ 和标题，不划掉，标题比正文淡（#1549） */
+.ledger-row--closed .ledger-title { color: var(--ink-2); }
+.ledger-row--you .ledger-mark { color: var(--you); }
+.ledger-ask { font-size: 15px; color: var(--you-ink); }
+.ledger-wait { font-size: 15px; color: var(--ink); }
+.ledger-tag { font-weight: 700; }
+.ledger-relay { font-size: 15px; color: var(--ink-2); }
+.ledger-action { min-height: var(--hit); min-width: var(--hit); padding: 0 12px; background: none; border: 1px solid var(--rule-strong); color: var(--ink); font: inherit; font-size: 15px; cursor: pointer; flex: none; }
+.ledger-action:disabled { color: var(--ink-2); cursor: not-allowed; }
+.ledger-windows { list-style: none; margin: 0; padding: 0 0 8px 96px; font-size: 15px; color: var(--ink-2); }
+.ledger-window { display: flex; flex-wrap: wrap; column-gap: 6px; overflow-wrap: anywhere; padding: 2px 0; min-width: 0; }
+.ledger-window > * { min-width: 0; }
+.ledger-loose { padding-left: 96px; }
+.ledger-mono { font-family: var(--mono); font-weight: 400; }
+.ledger-state { font-weight: 700; }
+.ledger-state--doing { color: var(--doing-ink); }
+.ledger-detail { margin: 0 0 8px 16px; padding: 8px 0 8px 16px; border-left: 1px solid var(--rule); font-size: 15px; }
+.ledger-detail-title { font-size: 17px; font-weight: 700; margin: 0 0 8px; }
+.ledger-more { display: inline-flex; align-items: center; min-height: var(--hit); color: var(--ink-2); font-size: 15px; }
+/* 「其余 N 项」：折叠入口，整行可点 44 高，正文字常规字重，不画上边线，箭头由样式画在行尾（规范「折叠入口」） */
+.ledger-fold {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; max-width: var(--measure, 720px);
+  min-height: var(--hit, 44px); margin: 0; padding: 0; border: 0; background: none; color: var(--ink);
+  font: inherit; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--w-normal); text-align: left; cursor: pointer;
+}
+[data-project-root] .ledger-fold { font-size: var(--fs-body); }
+.ledger-fold::after { content: '▸' / ''; flex: none; font-size: calc(var(--fs-title) * 1.4); line-height: 1; }
+.ledger-fold[aria-expanded='true']::after { content: '▾' / ''; }
+.ledger-fold:hover { text-decoration: underline; text-decoration-color: var(--rule-strong); }
+.ledger-fold:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (max-width: 767px) {
+  .ledger-windows { padding-left: 0; }
+}
+
+.ledger-answer { margin: 0 0 8px 32px; padding: 8px 0; display: flex; flex-direction: column; gap: 8px; outline: none; }
+@media (max-width: 767px) { .ledger-answer { margin-left: 0; } }
+
+.ledger-who { background: none; border: none; padding: 0 4px; color: inherit; cursor: pointer; text-align: left; min-height: var(--hit); display: inline-flex; align-items: center; }
+.ledger-who:hover { text-decoration: underline; text-decoration-color: var(--rule2); }
+.ledger-worker-detail { flex: 1 1 100%; margin-left: 0; }
+.ledger-worker-detail p { margin: 0; }

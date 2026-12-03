@@ -1,0 +1,532 @@
+{
+  "roles": {
+    "lead": {
+      "model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "fallback": [],
+      "source": "local",
+      "agent": "opus-xhigh",
+      "name": "lead"
+    },
+    "implement": {
+      "model": "gemini-3.8-flash-high",
+      "effort": "high",
+      "fallback": [
+        {
+          "name": "haiku",
+          "model": "claude-haiku-5-5",
+          "effort": "high"
+        }
+      ],
+      "source": "local",
+      "agent": "agy",
+      "name": "implement",
+      "by_risk": {
+        "high": {
+          "model": "gemini-3.8-flash-high",
+          "effort": "high",
+          "fallback": [
+            {
+              "name": "haiku",
+              "model": "claude-haiku-5-5",
+              "effort": "high"
+            }
+          ],
+          "source": "local",
+          "agent": "agy"
+        },
+        "normal": {
+          "model": "gemini-3.8-flash-high",
+          "effort": "high",
+          "fallback": [
+            {
+              "name": "haiku",
+              "model": "claude-haiku-5-5",
+              "effort": "high"
+            }
+          ],
+          "source": "local",
+          "agent": "agy"
+        },
+        "low": {
+          "model": "gemini-3.8-flash-high",
+          "effort": "high",
+          "fallback": [
+            {
+              "name": "haiku",
+              "model": "claude-haiku-5-5",
+              "effort": "high"
+            }
+          ],
+          "source": "local",
+          "agent": "agy"
+        }
+      }
+    },
+    "review": {
+      "model": "claude-sonnet-5-5",
+      "effort": "high",
+      "fallback": [
+        {
+          "name": "opus-xhigh",
+          "model": "claude-opus-5-5",
+          "effort": "xhigh"
+        }
+      ],
+      "source": "local",
+      "agent": "sonnet",
+      "name": "review",
+      "by_risk": {
+        "high": {
+          "model": "claude-sonnet-5-5",
+          "effort": "high",
+          "fallback": [
+            {
+              "name": "opus-xhigh",
+              "model": "claude-opus-5-5",
+              "effort": "xhigh"
+            }
+          ],
+          "source": "local",
+          "agent": "sonnet"
+        },
+        "normal": {
+          "model": "claude-sonnet-5-5",
+          "effort": "high",
+          "fallback": [
+            {
+              "name": "opus-xhigh",
+              "model": "claude-opus-5-5",
+              "effort": "xhigh"
+            }
+          ],
+          "source": "local",
+          "agent": "sonnet"
+        },
+        "low": {
+          "model": "claude-sonnet-5-5",
+          "effort": "high",
+          "fallback": [
+            {
+              "name": "opus-xhigh",
+              "model": "claude-opus-5-5",
+              "effort": "xhigh"
+            }
+          ],
+          "source": "local",
+          "agent": "sonnet"
+        }
+      }
+    },
+    "test-writer": {
+      "model": "gemini-3.8-flash-high",
+      "effort": "high",
+      "fallback": [
+        {
+          "name": "haiku",
+          "model": "claude-haiku-5-5",
+          "effort": "high"
+        }
+      ],
+      "source": "local",
+      "agent": "agy",
+      "name": "test-writer"
+    },
+    "fixer": {
+      "model": "gemini-3.8-flash-high",
+      "effort": "high",
+      "fallback": [
+        {
+          "name": "haiku",
+          "model": "claude-haiku-5-5",
+          "effort": "high"
+        }
+      ],
+      "source": "local",
+      "agent": "agy",
+      "name": "fixer"
+    },
+    "merge-main": {
+      "model": "claude-haiku-5-5",
+      "effort": "high",
+      "fallback": [
+        {
+          "name": "codex",
+          "model": "deepseek-v4.1-flash",
+          "effort": null
+        }
+      ],
+      "source": "local",
+      "agent": "haiku",
+      "name": "merge-main"
+    },
+    "plan": {
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "fallback": [],
+      "source": "default",
+      "agent": "opus",
+      "name": "plan"
+    },
+    "plan-review": {
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "fallback": [
+        {
+          "name": "haiku",
+          "model": "claude-haiku-5-5",
+          "effort": "high"
+        }
+      ],
+      "source": "local",
+      "agent": "opus",
+      "name": "plan-review"
+    },
+    "judge": {
+      "model": "deepseek-v4.1-flash",
+      "effort": null,
+      "fallback": [
+        {
+          "name": "haiku",
+          "model": "claude-haiku-5-5",
+          "effort": "high"
+        }
+      ],
+      "source": "local",
+      "agent": "codex",
+      "name": "judge"
+    },
+    "research": {
+      "model": "claude-haiku-5-5",
+      "effort": "high",
+      "fallback": [
+        {
+          "name": "codex",
+          "model": "deepseek-v4.1-flash",
+          "effort": null
+        },
+        {
+          "name": "agy",
+          "model": "gemini-4-argon-high",
+          "effort": "high"
+        }
+      ],
+      "source": "local",
+      "agent": "haiku",
+      "name": "research"
+    },
+    "prod-evidence": {
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "fallback": [],
+      "source": "default",
+      "agent": "opus",
+      "name": "prod-evidence"
+    },
+    "relay": {
+      "model": "none",
+      "effort": null,
+      "fallback": [],
+      "source": "default",
+      "kind": "process",
+      "agent": "process",
+      "name": "relay"
+    }
+  },
+  "mode": "default",
+  "mode_source": "default",
+  "max_working_workers": 72,
+  "max_working_workers_source": "local",
+  "sha256": "5997affadca179067ce19cd5a21db98b36e6ae61cb90578d31d045fb503b33ed",
+  "fetched_at": "2026-01-04T06:00:00.000000+00:00",
+  "last_modified": "20260103T100000000000Z",
+  "agents": {
+    "agy": {
+      "effort": "high",
+      "effort_levels": [],
+      "family": "google",
+      "kind": "agy",
+      "model": "gemini-4-argon-high"
+    },
+    "codex": {
+      "effort": null,
+      "effort_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "family": "openai-codex",
+      "kind": "codex",
+      "model": "deepseek-v4.1-flash"
+    },
+    "deepseek-flash-max": {
+      "effort": "max",
+      "effort_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "family": "deepseek",
+      "kind": "codex",
+      "model": "deepseek-v4.1-flash"
+    },
+    "grok-fast": {
+      "effort": null,
+      "effort_levels": [],
+      "family": "xai",
+      "kind": "grok",
+      "model": "grok-4.7-build-fast"
+    },
+    "haiku": {
+      "effort": "high",
+      "effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "family": "anthropic",
+      "kind": "claude",
+      "model": "claude-haiku-5-5"
+    },
+    "opus": {
+      "effort": "high",
+      "effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "family": "anthropic",
+      "kind": "claude",
+      "model": "claude-opus-5-5"
+    },
+    "opus-max": {
+      "effort": "max",
+      "effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "family": "anthropic",
+      "kind": "claude",
+      "model": "claude-opus-5-5"
+    },
+    "opus-xhigh": {
+      "effort": "xhigh",
+      "effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "family": "anthropic",
+      "kind": "claude",
+      "model": "claude-opus-5-5"
+    },
+    "sonnet": {
+      "effort": "high",
+      "effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "family": "anthropic",
+      "kind": "claude",
+      "model": "claude-sonnet-5-5"
+    }
+  },
+  "model_options": {
+    "agy": [
+      "gemini-3.8-flash-high",
+      "gemini-4-argon-high"
+    ],
+    "claude": [
+      "claude-haiku-5-5",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5"
+    ],
+    "codex": [
+      "deepseek-v4.1-flash"
+    ],
+    "grok": [
+      "grok-4.7-build-fast"
+    ]
+  },
+  "history": [
+    {
+      "at": "2026-01-03T10:00:00Z",
+      "command": "set implement --risk high agy --fallback haiku --model gemini-3.8-flash-high --pool account-pool"
+    },
+    {
+      "at": "2026-01-03T07:00:00Z",
+      "command": "set implement agy --model gemini-3.8-flash-high --fallback haiku --risk normal"
+    }
+  ],
+  "now": {
+    "checked_at": "2026-01-05T23:00:00Z",
+    "sha256": "5997affadca179067ce19cd5a21db98b36e6ae61cb90578d31d045fb503b33ed",
+    "roles": {
+      "lead": {
+        "agent": "opus-xhigh",
+        "model": "claude-opus-5-5",
+        "effort": "xhigh",
+        "pool": null,
+        "skipped": [],
+        "dormant": false
+      },
+      "implement": {
+        "agent": "agy",
+        "model": "gemini-3.8-flash-high",
+        "effort": "high",
+        "pool": "account-pool",
+        "skipped": [],
+        "dormant": false,
+        "by_risk": {
+          "high": {
+            "agent": "agy",
+            "model": "gemini-3.8-flash-high",
+            "effort": "high",
+            "pool": "account-pool",
+            "skipped": [],
+            "dormant": false
+          },
+          "normal": {
+            "agent": "agy",
+            "model": "gemini-3.8-flash-high",
+            "effort": "high",
+            "pool": "account-pool",
+            "skipped": [],
+            "dormant": false
+          },
+          "low": {
+            "agent": "agy",
+            "model": "gemini-3.8-flash-high",
+            "effort": "high",
+            "pool": "account-pool",
+            "skipped": [],
+            "dormant": false
+          }
+        }
+      },
+      "review": {
+        "agent": "sonnet",
+        "model": "claude-sonnet-5-5",
+        "effort": "high",
+        "pool": null,
+        "skipped": [],
+        "dormant": false,
+        "by_risk": {
+          "high": {
+            "agent": "sonnet",
+            "model": "claude-sonnet-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          },
+          "normal": {
+            "agent": "sonnet",
+            "model": "claude-sonnet-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          },
+          "low": {
+            "agent": "sonnet",
+            "model": "claude-sonnet-5-5",
+            "effort": "high",
+            "pool": null,
+            "skipped": [],
+            "dormant": false
+          }
+        }
+      },
+      "test-writer": {
+        "agent": "agy",
+        "model": "gemini-3.8-flash-high",
+        "effort": "high",
+        "pool": "account-pool",
+        "skipped": [],
+        "dormant": false
+      },
+      "fixer": {
+        "agent": "agy",
+        "model": "gemini-3.8-flash-high",
+        "effort": "high",
+        "pool": "account-pool",
+        "skipped": [],
+        "dormant": false
+      },
+      "merge-main": {
+        "agent": "haiku",
+        "model": "claude-haiku-5-5",
+        "effort": "high",
+        "pool": null,
+        "skipped": [],
+        "dormant": false
+      },
+      "plan": {
+        "agent": "opus",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "pool": null,
+        "skipped": [],
+        "dormant": false
+      },
+      "plan-review": {
+        "agent": "opus",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "pool": null,
+        "skipped": [],
+        "dormant": false
+      },
+      "judge": {
+        "agent": "haiku",
+        "model": "claude-haiku-5-5",
+        "effort": "high",
+        "pool": null,
+        "skipped": [
+          {
+            "agent": "codex",
+            "reason": "exhausted",
+            "until": "2026-01-06T03:00:00Z",
+            "basis": "ledger"
+          }
+        ],
+        "dormant": true
+      },
+      "research": {
+        "agent": "haiku",
+        "model": "claude-haiku-5-5",
+        "effort": "high",
+        "pool": null,
+        "skipped": [],
+        "dormant": false
+      },
+      "prod-evidence": {
+        "agent": "opus",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "pool": null,
+        "skipped": [],
+        "dormant": false
+      }
+    }
+  }
+}

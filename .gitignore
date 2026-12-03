@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.DS_Store
+tools/drive/
+/.claude/
+/.scratch/
+/HANDOFF.md
+/phone-*.png
+/ci-pools.json
+/privacy-*.json
+/corpus-*

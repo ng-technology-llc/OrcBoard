@@ -1,0 +1,709 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - dev
+      # 已停用的集成分支（#1625）：和 dev 一样在 push 上只跑 test（不跑浏览器整套，#2313）；dev-red 不管它。分支删掉后就不再触发。
+      - ui-a
+  # PR 只跑受影响的检查（#1141、#1158）：test 任务只在改动全部在 ui/ 下、又没碰 tests/ 会读到的 ui/ 路径时跳过 Python，
+  # 其余跑 Python 全量；drive 沿 import 关系挑出用到改动文件的画面、弹层、卡片、部件（#1284），跑它们目录下的 e2e 加 ui/e2e/ 下的跨画面用例，
+  # 改了 parts/、cards/、app/ 等共用代码时再加一小套冒烟（每个画面一遍，chrome 和 webkit-390）；只有 e2e 帮手、依赖、Playwright 与 vite 配置这类全局文件才跑整套 chrome。
+  # dev 与 ui-a 的 push 只跑 test，不跑浏览器整套（#2313）；
+  # 进 main 之前的浏览器整套把关只有发布 PR（release/dev→main）；main 上合并树已在 PR 上以 full 测过时不再跑 drive（#666、#1712）。
+  # 每日定时（11:00 UTC）跑的是 main 整套（只测 main，不发现 dev 上的漏选）。
+  schedule:
+    - cron: '0 11 * * *'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: '跑整套检查（chrome、webkit-390、real 三个 project，--retries=0，Python 全量）'
+        type: boolean
+        default: false
+      # 演练开单（#1284）：填了 run 编号就不跑检查，只让 dev-red 按那次 run 的报告开单；平时留空。
+      report_run:
+        description: '演练：要报的 dev 红 run 编号（填了就跳过检查，只开单）'
+        type: string
+        default: ''
+      # 选了就盖过仓库变量 CI_RUNNER（#2767）：在托管机上跑一次；空着照旧。
+      runner:
+        description: '在哪种机器上跑：空着照仓库变量 CI_RUNNER，选 ubuntu-24.04 就用托管机'
+        type: choice
+        options:
+          - ''
+          - ubuntu-24.04
+        default: ''
+
+permissions:
+  contents: read
+  # main 上的 push 要查合入它的 PR 的 CI（run、任务、注记），见 tools/ci-tested-tree.mjs 的 verifiedOnPullRequest。
+  actions: read
+  checks: read
+  pull-requests: read
+  # dev 红开单的测试（tools/ci-dev-red/）要求顶层对工单只读，只有 dev-red 任务能写。
+  issues: read
+
+# 同一个 PR 的新推送取消旧的整轮（不只是 drive）。main、dev 的 push 各自一组（组名带 ref）：
+# push 到 dev 时新一轮取消正在跑的旧一轮，连续合入只有最后一个提交一定跑完 test（#1969、#2313）；
+# main、ui-a 的 push 照旧不取消，排队的由更新的合入替换（#1141）。
+# 每天的兜底和手动运行各自一组，不会被 push 替换掉（#666：以前只有 drive 份在组里，
+# 旧 run 的 test 和汇总照样排着，main 上同时挂着 4 个 run）。
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+
+# 所有任务不依赖 runner 本机的时区和语言设置。
+env:
+  TZ: UTC
+  LANG: C.UTF-8
+
+jobs:
+  test:
+    name: test
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # pull_request 的 github.sha 是合并提交（第一父是当时的 base，第二父是 PR head）。
+          # 默认 depth 1 不带父提交，check_copy 算不出和 origin/main 的合并基点。0 取全历史。
+          fetch-depth: 0
+      # 基准是和此刻 origin/main 的合并基点，不是它的 tip。
+      # 不用 --depth=1：main 前进后，浅的 tip 接不上分支分出的那一提交。
+      - name: Fetch main for copy check
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch --no-tags origin +refs/heads/dev:refs/remotes/origin/dev || true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Show tool versions
+        run: |
+          python3 --version
+          node --version
+      # 写下这次检出的树（PR 上是 PR 头合进当时 main 的结果）和这次的模式（#1712）。合入 main 后，main 的 push 拿它判断
+      # 合入的树是不是已经在这里原样测过（#666）。标题 ci-tested-tree 由 tools/ci-tested-tree.mjs 读取。
+      # 模式与 drive 份用的同一条（tools/ci-plan.mjs 的 mode）：full 是整套，pr 是只跑受影响的。main 的 drive 只认 full 的记录。
+      # 算不出模式就写 unknown，main 的 drive 不跳过。
+      - name: Record the tested tree
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          FULL: ${{ github.event.inputs.full }}
+        run: |
+          mode=$(node tools/ci-plan.mjs --get mode 2>/dev/null || true)
+          [ -n "$mode" ] || mode=unknown
+          echo "::notice title=ci-tested-tree::tree $(git rev-parse 'HEAD^{tree}') mode $mode"
+      # 后台 Python 的 ruff 检查（tools/check.sh 里的 tools/check_ruff.py，#1415）要这个版本；
+      # 版本号以 tools/check_ruff.py 的 RUFF_VERSION 为准，两处要一起改。
+      - name: Install the pinned ruff
+        if: ${{ github.event.inputs.report_run == '' }}
+        run: python3 -m pip install "ruff==0.17.6"
+      # 托管镜像不带 lsof，tests/test_cleanup_sandbox.py 要求有（#2767）。
+      - name: Install lsof when it is missing
+        if: ${{ github.event.inputs.report_run == '' }}
+        run: command -v lsof || { sudo apt-get update -q && sudo apt-get install -y -q lsof; }
+      - name: Run checks
+        if: ${{ github.event.inputs.report_run == '' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          FULL: ${{ github.event.inputs.full }}
+          # 领队测试整组（#1472）由 lead-slow 任务跑，这里不收（见 tests/lead/__init__.py）。
+          LEAD_GROUP_SKIP: '1'
+        run: |
+          ./tools/check.sh
+
+      # 挑检查的规则和 dev 红开单的逻辑各有 node 测试，tools/check.sh 不跑它们，在这里跑（#1284）。
+      - name: Run the CI tooling tests
+        if: ${{ github.event.inputs.report_run == '' }}
+        run: node --test 'tools/**/*.test.mjs'
+
+      # vitest 报告随 test 任务写进 ui/.reports/vitest.json（npm run check 的 vitest 步骤），留着查失败用。
+      - name: Upload the vitest report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-vitest
+          path: ui/.reports/vitest.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+      # Python 任务的逐条结果由 tools/check.sh 写进 ui/.reports/python.json（#2056），留着查失败用。
+      - name: Upload the Python results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-python
+          path: ui/.reports/python.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # 领队测试整组（tests/lead：快的，加上真 git 的三个慢模块 test_lead_cleanup、test_lead_audit、test_lead_reclaim，#1358）。
+  # test 的「Run checks」步骤设了 LEAD_GROUP_SKIP=1，tests/lead/__init__.py 据此整组不收；这一个任务和 test 并行，整组跑（#1472）。
+  # 要不要跑，用的是 tools/ci-plan.mjs 的 python.scope，和 tools/check.sh 同一条规则：scope 为 lead 或 all 时跑，
+  # 即 test 原来会收领队组的那些 PR；push 到 main，以及定时和手动运行（scope 为 all），一律跑。
+  # push 到 dev、ui-a 不跑（#1709）：领队技能的投递门槛只看 main，dev 和 ui-a 不改领队文件，这一段每次省约 21 分钟。
+  # 任务级 if 看 plan 的 lead（#2726）：plan 跳过（dev 和 ui-a 的 push，#2721）就跳过；plan 没成功或输出缺了照跑；
+  # 只有明写 false（不涉及领队的 PR、演练）才跳过，不起测试机。接力把 lead-slow 登记在 skippable_checks 里，SKIPPED 算通过。
+  # 不照抄分片里「整套不听 plan」那一段：上线请求没改领队文件或合约时也跳过，和 decide 步骤同一算法（tools/ci-jobs.mjs 的 needsLead）。
+  # 步骤里的 decide 留着当第二道。
+  # 上限 60 分钟（#2767）：17 次合并请求里实测最大 33.8 分钟，原来的 40 分钟只剩约 6 分钟余量。
+  lead-slow:
+    name: lead-slow
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && (needs.plan.result != 'success' || needs.plan.outputs.lead != 'false') }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 判断 PR 改了什么要和第一父（当时的 base）比，取全历史（同 test 任务）。
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Decide whether the lead tests run
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPORT_RUN: ${{ github.event.inputs.report_run }}
+        run: |
+          set -e
+          run=true
+          why="推送到 main、定时、手动运行：照跑"
+          if [ -n "$REPORT_RUN" ]; then
+            # 演练（只开单、不跑检查）时不跑。
+            run=false
+            why="演练（report_run 有值）：不跑"
+          elif [ "$EVENT" = "push" ] && { [ "$REF" = "refs/heads/dev" ] || [ "$REF" = "refs/heads/ui-a" ]; }; then
+            # 推到 dev、ui-a 不跑（#1709）：领队技能的投递门槛只看 main。
+            run=false
+            why="推送到 $REF：不跑（#1709）"
+          elif [ "$EVENT" = "pull_request" ]; then
+            # pull_request 的 HEAD 是合并提交：第一父是当时的 base，和它比就是 PR 的改动（同 test 任务的 check.sh）。
+            # 没取到结果时当全量跑（同 check.sh 的 echo all）。
+            scope=$(git diff --name-only HEAD^1 HEAD | EVENT=pull_request node tools/ci-plan.mjs --files-stdin --get python.scope 2>/dev/null || echo all)
+            case "$scope" in
+              lead|all) run=true ;;
+              *) run=false ;;
+            esac
+            why="PR 的 python.scope 为 $scope"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "lead-slow: 事件 $EVENT，分支 $REF，run=$run（$why）"
+      - name: Run the lead tests
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        run: |
+          set -e
+          . tools/check-env.sh
+          if ! has_py_tests tests/lead; then
+            echo "tests/lead 没有测试，跳过"
+            exit 0
+          fi
+          # 托管镜像的 git 没设默认分支，git 2.56 起 tests/lead 里有一条会报 invalid reference: main（#2767）。
+          # 用系统配置：测试隔离会清掉 GIT_CONFIG_KEY_* 环境变量，全局配置也被换掉。自建机的配置不动。
+          if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ]; then
+            sudo git config --system init.defaultBranch main
+          fi
+          # 和 tools/check.sh 一样把 HOME 与状态目录指到临时目录，不碰真的 ~。
+          TEST_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/lead-slow.XXXXXX")
+          env HOME="$TEST_HOME" \
+            ORCBOARD_TEST_HOME="$TEST_HOME" \
+            ORCBOARD_STATE="$TEST_HOME/.local/state/orcboard/state.json" \
+            python3 -m unittest discover -s tests/lead -t . -q
+
+  # 闲置上限检查（#2702、#2703）：后台一项真起一份看板在夹具世界热身后空转 180 秒，量状态目录写盘、board.db-wal 提交与子进程个数；
+  # 页面一项另起一份，真页面停在首页，量可见 180 秒和切到后台 120 秒里的请求数。
+  # 照 lead-slow 的写法：和 test 并行，只等 plan；任务级 if 看 plan 的 idle，没活时整个跳过、不起测试机（#2726）。
+  # 接力把 idle 登记在 skippable_checks 里，SKIPPED 算通过。步骤里的 decide 留着当第二道。
+  # 超时 25 分钟：证据 PR #2736 上整个任务实测 7 次，最短 10 分 31 秒、中位 11 分 3 秒、最长 11 分 13 秒，
+  # 余量约 14 分钟，留给热身和装依赖变慢。
+  idle:
+    name: idle
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && (needs.plan.result != 'success' || needs.plan.outputs.idle != 'false') }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Decide whether the idle budget check runs
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          FULL: ${{ github.event.inputs.full }}
+          REPORT_RUN: ${{ github.event.inputs.report_run }}
+        run: |
+          set -e
+          if [ -n "$REPORT_RUN" ]; then
+            run=false
+            why="演练（report_run 有值）：不跑"
+          else
+            PLAN_FILE="${RUNNER_TEMP:-/tmp}/ci-plan-idle.json"
+            node tools/ci-plan.mjs --write "$PLAN_FILE" >/dev/null
+            run=$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get idle.run 2>/dev/null || echo true)
+            [ "$run" = "true" ] || [ "$run" = "false" ] || run=true
+            why=$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get idle.reason 2>/dev/null || echo "ci-plan 未返回，按跑处理")
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "idle: 事件 $EVENT，分支 $REF_NAME，run=$run（$why）"
+      # 页面一项（#2703）用 ui/ 自己的 Playwright 起 Chromium；装法同 drive-shard。
+      - name: Install ui dependencies and Chromium
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        run: |
+          set -e
+          cd ui
+          for attempt in 1 2 3; do
+            npm ci && break || {
+              if [ "$attempt" -eq 3 ]; then
+                echo "npm ci 安装失败（已重试 2 次）" >&2
+                exit 1
+              fi
+              echo "npm ci 失败，5 秒后进行第 $attempt 次重试..."
+              sleep 5
+            }
+          done
+          # 托管镜像缺 Chromium 的系统依赖，自建机已有（#2767）。
+          if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
+      - name: Run the idle budget check
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        run: |
+          set -e
+          python3 tools/idle_budget.py all
+
+  # 先算这一轮各任务有没有活（#2725）：规则在 tools/ci-jobs.mjs（份数取 tools/ci-plan.mjs 的计划），登记成任务 outputs，
+  # 四份浏览器检查按 drive_1 到 drive_4、lead-slow 按 lead、idle 按 idle 决定起不起测试机（#2726）。
+  # 不等别的任务，权限只读。
+  # dev 和 ui-a 的 push 上整个跳过，四份、lead-slow、idle 跟着跳过（#2313、#2721）。
+  # 这个任务红了就是红的，不吞掉；看它的任务这时照跑。
+  plan:
+    name: plan
+    if: github.event_name != 'push' || (github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/ui-a')
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.jobs.outputs.shards }}
+      drive_1: ${{ steps.jobs.outputs.drive_1 }}
+      drive_2: ${{ steps.jobs.outputs.drive_2 }}
+      drive_3: ${{ steps.jobs.outputs.drive_3 }}
+      drive_4: ${{ steps.jobs.outputs.drive_4 }}
+      lead: ${{ steps.jobs.outputs.lead }}
+      idle: ${{ steps.jobs.outputs.idle }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch base branches
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch --no-tags origin +refs/heads/dev:refs/remotes/origin/dev || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # 环境变量和下面 Run Playwright 的同一组，两边才算得一样。
+      - name: Decide which jobs have work
+        id: jobs
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          FULL: ${{ github.event.inputs.full }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPORT_RUN: ${{ github.event.inputs.report_run }}
+        run: node tools/ci-jobs.mjs
+
+  # 浏览器检查最多拆成四份并行跑（#622、#851），每份一个静态任务（#2725）：drive-shard、drive-shard-2、drive-shard-3、drive-shard-4。
+  # 每份运行 Playwright 端到端检查：PR 只跑受影响的，发布 PR（release/dev→main）、定时和手动 full 跑整套（chrome、webkit-390、real），
+  # dev 和 ui-a 的 push 不跑浏览器测试（#2313），main 的 push 合入的树已在 PR 上以 full 测过就不跑（#666、#851、#1141、#1712）。挑选规则在 tools/ci-plan.mjs。
+  # 任务名固定是 drive 1/4 到 drive 4/4，每一轮都出现（不变式，供接力把关），没活的份是 SKIPPED。
+  # 步骤只写一遍：第 1 份 steps: &drive-steps，其余 steps: *drive-steps；份号走任务级 env 的 SHARD_INDEX。改步骤只改第 1 份。
+  # 任务级 if（#2725，四份只差 drive_i）：
+  #   整套（定时、手动 full、release→main、dev→main）四份一定起，不听 plan；口径和 tools/ci-plan.mjs 的 isFullRun 一致，两处一起改。
+  #   其余看 plan：plan 跳过（dev 和 ui-a 的 push）就跳过；plan 没成功或输出缺了照跑；只有明写 false 才跳过、不起测试机。
+  #   整个条件包在表达式括号里：YAML 里裸写的 ! 开头是标签，整份工作流会失效。
+  # 步骤里 1.2、1.3 的判断留着当第二道；1.1a 核对两边算出的份数。
+  # 超时 30 分钟（#1122）：机器忙时第 1 份跑满 15 分钟会被系统取消（日志末尾 The operation was canceled.，不是测试红）。
+  # 第 1 份比其余重是设计如此（real 只在第 1 份里跑）：只改一个界面时所需份数少，多出来的份整个跳过；
+  # PR 改了 *.e2e.ts 时，下面 Run Playwright 的步骤 5 先把改动的用例连跑 3 遍，再把其余用例跑一遍，两段都按用时分到各份（tools/ci-plan.mjs，#1285）。
+  drive-shard:
+    name: drive 1/4
+    needs: plan
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.base_ref == 'main' && github.head_ref == 'release') || (contains(github.base_ref, 'main') && contains(github.head_ref, 'dev')) || (needs.plan.result != 'skipped' && (needs.plan.result != 'success' || needs.plan.outputs.drive_1 != 'false'))) }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    env:
+      SHARD_INDEX: '1'
+      TOTAL_SHARDS: '4'
+    steps: &drive-steps
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch base branches
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch --no-tags origin +refs/heads/dev:refs/remotes/origin/dev || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Playwright
+        env:
+          SHARD: ${{ env.SHARD_INDEX }}/${{ env.TOTAL_SHARDS }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_SHARDS: ${{ needs.plan.outputs.shards }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          FULL: ${{ github.event.inputs.full }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPORT_RUN: ${{ github.event.inputs.report_run }}
+        run: |
+          set -e
+
+          # 演练开单（report_run 有值）：不跑 Playwright，只留给 dev-red 用。
+          if [ -n "$REPORT_RUN" ]; then
+            echo "演练：不跑 Playwright。"
+            exit 0
+          fi
+
+          # 总时限（#1267，#1277 放到 36 分钟）：这一份所有 Playwright 命令加起来不超过 36 分钟，从这一步开始算（含下面的装依赖和 Chrome）。
+          #    ci-plan 的 --run 读这个时刻，给每段 --global-timeout；超时的那一份判红并列出卡住的用例名。
+          export DRIVE_BUDGET_START_MS=$(node -e 'process.stdout.write(String(Date.now()))')
+
+          # 0. ui/playwright.config.ts 不存在时秒过
+          if [ ! -f "ui/playwright.config.ts" ]; then
+            echo "ui/playwright.config.ts 不存在，跳过 Playwright 检查。"
+            exit 0
+          fi
+
+          # 1. 按改动挑要跑的（#1141）。规则只写在 tools/ci-plan.mjs，不装依赖就能算。
+          #    PR：只跑改动或新增的 e2e 和沿引用关系波及的模块目录下的 e2e（共用代码另加冒烟），全局文件才退回整套 chrome（#1284）；
+          #    dev 和 ui-a 的 push：drive 与 real 都不跑，各份在下面 1.2 直接跳过（#2313）；发布 PR、main 的 push、定时、手动 full 照旧跑。
+          PLAN_FILE="${RUNNER_TEMP:-/tmp}/ci-plan-$SHARD_INDEX.json"
+          node tools/ci-plan.mjs --write "$PLAN_FILE" >/dev/null
+          MODE=$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get mode)
+          echo "Playwright: 模式 $MODE，$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get drive.reason)；真后台：$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get real.reason)"
+
+          # 1.1 main 的 push：合入的树已在 PR 上整套测过就跳过（#666）。只认 full 模式的记录（#1712）：pr 模式只测了受影响的，不算。
+          #     dev 的 push 不查：它在下面 1.2 直接跳过（#2313）。
+          if [ "$MODE" = "main-push" ]; then
+            export TREE=$(git rev-parse "HEAD^{tree}")
+            export HEAD_SHA=$(git rev-parse HEAD)
+            VERIFIED=$(node -e '
+              import("./tools/ci-tested-tree.mjs").then(async m => {
+                try {
+                  const proof = await m.verifiedOnPullRequest({
+                    sha: process.env.HEAD_SHA,
+                    tree: process.env.TREE,
+                    repo: process.env.GITHUB_REPOSITORY || "",
+                    token: process.env.GITHUB_TOKEN || "",
+                    apiUrl: process.env.GITHUB_API_URL || "https://api.github.com",
+                    needMode: "full",
+                  });
+                  console.log(proof.verified ? "true" : "false");
+                } catch (e) {
+                  console.log("false");
+                }
+              });
+            ' 2>/dev/null || echo "false")
+            if [ "$VERIFIED" = "true" ]; then
+              echo "Playwright: 这次合入的树已在 PR 上测过，跳过。"
+              exit 0
+            fi
+          fi
+
+          # 1.1a 和 plan 任务核对份数（#2725）：两边算得不一样就判红，免得有活的份被跳过还是绿的。没活按 0 份比。
+          #      full 不核对（四份一定起，不听 plan）；plan 没成功或 shards 为空（拿不准、四份照跑）也不核对。
+          if [ "$PLAN_RESULT" = "success" ] && [ -n "$PLAN_SHARDS" ] && [ "$MODE" != "full" ]; then
+            OWN_SHARDS=0
+            if [ "$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get playwright.run)" = "true" ]; then
+              OWN_SHARDS=$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get playwright.shards)
+            fi
+            if [ "$OWN_SHARDS" != "$PLAN_SHARDS" ]; then
+              echo "Playwright: 份数不一致，这一份算出 $OWN_SHARDS 份，plan 任务算出 $PLAN_SHARDS 份，判红。" >&2
+              exit 1
+            fi
+          fi
+
+          # 1.2 没有要跑的 e2e（dev/ui-a 的 push、只改了 ui/acceptance/、没改 ui/、受影响目录里没有 e2e）。
+          #    drive 和 real 一个都不跑时才算没活；real 只在第 1 份里跑，其余份靠 1.3 退掉（#1206）。
+          if [ "$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get playwright.run)" != "true" ]; then
+            if [ "$MODE" = "dev-push" ]; then
+              echo "Playwright: $(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get drive.reason)，跳过。"
+            else
+              echo "Playwright: 本 PR 没有受影响的 e2e，跳过。"
+            fi
+            exit 0
+          fi
+
+          # 1.3 当前份号超过所需份数，直接通过（份数上限仍是 drive i/4）
+          REQ_SHARDS=$(node tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get playwright.shards)
+          if [ "$SHARD_INDEX" -gt "$REQ_SHARDS" ]; then
+            echo "Playwright: 当前分片 $SHARD_INDEX 超出所需分片数 $REQ_SHARDS，跳过。"
+            exit 0
+          fi
+
+          cd ui
+
+          # 2. 安装依赖（失败重试 2 次，不用缓存）
+          for attempt in 1 2 3; do
+            npm ci && break || {
+              if [ "$attempt" -eq 3 ]; then
+                echo "npm ci 安装失败（已重试 2 次）" >&2
+                exit 1
+              fi
+              echo "npm ci 失败，5 秒后进行第 $attempt 次重试..."
+              sleep 5
+            }
+          done
+
+          # 3. 按计划安装 WebKit
+          # 看命令而不是 drive.projects：冒烟那一条要跑 webkit-390，主命令可以只有 chrome（#1284）。
+          case "$(node ../tools/ci-plan.mjs --plan-file "$PLAN_FILE" --get drive.commands)" in
+            *webkit-390*)
+              echo "计划包含 webkit-390，安装 WebKit..."
+              # 3.1 apt 换快镜像（#1325）：Ubuntu 官方源（archive.ubuntu.com）慢时，209 个 WebKit 依赖包要下二三十分钟。
+              #     官方地址整个换成快镜像（同一节里留着官方地址的话，apt-get update 会把每份索引从官方源再拉一遍，还是卡）。
+              #     官方源当后备：换之前先备份源文件，用快镜像装失败时还原备份、用官方源再装一次。
+              #     文件不存在、不是 Ubuntu 源、没有免密 sudo 时只打印原因就跳过，不让 job 失败。
+              APT_MIRROR="http://mirror.fcix.net/ubuntu/"
+              APT_SWITCHED=""
+              if ! sudo -n true 2>/dev/null; then
+                echo "apt 换源：没有免密 sudo，跳过。"
+              else
+                for f in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do
+                  if [ ! -f "$f" ]; then
+                    echo "apt 换源：$f 不存在，跳过。"
+                    continue
+                  fi
+                  echo "apt 换源前 $f："
+                  grep -E '^(URIs:|deb |deb-src )' "$f" | sed 's/^/  /' || true
+                  if ! grep -Eq '^(URIs:|deb |deb-src ).*ubuntu\.com/ubuntu/?([[:space:]]|$)' "$f"; then
+                    echo "apt 换源：$f 里没有 Ubuntu 官方地址，不改。"
+                    continue
+                  fi
+                  if grep -Eq '^(URIs:|deb |deb-src ).*azure\.archive\.ubuntu\.com' "$f"; then
+                    echo "apt 换源：$f 用的是托管机自带的 azure 源，不换。"
+                    continue
+                  fi
+                  if sudo cp -p "$f" "${RUNNER_TEMP:-/tmp}/apt-$(basename "$f").pre-mirror" \
+                    && sudo sed -i -E "/^(URIs:|deb |deb-src )/ s#https?://[^[:space:]]*ubuntu\.com/ubuntu/?([[:space:]]|\$)#$APT_MIRROR\1#g" "$f"; then
+                    APT_SWITCHED="$APT_SWITCHED $f"
+                  else
+                    echo "apt 换源：改 $f 失败，继续用官方源。"
+                  fi
+                  echo "apt 换源后 $f："
+                  grep -E '^(URIs:|deb |deb-src )' "$f" | sed 's/^/  /' || true
+                done
+              fi
+              PW_INSTALL_START=$(date +%s)
+              if ! npx playwright install --with-deps webkit; then
+                if [ -z "$APT_SWITCHED" ]; then
+                  echo "playwright install --with-deps webkit 失败（没有换过源）" >&2
+                  exit 1
+                fi
+                echo "用快镜像装失败，还原官方源再装一次：$APT_SWITCHED"
+                for f in $APT_SWITCHED; do
+                  sudo cp -p "${RUNNER_TEMP:-/tmp}/apt-$(basename "$f").pre-mirror" "$f"
+                  echo "apt 还原后 $f："
+                  grep -E '^(URIs:|deb |deb-src )' "$f" | sed 's/^/  /' || true
+                done
+                npx playwright install --with-deps webkit
+              fi
+              echo "playwright install --with-deps webkit 用了 $(( $(date +%s) - PW_INSTALL_START )) 秒"
+              ;;
+          esac
+
+          # 4. 安装与准备 Chrome
+          echo "Installing Chrome via Playwright..."
+          if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
+          CHROME_PATH=$(node -e 'const { chromium } = require("@playwright/test"); console.log(chromium.executablePath())' 2>/dev/null || node -e 'const { chromium } = require("playwright"); console.log(chromium.executablePath())' 2>/dev/null || node -e 'const { chromium } = require("playwright-core"); console.log(chromium.executablePath())' 2>/dev/null || true)
+          echo "Using CHROME_PATH=$CHROME_PATH"
+          export CHROME_PATH
+
+          # 5. 跑计划里的 Playwright 命令：改动或新增的 e2e 连跑 3 遍（--retries=0），其余按计划的重试次数。
+          #    ci-plan 在 ui/ 下逐条执行，任何一条失败就整份失败；两段的报告跑完合成一份（#1169）。
+          node ../tools/ci-plan.mjs --plan-file "$PLAN_FILE" --run
+
+      # 本份的 Playwright 报告：dev-red 开单时读它，tools/ci-durations.json 的用时也从它来。
+      # 没跑 Playwright 的份没有报告，允许没有。
+      - name: Upload the Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-playwright-${{ env.SHARD_INDEX }}
+          path: ui/.reports/playwright.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+  drive-shard-2:
+    name: drive 2/4
+    needs: plan
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.base_ref == 'main' && github.head_ref == 'release') || (contains(github.base_ref, 'main') && contains(github.head_ref, 'dev')) || (needs.plan.result != 'skipped' && (needs.plan.result != 'success' || needs.plan.outputs.drive_2 != 'false'))) }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    env:
+      SHARD_INDEX: '2'
+      TOTAL_SHARDS: '4'
+    steps: *drive-steps
+
+  drive-shard-3:
+    name: drive 3/4
+    needs: plan
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.base_ref == 'main' && github.head_ref == 'release') || (contains(github.base_ref, 'main') && contains(github.head_ref, 'dev')) || (needs.plan.result != 'skipped' && (needs.plan.result != 'success' || needs.plan.outputs.drive_3 != 'false'))) }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    env:
+      SHARD_INDEX: '3'
+      TOTAL_SHARDS: '4'
+    steps: *drive-steps
+
+  drive-shard-4:
+    name: drive 4/4
+    needs: plan
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.base_ref == 'main' && github.head_ref == 'release') || (contains(github.base_ref, 'main') && contains(github.head_ref, 'dev')) || (needs.plan.result != 'skipped' && (needs.plan.result != 'success' || needs.plan.outputs.drive_4 != 'false'))) }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    env:
+      SHARD_INDEX: '4'
+      TOTAL_SHARDS: '4'
+    steps: *drive-steps
+
+  # 接力认的检查名是 drive。不依赖仓库的分支保护，
+  # 能不能合只由接力程序（relay.py 的 wait_for_checks）把关（#693）。所有份都通过（含按计划不用跑的份）时
+  # 这个任务被跳过，不占运行器、不排队；接力把 SKIPPED 算作通过。
+  # 只有分片里有失败时它才运行，并且失败（#1798）。分片只有取消、没有失败时跳过，不判红、不叫醒接力。
+  # 四份都等（#2725）：任一份 failure 它就运行，其余是通过、跳过还是取消都一样，不会漏掉失败。没活的份是 SKIPPED，不算失败。
+  # 四份的结果逐个写明，任务级 if 里不用 needs.*.result（#2725 实测）：plan 失败、四份都通过时，
+  # contains(needs.*.result, 'failure') 在任务级为真（多起一台），同一个式子在步骤里却是 false。
+  # 必须带 always()：不带时前面有一份失败它就被跳过，失败反而算通过。
+  drive:
+    name: drive
+    needs: [drive-shard, drive-shard-2, drive-shard-3, drive-shard-4]
+    if: always() && (needs.drive-shard.result == 'failure' || needs.drive-shard-2.result == 'failure' || needs.drive-shard-3.result == 'failure' || needs.drive-shard-4.result == 'failure')
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Report the drive shard that did not pass
+        env:
+          SHARDS: ${{ join(needs.*.result, ' ') }}
+          FAILED: ${{ needs.drive-shard.result == 'failure' || needs.drive-shard-2.result == 'failure' || needs.drive-shard-3.result == 'failure' || needs.drive-shard-4.result == 'failure' }}
+        run: |
+          echo "drive shards: $SHARDS"
+          if [ "$FAILED" = "true" ]; then
+            echo "有一份 drive 没有通过（结果：$SHARDS），见上面的 drive i/n 任务。" >&2
+            exit 1
+          fi
+
+  # dev 的 push 上 test（或任一份 drive 异常）红了，自动开一张 ready-for-agent 单（#1284、#2313）：写明红的任务、run 链接和这次 push 带进来的 PR，
+  # 同一失败项已有开着的单就不重复开。dev 的 push 不再跑浏览器测试整套（#2313），浏览器回归改由发布 PR 的整套发现。逻辑在 dev-red.mjs（同名目录下）。
+  # 只有这个任务带开单的写权限，整份工作流的默认权限仍是只读。
+  # 不占 drive 的任务名与份数（不变式）；PR、定时、main 的红不在这里开单。
+  # 任务级的条件只有两种为真（#2721）：dev 的 push 且 test 或四份 drive 里任一份为 failure；手动运行且填了 report_run（演练）。
+  # 其余运行（PR、定时、main 和 ui-a 的 push、绿的 dev push）整个任务跳过，不起测试机；接力把 dev-red 登记在 skippable_checks 里，SKIPPED 算通过。
+  # 必须带 always()、不加 cancelled()：先红后被新推送取消的 dev 运行照样开单（#1969）。步骤上的同一条判断留着当第二道。
+  dev-red:
+    name: dev-red
+    needs: [test, drive-shard, drive-shard-2, drive-shard-3, drive-shard-4]
+    if: always() && ((github.event_name == 'push' && github.ref == 'refs/heads/dev' && (needs.test.result == 'failure' || needs.drive-shard.result == 'failure' || needs.drive-shard-2.result == 'failure' || needs.drive-shard-3.result == 'failure' || needs.drive-shard-4.result == 'failure')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.report_run != ''))
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # 演练时要下载另一次 run 的报告、读那次 run 的任务。
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' && github.event.inputs.report_run != '' }}
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' && github.event.inputs.report_run != '' }}
+        with:
+          node-version: 22
+
+      # 各份 Playwright 报告（reports-playwright-1…4）；下载失败也接着跑，缺报告只是少列用例，红的任务名照样写进单。
+      - name: Download the test reports
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && (needs.test.result == 'failure' || needs.drive-shard.result == 'failure' || needs.drive-shard-2.result == 'failure' || needs.drive-shard-3.result == 'failure' || needs.drive-shard-4.result == 'failure') }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: reports-*
+          path: reports
+
+      # 演练：报告取自指定的那次 run，不是本次。
+      - name: Download the reports of the reported run
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.report_run != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: reports-*
+          path: reports
+          run-id: ${{ github.event.inputs.report_run }}
+          github-token: ${{ github.token }}
+
+      - name: Open a ticket for the red dev run
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && (needs.test.result == 'failure' || needs.drive-shard.result == 'failure' || needs.drive-shard-2.result == 'failure' || needs.drive-shard-3.result == 'failure' || needs.drive-shard-4.result == 'failure') || github.event_name == 'workflow_dispatch' && github.event.inputs.report_run != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.event.inputs.report_run || github.run_id }}
+          REPORT_RUN: ${{ github.event.inputs.report_run }}
+          BEFORE: ${{ github.event.before }}
+          TEST_RESULT: ${{ needs.test.result }}
+          DRIVE_RESULT: ${{ (needs.drive-shard.result == 'failure' || needs.drive-shard-2.result == 'failure' || needs.drive-shard-3.result == 'failure' || needs.drive-shard-4.result == 'failure') && 'failure' || 'success' }}
+        run: |
+          set -e
+          FAILED=""
+          if [ -n "$REPORT_RUN" ]; then
+            # 演练：按指定的那次 run 来报——它的提交标题、红的任务都从那次 run 里取。
+            HEAD_SHA=$(gh run view "$REPORT_RUN" --json headSha -q .headSha)
+            git log --format=%s -n 1 "$HEAD_SHA" > commits.txt || : > commits.txt
+            gh run view "$REPORT_RUN" --json jobs -q '.jobs[] | select(.conclusion == "failure") | .name' > failed-jobs.txt
+            if grep -qx 'test' failed-jobs.txt; then FAILED="test"; fi
+            if grep -qE '^drive [0-9]+/[0-9]+$' failed-jobs.txt; then FAILED="${FAILED:+$FAILED,}drive"; fi
+          else
+            # 这次 push 带进来的提交标题（before..sha）；新分支第一次推送时 before 全是 0，只看最后一个提交。
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              git log --format=%s "$BEFORE..${{ github.sha }}" > commits.txt
+            else
+              git log --format=%s -n 1 "${{ github.sha }}" > commits.txt
+            fi
+            if [ "$TEST_RESULT" = "failure" ]; then FAILED="test"; fi
+            if [ "$DRIVE_RESULT" = "failure" ]; then FAILED="${FAILED:+$FAILED,}drive"; fi
+          fi
+          gh issue list --state open --limit 500 --json number,title,body > open-issues.json
+          node tools/ci-dev-red/dev-red.mjs --reports reports --run-url "$RUN_URL" --commits-file commits.txt --open-issues-file open-issues.json --failed-jobs "$FAILED"

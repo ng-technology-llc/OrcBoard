@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/watch.schema.json",
+  "title": "watch.json",
+  "description": "看守程序（lead/scripts/watch.py）每轮扫描后写的记录。看板只读（watcher._watchdogs、board.watchdog_view）。见 lead-board.md「watch.json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "x-severity": "warn",
+  "required": ["updated_at"],
+  "properties": {
+    "updated_at": {"type": "string", "format": "date-time"},
+    "reported": {
+      "type": "object",
+      "additionalProperties": {"type": "string"}
+    },
+    "workers": {"type": "object"}
+  }
+}

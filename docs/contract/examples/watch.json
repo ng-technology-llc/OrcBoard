@@ -1,0 +1,12 @@
+{
+  "valid": [
+    {"value": {"updated_at": "2026-01-05T09:00:00Z", "reported": {"relay-12::unhandled_wake": "接力 #12 叫醒领队后没人接"}, "workers": {"ab-f12": {}}}},
+    {"value": {"updated_at": "2026-01-05T09:00:00Z"}}
+  ],
+  "invalid": [
+    {"expect": "warn", "path": "$.updated_at", "value": {"reported": {}}},
+    {"expect": "warn", "path": "$.reported", "value": {"updated_at": "2026-01-05T09:00:00Z", "reported": ["a"]}},
+    {"expect": "warn", "path": "$.reported.k", "value": {"updated_at": "2026-01-05T09:00:00Z", "reported": {"k": 3}}},
+    {"expect": "warn", "path": "$", "value": []}
+  ]
+}

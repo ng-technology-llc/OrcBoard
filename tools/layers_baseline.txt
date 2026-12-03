@@ -1,0 +1,16 @@
+# tools/layers_baseline.txt
+# 现有分层越界基线登记
+# 格式：<from_file> -> <to_target> | 清零：<ticket> | <reason>
+
+autoresume.py -> act.outbox | 清零：R26 | 后台补发经发件箱（#872）
+common/models.py -> infer | 清零：R8 | model_display_name 内部引用 infer
+domain/ask_cards.py -> lead_questions | 清零：未排 | 随代码搬迁
+domain/asks.py -> infer | 清零：R8 | _brief_operate 内部引用 infer
+domain/asks.py -> lead_questions | 清零：未排 | 随代码搬迁
+domain/lead.py -> collect.relays | 清零：未排 | 随代码搬迁
+domain/lead.py -> lead_health | 清零：未排 | 随代码搬迁
+domain/owner_answers.py -> utc_now() | 清零：未排 | answered_questions 与 recent_leads 缺省 now 时读取
+domain/relays.py -> collect.relays | 清零：未排 | 随代码搬迁
+domain/requests.py -> lead_requests | 清零：未排 | 随代码搬迁
+herdr.py -> infer | 清零：未排 | herdr 引用 infer
+watcher.py -> infer | 清零：R8 | _agy_display_name

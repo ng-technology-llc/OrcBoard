@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/roles.schema.json",
+  "title": "roles.json",
+  "description": "领队技能的角色表，看板只用每个角色的 letter 认工人名（board._role_letters）。位置 ~/.claude/skills/lead/roles.json，可用 ORCBOARD_ROLES 改。见 lead-board.md「roles.json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["roles"],
+  "properties": {
+    "roles": {
+      "type": "object",
+      "propertyNames": {
+        "x-severity": "warn",
+        "description": "看板不认识的角色：用它的字母起名的工人不显示角色",
+        "enum": ["lead", "implement", "test-writer", "fixer", "merge-main", "review", "plan-review", "judge",
+                 "research", "plan", "prod-evidence", "relay"]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "letter": {"type": "string", "pattern": "^[a-z]+$", "description": "只能是小写字母"}
+        }
+      }
+    }
+  }
+}

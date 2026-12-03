@@ -1,0 +1,223 @@
+/* 工作台发件箱块：自己这一侧的气泡，状态一行在下。颜色只用令牌，深色由全站令牌切换。
+   新样子（样稿 A，#1640）：和对话里自己的话一样是靠右的 --fill-3 灰气泡，排在同一条最宽 720 的对话列里，按钮照旧。 */
+
+.held {
+  color: var(--ink, #141312);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-inline: max(var(--sp-4, 16px), calc((100% - 720px) / 2));
+}
+
+.held__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.held__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  max-width: 80%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+@media (min-width: 1024px) {
+  .held__item {
+    max-width: 72%;
+  }
+}
+
+.held__text {
+  margin: 0;
+  padding: 10px var(--sp-4, 16px);
+  border-radius: 20px 20px 6px 20px;
+  background: var(--fill-3, #e9e8e4);
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.held__edit {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: min(520px, 100%);
+  gap: 6px;
+}
+
+.held__input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  background: var(--paper, #fff);
+  border: 1px solid var(--rule, #d9d4cc);
+  border-radius: 8px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.held__quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 4px 10px;
+  border-left: 3px solid var(--rule, #d9d4cc);
+  color: var(--ink-2, #4d4943);
+  font-size: 15px;
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.held__quote-clear {
+  min-width: 44px;
+  min-height: 44px;
+  margin: -12px -6px -12px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.held__tail {
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--wash, #f4f2ee);
+  color: var(--ink-2, #4d4943);
+  font-size: 15px;
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.held__receipt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0 12px;
+  margin-top: 6px;
+  font-size: 15px;
+  color: var(--ink-2, #4d4943);
+}
+
+.held__status {
+  min-width: 0;
+}
+
+.is-amber .held__status {
+  color: var(--amber, #855f00);
+  font-weight: 600;
+}
+
+.is-doing .held__status {
+  color: var(--blue, #1a5fb4);
+}
+
+.held__time {
+  font-variant-numeric: tabular-nums;
+}
+
+.held__act {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--ink, #141312);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.held__act:disabled {
+  color: var(--ink-2, #4d4943);
+  cursor: default;
+}
+
+.held__queue,
+.held__error {
+  margin: 6px 0 0;
+  font-size: 15px;
+  text-align: right;
+}
+
+.held__queue {
+  color: var(--ink-2, #4d4943);
+}
+
+.held__error {
+  color: var(--amber, #855f00);
+}
+
+/* 窄屏（工作台一栏）编辑待送达的一条：屏幕键盘弹起、可视区只剩一截时，头部收起，只留对话栏，编辑框和「保存 · 取消」露在可视区里 */
+@media (max-width: 1023px) {
+  .wbk-root:has(.held__input:focus) > .wbk-header {
+    display: none;
+  }
+
+  /* 编辑中：待送达块不再被挤成 0 高、也不在里面再滚（#1148 给它的块内滚动会把编辑框关在一个 0 高的框里）。
+     它占真实高度，由对话栏滚动把整条编辑（框、保存、取消）带进可视区 */
+  .wbk-root:has(.held__input:focus) .wbk-col-conversation > .wbk-block[data-block='conversation/held'] {
+    flex: 0 0 auto;
+    min-height: auto;
+    overflow: visible;
+  }
+}
+
+/* 窄屏（工作台一栏）编辑中的那一条占满这一栏能让的宽度。气泡按内容定宽，WebKit 下输入框按 cols 量宽，只有 142 px，
+   手机上不够写字；这里给气泡定满宽（仍受 80% 上限），输入框跟着占满。1440 宽的排法不变（那时不进这条规则）。 */
+@media (max-width: 1023px) {
+  .held__item:has(> .held__edit) {
+    width: 100%;
+  }
+}
+
+/* 手机对话里待送达行的「改」「撤」（HeldRow.tsx）：按钮够得着，失败写在行里 */
+.held-row__actions {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 0;
+}
+.held-row__actions button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-meta);
+}
+.held-row__actions button:disabled {
+  opacity: 0.5;
+}
+.held-row__field {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper, transparent);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  padding: 8px;
+}
+.held-row__note {
+  margin: 4px 0 0;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}

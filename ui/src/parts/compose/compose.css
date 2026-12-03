@@ -1,0 +1,77 @@
+/**
+ * 可打字框部件样式 (ComposeBox)
+ * 遵循 docs/design/rules.md 设计规范与 tokens.css 角色定义
+ */
+
+.compose-box {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2, 8px);
+  padding: var(--sp-2, 8px) var(--sp-4, 16px);
+  background: var(--paper, #FFFFFF);
+  border-top: 1px solid var(--rule, #E3E0D9);
+  box-sizing: border-box;
+  padding-bottom: max(var(--sp-2, 8px), env(safe-area-inset-bottom, 0px));
+  z-index: 10;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.compose-textarea {
+  flex: 1;
+  font-family: var(--sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
+  font-size: 16px;
+  line-height: var(--lh-body, 1.6);
+  padding: 8px 12px;
+  border: 1px solid var(--rule-strong, #C9C5BC);
+  border-radius: var(--radius, 8px);
+  background: var(--paper, #FFFFFF);
+  color: var(--ink, #141312);
+  resize: none;
+  box-sizing: border-box;
+  min-height: 44px;
+  /* 随字长高到可视高度的三成为止，再多在框里滚（高度由 ComposeBox 的 fitHeight 设；#1352） */
+  max-height: 30dvh;
+  overflow-y: auto;
+}
+
+.compose-textarea:focus {
+  outline: none;
+  border-color: var(--ink, #141312);
+}
+
+.compose-textarea:disabled {
+  background: var(--wash, #F4F3EF);
+  color: var(--ink-2, #4D4943);
+  cursor: not-allowed;
+}
+
+.compose-send-btn {
+  min-height: 44px;
+  min-width: 64px;
+  padding: 0 16px;
+  font-family: var(--sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
+  font-size: var(--fs-meta, 15px);
+  font-weight: var(--w-strong, 600);
+  border-radius: var(--radius, 8px);
+  border: none;
+  background: var(--ink, #141312);
+  color: var(--on-ink, #FFFFFF);
+  cursor: pointer;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.compose-send-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.compose-send-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

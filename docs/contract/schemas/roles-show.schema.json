@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/roles-show.schema.json",
+  "title": "roles.py show --json",
+  "description": "领队技能 roles.py show --json 的输出。看板只读（roles_view.py）。见 lead-board.md「roles.py show --json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["roles", "agents"],
+  "properties": {
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/role_entry"
+      }
+    },
+    "agents": {
+      "type": "object"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "max_working_workers": {
+      "type": "integer"
+    },
+    "sources": {
+      "type": "object"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "$defs": {
+    "role_config": {
+      "type": "object",
+      "properties": {
+        "use": {"type": "string"},
+        "model": {"type": "string"},
+        "effort": {"type": ["string", "null"]},
+        "fallback": {"type": "array", "items": {"type": "string"}},
+        "source": {"type": "string"},
+        "kind": {"type": "string"}
+      }
+    },
+    "role_entry": {
+      "type": "object",
+      "properties": {
+        "use": {"type": "string"},
+        "model": {"type": "string"},
+        "effort": {"type": ["string", "null"]},
+        "fallback": {"type": "array", "items": {"type": "string"}},
+        "source": {"type": "string"},
+        "kind": {"type": "string"},
+        "by_risk": {
+          "type": "object",
+          "properties": {
+            "high": {"$ref": "#/$defs/role_config"},
+            "normal": {"$ref": "#/$defs/role_config"},
+            "low": {"$ref": "#/$defs/role_config"}
+          }
+        }
+      }
+    }
+  }
+}

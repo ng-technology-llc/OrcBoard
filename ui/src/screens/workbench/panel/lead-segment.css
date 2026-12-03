@@ -1,0 +1,91 @@
+/* 「工人和需求」面板「领队」段按需加载的样式（由 LeadSegment.tsx 导入） */
+
+/* 「领队」段最上面要留意的情况（#1646）：琥珀 ▲ 加一句，琥珀只给字和记号，不铺底色 */
+.lead-panel__attn {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body, 1.55);
+  color: var(--amber);
+}
+
+.lead-panel__attn-mark {
+  margin-right: var(--sp-1);
+}
+
+/* 块里的几组之间 12 */
+.lead-panel .lead-panel__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+/* 领队状况：分组列表里一行一项，左边名目 15 灰，右边值 17 黑 */
+.lead-panel__rows {
+  display: flex;
+  flex-direction: column;
+}
+.lead-panel__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  min-height: var(--hit);
+  padding: 10px var(--sp-4);
+  box-sizing: border-box;
+}
+.lead-panel__key {
+  flex: none;
+  min-width: 4.5em;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+.lead-panel__val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 设置组：沿用领队设置的内容，放在白底分组里 */
+.lead-panel__settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+}
+
+/* 简报：正文一直全文，生成信息收进「简报信息 ▸」；不画上边线（新规范：内容之间不画线） */
+.lead-panel .wb-brief--panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-top: 0;
+  border-top: 0;
+}
+.lead-panel .wb-brief-headline {
+  margin: 0;
+}
+.lead-panel .wb-brief-info-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-control);
+  background: var(--canvas);
+}
+.lead-panel .wb-brief-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.lead-panel__empty {
+  margin: 0;
+  color: var(--ink-2);
+}

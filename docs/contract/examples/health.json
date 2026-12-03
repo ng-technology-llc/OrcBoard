@@ -1,0 +1,82 @@
+{
+  "valid": [
+    {
+      "value": {
+        "ok": true,
+        "threads": {
+          "poll": {
+            "state": "waiting",
+            "step": "build",
+            "step_seconds": 0.0,
+            "since_round_end_seconds": 1.25,
+            "limit_seconds": 302.0
+          },
+          "watch": {
+            "state": "ok",
+            "step": "after:agents",
+            "step_seconds": 15.0,
+            "since_round_end_seconds": 0.0,
+            "limit_seconds": 300.0
+          }
+        },
+        "lock": {
+          "holder": null,
+          "held_seconds": 0.0
+        },
+        "store": "ok",
+        "started_seconds": 120.5
+      }
+    },
+    {
+      "value": {
+        "ok": false,
+        "threads": {
+          "poll": {
+            "state": "stalled",
+            "step": "observe",
+            "step_seconds": 312.0,
+            "since_round_end_seconds": 0.0,
+            "limit_seconds": 300.0
+          }
+        },
+        "lock": {
+          "holder": "poll",
+          "held_seconds": 312.0
+        },
+        "store": "ok",
+        "started_seconds": 500.0
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "expect": "error",
+      "path": "$.ok",
+      "value": {
+        "threads": {},
+        "lock": {"holder": null, "held_seconds": 0.0},
+        "store": "ok",
+        "started_seconds": 10.0
+      }
+    },
+    {
+      "expect": "error",
+      "path": "$.threads.poll.state",
+      "value": {
+        "ok": true,
+        "threads": {
+          "poll": {
+            "state": "unknown_state",
+            "step": "observe",
+            "step_seconds": 1.0,
+            "since_round_end_seconds": 0.0,
+            "limit_seconds": 300.0
+          }
+        },
+        "lock": {"holder": null, "held_seconds": 0.0},
+        "store": "ok",
+        "started_seconds": 10.0
+      }
+    }
+  ]
+}

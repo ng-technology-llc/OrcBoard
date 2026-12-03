@@ -1,0 +1,181 @@
+/*
+ * 胶囊发送框（#1638，ComposeCapsule.tsx）：白底整圆角浮起，手机 52 高、宽屏 56 高（最宽 720 居中）。
+ * 左「＋」、中输入框、右 44 圆形发送键同一行，贴着框的下沿排：字多了框往上长，两个按钮留在最下面一行。
+ * 颜色、圆角、阴影只用 tokens.css 的变量。
+ */
+
+.cmp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.cmp[data-size='wide'] {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.cmp-capsule {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-1);
+  min-width: 0;
+  min-height: 52px;
+  padding: 4px;
+  background: var(--surface);
+  /* 52 高时 26 就是整圆角；长高后圆角也停在 26 */
+  border-radius: 26px;
+  box-shadow: var(--shadow-bar);
+  box-sizing: border-box;
+}
+
+.cmp[data-size='wide'] .cmp-capsule {
+  min-height: 56px;
+  padding: 6px;
+  border-radius: 28px;
+}
+
+.cmp[data-size='wide'] .cmp-capsule[data-grown='true'] {
+  border-radius: 26px;
+}
+
+/* 聚焦（点进或键盘 Tab 进）：不用黑框，加一圈 1px 的 --rule-strong 边线、阴影保留，和常见聊天软件的输入框一样淡而看得见（#1938；#2308 从 --ink-2 改浅） */
+.cmp-capsule:has(.compose-textarea:focus-visible) {
+  box-shadow: 0 0 0 1px var(--rule-strong), var(--shadow-bar);
+}
+
+/* 触屏上文字框聚焦一律算 :focus-visible，不画描边，只留原阴影（#2308） */
+@media (pointer: coarse) {
+  .cmp-capsule:has(.compose-textarea:focus-visible) {
+    box-shadow: var(--shadow-bar);
+  }
+}
+
+/* 可打字框部件外层的粘底、底边、底色在胶囊里都不要 */
+.cmp-capsule > .compose-box.cmp-box {
+  position: static;
+  flex: 1 1 auto;
+  align-items: flex-end;
+  min-width: 0;
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  z-index: auto;
+}
+
+/* 一行正好 44 高（上下 11 加一行 22），一行不算长高；字多了由 ComposeBox 的 fitHeight 长高，到可视高度三成为止 */
+.cmp-box .compose-textarea {
+  min-width: 0;
+  min-height: 44px;
+  height: 44px;
+  padding: 11px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-body);
+  line-height: 22px;
+}
+
+.cmp-box .compose-textarea:focus {
+  outline: none;
+  border-color: transparent;
+}
+
+.cmp-box .compose-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.cmp-box .compose-textarea:disabled {
+  background: transparent;
+  opacity: 0.6;
+}
+
+/* 屏幕键盘弹起时三成按可视区域算（键盘把可视区域压矮了，dvh 不跟着变） */
+html.kb-bench .cmp-box .compose-textarea {
+  max-height: calc(var(--vv-h, 100vh) * 0.3);
+}
+
+/* 传图中、传图失败的那行字（ComposeBox 画的）：在输入框下面占一整行，胶囊跟着长高 */
+.cmp-box .compose-note {
+  padding: 0 4px var(--sp-2);
+  color: var(--ink-2);
+}
+
+.cmp-box .compose-note.is-failed {
+  color: var(--amber);
+}
+
+.cmp-send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit);
+  height: var(--hit);
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--hit) / 2);
+  background: var(--ink);
+  color: var(--on-ink);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.cmp-send svg {
+  width: 22px;
+  height: 22px;
+}
+
+.cmp-send:disabled {
+  background: var(--fill-3);
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+
+.cmp-send:focus-visible,
+.cmp-cancel:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* 整理中：「✻ 取消整理」胶囊，和发送键同高 */
+.cmp-cancel {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--hit);
+  padding: 0 var(--sp-4);
+  border: 0;
+  border-radius: calc(var(--hit) / 2);
+  background: var(--fill-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.cmp-note {
+  margin: 0;
+  padding: 0 var(--sp-4);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta, 20px);
+  color: var(--ink-2);
+}
+
+.cmp-hint[data-shown='false'] {
+  visibility: hidden;
+}
+
+.cmp-note.is-failed {
+  color: var(--amber);
+}

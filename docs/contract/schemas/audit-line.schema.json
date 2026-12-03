@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/audit-line.schema.json",
+  "title": "audit.py 的一行输出",
+  "description": "领队技能的 audit.py 往标准输出写的每一行。看板的「闲置资源」逐行解析（resources.parse_line）。不符合任何一种写法的行，看板跳过不显示。见 lead-board.md「audit.py 的输出」。",
+  "x-contract-version": 1,
+  "type": "string",
+  "anyOf": [
+    {"$ref": "#/$defs/row"},
+    {"$ref": "#/$defs/total"},
+    {"$ref": "#/$defs/note"}
+  ],
+  "$defs": {
+    "row": {
+      "title": "一项资源",
+      "type": "string",
+      "pattern": "^(reclaim|in-use|unsure): object=(worker|worktree|process|container|terminal|worktree-registration|image|volume|session-temp) \\S",
+      "description": "应为 `<分组>: object=<种类> <名字> key=value ...`",
+      "allOf": [
+        {"if": {"pattern": "^\\S+ object=worktree "},
+         "then": {"pattern": "^\\S+ object=worktree (?:(?! [A-Za-z][\\w?-]*=).)+ project=", "x-severity": "warn",
+                  "description": "目录后面第一个字段应是 project=；不是的话看板疑心路径被截断，不清理"}},
+        {"if": {"pattern": "^\\S+ object=terminal "},
+         "then": {"pattern": "^\\S+ object=terminal [^\\s=]+ .* idle_s=\\S+ .*evidence=", "x-severity": "warn",
+                  "description": "终端行：第三个词是窗格 id，其余 key=value 经 shlex.quote；看板要读 name=、tab=、idle_s=、evidence=（见 AUDIT.md 第 8 节）"}},
+        {"if": {"pattern": "^\\S+ object=process "},
+         "then": {"pattern": " command=", "x-severity": "warn",
+                  "description": "进程行应带 command=，放在最后（后面只能跟 issue=、issue_state=、evidence=）"}}
+      ]
+    },
+    "total": {
+      "title": "一类的合计",
+      "type": "string",
+      "pattern": "^(reclaim|in-use|unsure): object=(images|volumes|session-temps) count="
+    },
+    "note": {
+      "title": "某一类没查成",
+      "type": "string",
+      "pattern": "^(reclaim|in-use|unsure): (?!object=).*unavailable"
+    }
+  }
+}

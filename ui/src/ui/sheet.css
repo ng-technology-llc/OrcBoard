@@ -1,0 +1,129 @@
+/* 面板（Sheet.tsx）和分段控件（Segmented.tsx）的样式（#1630）
+   取值出自 docs/design/rules.md「圆角和阴影」「间距」「部件」；令牌由 styles/tokens.css 给，
+   var() 第二个值是同一取值，部件测试页不引令牌时也长得一样。 */
+
+/* ---------- 面板 ---------- */
+
+.sheet {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  color: var(--ink, #141312);
+  font-family: var(--sans, system-ui, sans-serif);
+  z-index: 1000;
+  outline: none;
+}
+
+/* ≥1280 并排：就地放在内容旁的横排里，不随内容滚走（底部、浮卡两种放法在 sheet-bottom.css） */
+.sheet[data-sheet-placement="side"] {
+  width: clamp(360px, 28vw, 400px);
+  background: var(--surface, #FFFFFF);
+  border-radius: var(--r-card, 24px);
+  box-shadow: var(--shadow-card, 0 1px 2px rgba(20, 19, 18, .05), 0 8px 28px rgba(20, 19, 18, .06));
+  position: sticky;
+  top: var(--sp-4, 16px);
+  flex: none;
+  align-self: flex-start;
+  height: calc(100vh - 2 * var(--sp-4, 16px));
+  margin: var(--sp-4, 16px) var(--sp-4, 16px) var(--sp-4, 16px) 0;
+  z-index: auto;
+}
+
+.sheet__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3, 12px);
+  padding: var(--sp-2, 8px) var(--sp-3, 12px) var(--sp-2, 8px) var(--sp-5, 20px);
+}
+
+.sheet__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-title, 20px);
+  line-height: var(--lh-title, 1.25);
+  font-weight: var(--w-strong, 600);
+}
+
+.sheet__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit, 44px);
+  height: var(--hit, 44px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  background: var(--fill, #F1F0ED);
+  color: var(--ink, #141312);
+  cursor: pointer;
+}
+
+.sheet__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-2, 8px) var(--sp-5, 20px) var(--sp-5, 20px);
+}
+
+/* ---------- 分段控件 ---------- */
+
+/* 44 高胶囊底，比所在底深一档：页面底上用 --fill-3，白卡上用 --fill */
+.segmented {
+  box-sizing: border-box;
+  display: flex;
+  min-height: var(--hit, 44px);
+  padding: 0;
+  border-radius: var(--r-pill, 999px);
+  background: var(--fill-3, #E9E8E4);
+}
+
+.segmented[data-on="surface"] {
+  background: var(--fill, #F1F0ED);
+}
+
+/* 每段整段可点，高 44；选中段的白底是内缩 4 的一层，画在字下面 */
+.segmented__tab {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--hit, 44px);
+  padding: 0 var(--sp-4, 16px);
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  background: transparent;
+  color: var(--ink-2, #4D4943);
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  white-space: nowrap;
+  cursor: pointer;
+  isolation: isolate;
+}
+
+.segmented__tab::before {
+  content: "";
+  position: absolute;
+  inset: var(--sp-1, 4px);
+  z-index: -1;
+  border-radius: var(--r-pill, 999px);
+  background: transparent;
+}
+
+.segmented__tab[aria-selected="true"] {
+  color: var(--ink, #141312);
+  font-weight: var(--w-strong, 600);
+}
+
+.segmented__tab[aria-selected="true"]::before {
+  background: var(--surface, #FFFFFF);
+  box-shadow: var(--shadow-seg, 0 1px 3px rgba(20, 19, 18, .10));
+}
+
+.segmented__tab:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: -2px;
+}

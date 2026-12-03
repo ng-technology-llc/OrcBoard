@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/asks.schema.json",
+  "title": "/api/asks",
+  "description": "提取指定窗格中与问题相关的历史提问与回答明细。server.py 产出，页面只读。入参校验在 $defs.query。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["asks"],
+  "properties": {
+    "asks": {
+      "type": "array",
+      "description": "匹配到的历史问答记录列表",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "query": {
+      "title": "/api/asks 查询参数",
+      "type": "object",
+      "required": ["panes", "q"],
+      "properties": {
+        "panes": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+:[A-Za-z0-9]+(,[A-Za-z0-9]+:[A-Za-z0-9]+)*$",
+          "description": "逗号分隔的窗格标识符列表，每项形如 workspace:pane"
+        },
+        "q": {
+          "type": "string",
+          "description": "查询问题原话"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+# 后台 Python 的 ruff 检查配置（#1415）。检查脚本是 tools/check_ruff.py，版本钉在它的 RUFF_VERSION。
+# 只开会导致出错的规则：不开格式和风格类规则。命中的基线在 tools/ruff_baseline.txt。
+
+[tool.ruff]
+# 排除的路径要算数，即使是在命令行里点名的文件（提交前检查按改动文件传入）。
+force-exclude = true
+# skills/lead/** 是原样导入的，等切换以后再查。
+extend-exclude = ["skills/lead"]
+
+[tool.ruff.lint]
+# F：pyflakes（没定义的名字、没用到的导入和变量、重复定义等）
+# E9：语法和 IO 错误
+# E722：裸 except:
+# B006：可变默认参数
+select = ["F", "E9", "E722", "B006"]

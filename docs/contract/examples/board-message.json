@@ -1,0 +1,25 @@
+{
+  "valid": [
+    {"value": "这个先别合"},
+    {"ref": "#/$defs/chat", "value": "> 评审改到四点\n\n四点可以"},
+    {"ref": "#/$defs/reserved_prefix", "value": "【看板 · 单聊】这个先别合"},
+    {"value": "【看板自动消息】看守程序已停止运行，而项目仍有进行中的工作。请检查并重新启动看守程序，完成后回报结果。"},
+    {"value": "回答 Q5「要不要取消借书签字这条规矩」：A（取消）"},
+    {"value": "回答「要不要合并」：是"},
+    {"ref": "#/$defs/file_choice_answer", "value": "回答 Q5「要不要取消借书签字这条规矩」：A（取消）"},
+    {"ref": "#/$defs/recommendation_request", "value": "回答 Q13「树屋的灯要不要常亮」：请按 grilling 格式重问这道题，给推荐答案和理由。"},
+    {"ref": "#/$defs/recommendation_request", "value": "回答「要不要合并」：请按 grilling 格式重问这道题，给推荐答案和理由。"},
+    {"ref": "#/$defs/reserved_prefix", "value": "【看板 · 群发】大家停一下"},
+    {"ref": "#/$defs/lead_skill_message", "value": "TAKEOVER lead-orcboard 接班"},
+    {"ref": "#/$defs/lead_skill_message", "value": "RESUME：接着做 #602"},
+    {"ref": "#/$defs/lead_skill_message", "value": "来自 tea-ledger 领队：#1724 合了"},
+    {"ref": "#/$defs/lead_skill_message", "value": "来自 tool-shelf 的通知（技能已更新）"}
+  ],
+  "invalid": [
+    {"path": "$", "value": "【看板 · 单聊】这个先别合"},
+    {"path": "$", "value": "   "},
+    {"ref": "#/$defs/file_choice_answer", "path": "$", "value": "回答 Q5「要不要取消借书签字这条规矩」：选 A：取消"},
+    {"ref": "#/$defs/recommendation_request", "path": "$", "value": "回答 「要不要合并」：请按 grilling 格式重问这道题，给推荐答案和理由。"},
+    {"ref": "#/$defs/lead_skill_message", "path": "$", "value": "接班了"}
+  ]
+}

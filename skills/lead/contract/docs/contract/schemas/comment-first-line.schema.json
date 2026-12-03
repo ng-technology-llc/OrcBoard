@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/comment-first-line.schema.json",
+  "title": "issue／PR 留言的首行",
+  "description": "工人每轮结束时留言的第一行。看板目前不读这些首行（只读领队技能的接力记录 relay-<N>.json 里的 step）；写在这里是为了以后看板要读时，两边按同一份格式。见 lead-board.md「issue／PR 留言的首行」。",
+  "x-contract-version": 1,
+  "type": "string",
+  "anyOf": [
+    {"$ref": "#/$defs/done"},
+    {"$ref": "#/$defs/review"},
+    {"$ref": "#/$defs/blocked"},
+    {"$ref": "#/$defs/research_done"}
+  ],
+  "$defs": {
+    "done": {"title": "DONE <sha>", "type": "string", "pattern": "^DONE [0-9a-f]{40}(\\s|$)"},
+    "review": {"title": "REVIEW PASS|FAIL <sha>", "type": "string", "pattern": "^REVIEW (PASS|FAIL) [0-9a-f]{40}(\\s|$)"},
+    "blocked": {"title": "BLOCKED <原因>", "type": "string", "pattern": "^BLOCKED\\s+\\S"},
+    "research_done": {"title": "RESEARCH DONE", "type": "string", "pattern": "^RESEARCH DONE(\\s|$)"}
+  }
+}

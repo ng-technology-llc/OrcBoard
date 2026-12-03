@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/reply.schema.json",
+  "title": "/api/reply",
+  "description": "向终端发送回复或命令。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": true,
+  "type": "object",
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "操作成功"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "pane",
+        "text"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "description": "目标终端窗格标识符；远程机器上的窗格写成 <机器>/<远程窗格号>（#2617）"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "发送到终端的正文内容"
+        },
+        "item_id": {
+          "type": "string",
+          "description": "条目编号（页面生成），同一编号重复提交只算一次"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

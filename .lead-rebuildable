@@ -1,0 +1,4 @@
+# 本仓库会自己重新生成、可以丢弃的被忽略目录（#1578）。格式见 skills/lead/AUDIT.md。
+ui/.reports/
+ui/src/api/gen/
+.ruff_cache/

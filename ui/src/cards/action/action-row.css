@@ -1,0 +1,32 @@
+/* 待办卡的位置文字与窄屏双按钮同行排法（只在 ActionCard 使用，工作台 ActionItemCard 不用） */
+
+.action-card__pos {
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}
+
+/* 窄屏待办卡底部「已处理」「查看对话 ›」排成一行（#2349）：位置文字独占上一行，两按钮同行等高（≥44），放不下各占半宽不换行 */
+@media (max-width: 1023px) {
+  .action-card__actions:has(> .action-card__btn + .action-card__btn):not(:has(> .action-card__btn ~ .action-card__btn ~ .action-card__btn)) {
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+
+  .action-card__actions:has(> .action-card__btn + .action-card__btn):not(:has(> .action-card__btn ~ .action-card__btn ~ .action-card__btn)) > .action-card__pos {
+    flex: 1 0 100%;
+  }
+
+  .action-card__actions:has(> .action-card__btn + .action-card__btn):not(:has(> .action-card__btn ~ .action-card__btn ~ .action-card__btn)) > .action-card__btn {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: calc(50% - 6px);
+    padding: 8px var(--sp-5);
+    line-height: 1.4;
+    white-space: normal;
+    text-align: center;
+  }
+}

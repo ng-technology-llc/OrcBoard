@@ -1,0 +1,617 @@
+/* Workbench mobile phone styling (Issue #933 / S31i) */
+
+.bench {
+  position: relative;
+  width: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  margin: 0;
+  /* 窄屏外壳的主区是一列（Shell.tsx）：这一页正好占满主区（主区本身不滚，见下面）。
+     页签以下的内容在 .body 里滚，发送框是这一列的最后一段，和导航上下排开，不浮在内容上面（#1372） */
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  padding: 0 16px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--sans);
+  overflow-x: hidden;
+}
+
+.bench > * {
+  flex-shrink: 0;
+}
+
+/* 窄屏外壳的主区里放着手机页时变成一列，手机页从屏幕顶（安全区下）铺到屏幕底（#2354）：
+   主区本身不滚、上下内边距清零；顶部和底部由消息列表自己留出 --shell-head-h 与「--dock-h + 8 + 安全区」，
+   对话从玻璃页头和玻璃底部块下面滑过，最后一条仍能完整滚到底部块上面。 */
+:global(#main-content):has(> .bench) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+/* 页签以下、发送框以上的一段：工人、你交代的事、对话都在这里面滚（#1372） */
+.body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.body > * {
+  flex-shrink: 0;
+}
+
+@media (min-width: 1024px) {
+  .bench {
+    min-height: 100vh;
+  }
+}
+
+@media (min-width: 1280px) {
+  .bench {
+    max-width: 40em;
+    margin: 0 auto;
+    padding-bottom: 80px;
+  }
+}
+
+/* 「工人和需求」圆按钮（#1644）：样子是公共的 .circle-btn（styles/surfaces.css），在外壳顶栏右边的位置里（#1646）。
+   有要留意的情况（看守程序、上下文、异常）时右上角带白底胶囊角标（有无人处理的异常写「▲ N」，只有看守程序或上下文写「▲」） */
+.panelBtn {
+  position: relative;
+  flex: none;
+}
+
+.panelAttn {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  color: var(--amber);
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 「工人和需求」面板「领队」段末尾的「设置」组（#1644，原页头「⋯」面板的内容）：手机上排成常规的设置列表（#1591 的排法）。
+   每行左边是名称，右边是值或开关；行高不矮于 44；左边缘都在分组的内边距处对齐（行内不再有额外的左内边距）。
+   面板在 body 下面另画一层（不在 .bench 里），只认底部升起的那种摆法：宽屏的面板不受影响。新规范不画行间的线（方案 #1621 第 1 节）。 */
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .leads-auto) {
+  margin: 0;
+}
+
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .leads-auto__label) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+}
+
+/* 开关放到行的右边 */
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .leads-auto__label input[type='checkbox']) {
+  order: 2;
+  margin-left: auto;
+}
+
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .wb-settings-row) {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0;
+}
+
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .wb-settings-row .wb-settings-value) {
+  margin-left: auto;
+  text-align: right;
+}
+
+/* 行右边的动作按钮（置顶到左栏）：按钮样式，看得出能点 */
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .wb-settings-row .wb-link) {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  text-decoration: none;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 「更换领队的模型」整行可点，右边一个「›」 */
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .wb-model-picker) {
+  display: flex;
+  flex-direction: column;
+}
+
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .wb-model-picker > .wb-link) {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-decoration: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .wb-model-picker > .wb-link)::after {
+  content: '›';
+  margin-left: 8px;
+  color: var(--ink-2);
+  font-size: var(--fs-title);
+}
+
+/* 换模型的清单直接接在按钮下面展开，不浮在面板外面被裁掉 */
+:global(.lead-panel-sheet[data-sheet-placement='bottom'] .lead-panel__settings .wb-model-menu) {
+  position: static;
+  margin-top: 8px;
+  box-shadow: none;
+}
+
+/* Conversation：消息区是 1440 的 Timeline（消息本身的样子归 parts/messages），这里只管这一块的伸缩 */
+.conversation {
+  display: flex;
+  flex-direction: column;
+  /* 正好占满 .body：展开的答题卡在底部块里（#2352），不再排进对话区把它撑高，只有时间线自己在里面滚 */
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+  box-sizing: border-box;
+  /* 纵向上只有时间线自己滚：提醒条是固定的一段，不被挤出屏幕 */
+  overflow: hidden;
+}
+
+/* 页签已经写着「对话」并选中，对话区里的同名小标题不再显示；标题仍在，给读屏用（#1372） */
+.conversation :global(.wbt-title) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 时间线占满剩下的高度，内部再滚（#1148 的规矩：对话列表是唯一滚动区） */
+.chatList {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  /* 展开的卡在底部块里（#2352），对话区只放时间线：底部块长高时消息区跟着变矮，列表自己跟底，最新一条留在眼前。
+     不再给最小高度——给了的话 .body 比它矮时整段滚到顶，露出来的是列表上半截的旧消息 */
+  min-height: 0;
+  width: 100%;
+}
+
+/* 点开「待你回答」时底部块长高，对话区可以只剩一小段（#2352）：时间线和它的消息区跟着变矮（宽屏给消息区留的 160 不要），
+   列表自己跟底，最新一条留在对话区底部，不被撑到底部块后面 */
+.chatList > :global(.wbt-root) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.chatList :global(.wbt-body) {
+  min-height: 0;
+}
+
+/* 对话滚动区从屏幕顶（安全区下）铺到屏幕底，从玻璃页头和玻璃底部块下面滑过（#2354）：
+   顶部留出 --shell-head-h，底部留出「底部块高 + 8 + 安全区」，scroll-padding 同步留出这两段；
+   键盘弹起（html.kb-bench）时底部块贴键盘上沿排进同一列，消息列表恢复常规内边距 */
+:global(html:not(.kb-bench)) .chatList :global(.message-list-container) {
+  padding-top: calc(var(--shell-head-h, 0px) + var(--sp-4));
+  padding-bottom: calc(var(--dock-h, 52px) + 8px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + var(--sp-4));
+  scroll-padding-top: var(--shell-head-h, 0px);
+  scroll-padding-bottom: calc(var(--dock-h, 52px) + 8px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+/* 玻璃页头本身已带磨砂和下沿 14px 短渐隐（topbar.css），不再在消息区最顶 40px 盖一层实色渐隐遮住透过页头的字；
+   键盘弹起（html.kb-bench）时页头收起，保留这层顶边渐隐 */
+:global(html:not(.kb-bench)) .chatList :global(.wbt-root[data-scrolled]) :global(.wbt-body)::before {
+  display: none;
+}
+
+/* 「有新消息 ↓」浮在底部块上方，不藏到底部块后面 */
+:global(html:not(.kb-bench)) .chatList :global(.wbt-new-below) {
+  bottom: calc(var(--dock-h, 52px) + 8px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + var(--sp-3));
+}
+
+/* 对话流里的已结算答题卡（#2279）：手机上回答原文最多两行，不做点开收起 */
+.conversation :global(.ask-row__meta) {
+  min-width: 0;
+}
+
+.conversation :global(.ask-row__said) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* 触屏标记：只给样式用，不占位 */
+.touchMark {
+  display: none;
+}
+
+/* 底部块（#2352，#2354 固定在底改玻璃，规矩 docs/design/rules.md「聊天页输入框（连同提醒那一行）」）：发送框那一块（footer.lp-compose）本身。
+   固定在屏幕底（离底 8 + 安全区，左右离屏边 16），白色半透明玻璃（--glass-dock + blur(20px) saturate(1.8)，不支持磨砂时退回 --surface）、
+   圆角 26、--shadow-bar；块里从上到下：第一行（有才画：「待你回答」或「领队等你定」，PhoneDockRow）、输入行（胶囊部件，自己不画白底和阴影）。
+   没有第一行时就是胶囊样子：52 高、整圆角。
+   内容放不下时（展开的题很长、键盘弹起）这一块可以被压矮，压的是展开的那部分，输入行和第一行不压。 */
+.compose {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: calc(8px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  z-index: 500;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100dvh - var(--safe-top, 0px) - var(--shell-head-h, 0px) - 16px - var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  margin: 0;
+  padding: 0;
+  background: var(--glass-dock);
+  -webkit-backdrop-filter: blur(20px) saturate(1.8);
+  backdrop-filter: blur(20px) saturate(1.8);
+  border-radius: 26px;
+  box-shadow: var(--shadow-bar);
+  box-sizing: border-box;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .compose {
+    background: var(--surface);
+  }
+}
+
+.compose > * {
+  flex-shrink: 0;
+}
+
+/* 输入行：胶囊部件的白底、阴影、聚焦描边都交给底部块（下面），圆角跟着块走 */
+.compose :global(.cmp-capsule),
+.compose :global(.cmp-capsule):has(:global(.compose-textarea):focus-visible) {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* 聚焦：描边画在整块外沿（#1938、#2308 的样子），触屏上不画描边、只留阴影 */
+.compose:has(:global(.cmp-capsule) :global(.compose-textarea):focus-visible) {
+  box-shadow: 0 0 0 1px var(--rule-strong), var(--shadow-bar);
+}
+
+@media (pointer: coarse) {
+  .compose:has(:global(.cmp-capsule) :global(.compose-textarea):focus-visible) {
+    box-shadow: var(--shadow-bar);
+  }
+}
+
+/* 非触屏的回车提示（ComposeCapsule 的 .cmp-hint，只在输入框有焦点时看得见）不进玻璃块：它照旧排在输入行下面、
+   占着自己那一行（点发送那一下输入框失焦、提示隐去时块不挪位，见 ComposeCapsule 里的注释）；
+   玻璃底、磨砂、圆角、阴影、聚焦描边改由 ::before 只画到输入行下沿，提示落在页面底色上，没有第一行时玻璃块仍是 52 高的胶囊。
+   不能加 isolation: isolate（会建 Backdrop Root 挡住 ::before 的磨砂透过后面的对话），依赖 fixed/relative + z-index 建层叠上下文。
+   触屏没有这一行，玻璃底照旧画在底部块自己身上 */
+.compose:has(:global(.cmp-hint)),
+.compose:has(:global(.cmp-hint)):has(:global(.cmp-capsule) :global(.compose-textarea):focus-visible) {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.compose:has(:global(.cmp-hint))::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 calc(var(--sp-2) + var(--fs-meta) * var(--lh-meta)) 0;
+  z-index: -1;
+  background: var(--glass-dock);
+  -webkit-backdrop-filter: blur(20px) saturate(1.8);
+  backdrop-filter: blur(20px) saturate(1.8);
+  border-radius: 26px;
+  box-shadow: var(--shadow-bar);
+  pointer-events: none;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .compose:has(:global(.cmp-hint))::before {
+    background: var(--surface);
+  }
+}
+
+.compose:has(:global(.cmp-hint)):has(:global(.cmp-capsule) :global(.compose-textarea):focus-visible)::before {
+  box-shadow: 0 0 0 1px var(--rule-strong), var(--shadow-bar);
+}
+
+@media (pointer: coarse) {
+  .compose:has(:global(.cmp-hint)):has(:global(.cmp-capsule) :global(.compose-textarea):focus-visible)::before {
+    box-shadow: var(--shadow-bar);
+  }
+}
+
+/* 屏幕最底短渐隐（#2354，同 shell.css .bnav__fade）：贴视口底、64 高、横跨整屏、不接点击，在底部块（z-index: 500）下面 */
+.fade {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 64px;
+  z-index: 490;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--fade-canvas), rgba(246, 246, 244, 0));
+}
+
+:global(html.kb-bench) .fade {
+  display: none !important;
+}
+
+/* 第一行那一段：放不下时被压的是它里面展开的部分 */
+.compose > .dockRow {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+/* 「待你回答」：共用的提醒条（cards/ReminderBar）挂进底部块。宽屏的胶囊样子不动，这里只管底部块里的排法：
+   那一行在最上面（整行 44 高、不再自成胶囊），点开的卡在它和输入行之间展开、不再自成白卡；
+   展开的部分最高占可见高度的 72%，超出在块内滚（键盘弹起时按可见区域算） */
+.dockRow > :global(.lp-reminder) {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.dockRow > :global(.lp-reminder) > :global(.lp-reminder-bar) {
+  order: -1;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  padding: 0 var(--sp-1) 0 var(--sp-4);
+  background: transparent;
+  border-radius: 26px 26px 0 0;
+  box-shadow: none;
+}
+
+.dockRow :global(.lp-reminder-bar) :global(.lp-remind-toggle),
+.dockRow :global(.lp-reminder-bar) :global(.lp-remind-toggle):hover {
+  flex: 1 1 auto;
+}
+
+.dockRow :global(.lp-remind-toggle)::after {
+  content: '▸';
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-2);
+}
+
+.dockRow :global(.lp-remind-toggle)[aria-expanded='true']::after {
+  content: '▾';
+}
+
+.dockRow > :global(.lp-reminder) > :global(.lp-reminder-expanded) {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: calc(var(--vv-h, 100dvh) * 0.72);
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dockRow :global(.lp-reminder-expanded) :global(.ask-card) {
+  max-width: none;
+  margin: 0;
+  padding: var(--sp-1) var(--sp-4) var(--sp-3);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* 「领队等你定 · 那句话 ▸」：整行可点，「领队等你定」加粗，后面一行省略；点开在原地展开全文，「▾」收回 */
+.waitingRow {
+  /* 共用类 .wb-owner-waiting（cards.css）会折行：这里一行排下，长了省略 */
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 var(--sp-4);
+  border: 0;
+  border-radius: 26px 26px 0 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body);
+  line-height: 22px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.waitingRow::after {
+  content: '▸';
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-2);
+}
+
+.waitingRow[aria-expanded='true'] {
+  align-items: flex-start;
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+
+.waitingRow[aria-expanded='true']::after {
+  content: '▾';
+}
+
+.waitingLabel {
+  flex: none;
+  font-weight: var(--w-strong);
+  white-space: nowrap;
+}
+
+.waitingText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waitingRow[aria-expanded='true'] .waitingText {
+  overflow: visible;
+  white-space: normal;
+}
+
+@media (min-width: 1280px) {
+  .compose {
+    position: sticky;
+    bottom: 0;
+    max-width: 40em;
+    margin: 0 auto;
+  }
+}
+
+/* Nav */
+.bottomNav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  background: var(--paper);
+  border-top: 1px solid var(--rule);
+  box-sizing: border-box;
+}
+
+@media (min-width: 1280px) {
+  .bottomNav {
+    display: none;
+  }
+}
+
+.navItem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  text-decoration: none;
+  box-sizing: border-box;
+}
+
+.navItem.isActive {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+
+/* ───────── Keyboard Up Global Rules ───────── */
+:global(html.kb-bench) .bench {
+  position: fixed !important;
+  left: 0 !important;
+  right: 0 !important;
+  top: var(--vv-top, 0) !important;
+  z-index: 40 !important;
+  box-sizing: border-box !important;
+  height: var(--vv-h, 100vh) !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 16px var(--kb-acc, 0) !important;
+  background: var(--canvas) !important;
+  overflow: hidden !important;
+  /* 对话区占满发话框以上的高度，发话框贴在附件栏上方：两者不重叠 */
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+:global(html.kb-bench) :global(.lp-bench-head),
+:global(html.kb-bench) :global(.lp-sum),
+:global(html.kb-bench) :global(#nav) {
+  display: none !important;
+}
+
+:global(html.kb-bench) .compose {
+  position: static !important;
+  left: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  max-height: none !important;
+  z-index: 1 !important;
+  /* 键盘弹起时这一页贴着屏幕两边（内边距 16 就是离屏边的 16），底部块整块（连同第一行、展开的题）贴在键盘上沿，
+     下面留 8 像素（#2308），外框和阴影完整落在可见区内；放不下时压的是展开的那部分（#2352） */
+  flex: 0 1 auto !important;
+  min-height: 0 !important;
+  margin: 0 0 8px !important;
+  padding: 0 !important;
+}
+
+/* 非触屏接了键盘时 ::before 仍按底部块定位 */
+:global(html.kb-bench) .compose:has(:global(.cmp-hint)) {
+  position: relative !important;
+}
+
+:global(html.kb-bench) .conversation {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: auto !important;
+  overflow: hidden !important;
+}
+
+/* 键盘弹起时这块只有消息列表在滚（它撑满发话框以上的高度）：对话区自己不再滚 */
+:global(html.kb-bench) .chatList {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+:global(html.kb-bench) .chatList > :global(.wbt-root) {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+}
+
+:global(html.kb-up) :global(#nav),
+:global(html.kb-card) :global(#nav) {
+  display: none !important;
+}

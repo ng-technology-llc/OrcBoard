@@ -1,0 +1,61 @@
+/* 项目页「工人」块。只用黑、灰两色；字号不小于 15px；可点区域不小于 44px；不横向滚动。 */
+
+.owner-workers {
+  --ow-ink: var(--ink, #141312);
+  --ow-muted: var(--ink-2, #6b6862);
+  --ow-line: var(--line, #d9d6cf);
+  color: var(--ow-ink);
+  font-size: 15px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.owner-workers .ow-heading {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.owner-workers .ow-summary {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--ow-muted);
+}
+
+.owner-workers .ow-relay {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--ow-line);
+  font-size: 15px;
+}
+
+.owner-workers .ow-list {
+  border-top: 1px solid var(--ow-line);
+}
+
+.owner-workers .ow-group-head {
+  margin: 16px 0 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.owner-workers .ow-fold-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ow-ink);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.owner-workers .ow-fold-body {
+  padding-left: 16px;
+  border-left: 1px solid var(--ow-line);
+}

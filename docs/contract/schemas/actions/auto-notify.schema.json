@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/auto-notify.schema.json",
+  "title": "/api/auto-notify",
+  "description": "打开或关闭自动给领队发字的通知开关（远程也能切，#2604）。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "enabled"
+  ],
+  "properties": {
+    "enabled": {
+      "type": "boolean",
+      "description": "修改后的开关状态"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "是否开启自动通知"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

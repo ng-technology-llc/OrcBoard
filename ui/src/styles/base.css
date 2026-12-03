@@ -1,0 +1,19 @@
+/* 全站基础样式（#1368，P1）：新页面只引了 tokens.css，旧页面 base.css 管的链接、清单、按钮、输入框、焦点框在这里补上。
+   取值照 #1350 定下的 A 版，守 docs/design/rules.md 的设计规范，不另起规则。 */
+
+body { font: var(--fs-body)/var(--lh-body) var(--sans); color: var(--ink); background: var(--canvas); }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: inherit; text-decoration: none; }
+a:hover { text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
+/* 正文里的网址（消息、答题卡说明）仍要看得出是链接：黑字加下划线 */
+.md a, .ask-body a { text-decoration: underline; text-decoration-color: var(--ink-2); text-underline-offset: 3px; overflow-wrap: anywhere; }
+a:focus-visible, button:focus-visible, select:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* 浮层和详情侧栏（role=dialog）自己不画焦点框：焦点落在它里面的第一个控件上（ui/Dialog，#1538） */
+[role="dialog"]:focus { outline: none; }
+/* 清单（「其余 N 项」前的圆点、左缩进 40）：正文里的列表才留圆点 */
+.home-since__done-list, .home-anoms__list, .home-doing__list, .home-next__list, .home-workers__list,
+.home-rest-list { list-style: none; padding-left: 0; }
+/* 文字链接（展开 ▸、查看原文 ▸、打开终端、设置 ▾、出处 ▸）：灰字、无下划线，悬停才有线 */
+.wb-link, .ask-btn--link, .home-link-btn { color: var(--ink-2) !important; text-decoration: none !important; }
+.wb-link:hover, .ask-btn--link:hover, .home-link-btn:hover { color: var(--ink) !important; text-decoration: underline !important; text-decoration-color: var(--rule-strong) !important; }
+.wb-proj-link, .ask-head__project { color: inherit !important; text-decoration: none !important; }

@@ -1,0 +1,2 @@
+# base 7e1b50e files board.py
+=STATUS_RANK 接线 与infer.py重名

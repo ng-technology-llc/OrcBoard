@@ -1,0 +1,161 @@
+/*
+ * 「远程机器」弹层样式（#2613）：只用 tokens.css 变量，字号不少于 15px；摆法同模型用量（usage.css）。
+ * 外框是 ui/Sheet：≥1024 居中浮起，窄于 1024 从底部升起；面板底 --canvas，机器列表在一个白块里。
+ * 每台一块：第一行机器名（加粗），第二行灰字「状态 · agent 数」，有报错时下面再一行灰字（--ink-2，过 4.5:1）。
+ */
+
+.sheet.machines-sheet[data-sheet-placement='float'] {
+  inset: 0;
+  margin: auto;
+  width: min(560px, calc(100vw - 32px));
+  height: fit-content;
+  max-height: calc(100vh - 64px);
+  background: var(--canvas);
+}
+
+.machines-sheet .sheet__body {
+  padding: var(--sp-2) var(--sp-4) var(--sp-7);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink);
+}
+
+.machines-card {
+  min-width: 0;
+  margin: 0;
+  padding: var(--sp-5);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+/* 机器之间留白，不画分隔线 */
+.machines-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  list-style: none;
+}
+
+.machines-row {
+  min-width: 0;
+}
+
+.machines-row__name {
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+  overflow-wrap: anywhere;
+}
+
+.machines-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-2);
+  max-width: var(--measure);
+  margin-top: 2px;
+  color: var(--ink-2);
+}
+
+.machines-row__meta > * + *::before {
+  content: '·';
+  margin-right: var(--sp-2);
+}
+
+.machines-row[data-machine-state='offline'] .machines-row__status {
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+
+.machines-row__error {
+  margin: 2px 0 0;
+  max-width: var(--measure);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.machines-empty {
+  margin: 0;
+  max-width: var(--measure);
+  padding: 0 var(--sp-1);
+  color: var(--ink-2);
+}
+
+/* #2616 每台可展开：机器名就是展开键（整名可点，44 高），行尾 ▸／▾ */
+.machines-row__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--hit, 44px);
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.machines-row__arrow {
+  color: var(--ink-2);
+  font-weight: var(--w-normal, 400);
+}
+
+/* 展开后：该机的 agent 一行一个，名字等宽字；offline 的先一句灰字 */
+.machines-agents {
+  margin-top: var(--sp-2);
+  min-width: 0;
+}
+
+.machines-agents__note {
+  margin: 0 0 2px;
+  color: var(--ink-2);
+}
+
+.machines-agents__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machines-agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--sp-2);
+  min-width: 0;
+  min-height: var(--hit, 44px);
+}
+
+.machines-agent__name,
+.machines-agent__open {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.machines-agent__open {
+  min-height: var(--hit, 44px);
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+}
+
+.machines-agent__project {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit, 44px);
+  color: var(--ink-2);
+}
+
+.machines-agent__mark {
+  color: var(--ink-2);
+}

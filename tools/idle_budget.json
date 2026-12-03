@@ -1,0 +1,77 @@
+{
+  "_comment": "闲置预算配置（#2702、#2703）：夹具世界热身后空转，后台几项量 180 秒，page_* 几项量真页面停在首页的请求数；超过 limit 退出码 1，低 30% 以上提示可下调，limit 为 null 打印待定。",
+  "items": [
+    {
+      "id": "state_write_bytes",
+      "description": "夹具世界空转 180 秒，状态目录（board.db*、server.log 除外）被写的字节",
+      "unit": "bytes",
+      "baseline": 7655,
+      "limit": 12775,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    },
+    {
+      "id": "state_writes",
+      "description": "夹具世界空转 180 秒，状态目录（board.db*、server.log 除外）被写的次数",
+      "unit": "writes",
+      "baseline": 3,
+      "limit": 4,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    },
+    {
+      "id": "db_commits",
+      "description": "夹具世界空转 180 秒，board.db-wal 的 mtime 或大小变化的次数",
+      "unit": "commits",
+      "baseline": 0,
+      "limit": 0,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    },
+    {
+      "id": "spawns",
+      "description": "夹具世界空转 180 秒，看板起的子进程个数（/api/perf 的 spawns.by_minute 前后之差）",
+      "unit": "processes",
+      "baseline": 128,
+      "limit": 154,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    },
+    {
+      "id": "page_board_gets",
+      "description": "首页画完后可见 180 秒，页面发的 /api/board 请求数（带和不带 since 合计）",
+      "unit": "requests",
+      "baseline": 10.5,
+      "limit": 14,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    },
+    {
+      "id": "page_catchup_gets",
+      "description": "首页画完后可见 180 秒，页面发的 /api/catchup 请求数",
+      "unit": "requests",
+      "baseline": 6,
+      "limit": 8,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    },
+    {
+      "id": "page_other_gets",
+      "description": "首页画完后可见 180 秒，页面发的其余请求数（不含桩掉的 /api/seen、/api/presence、/api/catchup/shown）",
+      "unit": "requests",
+      "baseline": 3,
+      "limit": 4,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    },
+    {
+      "id": "page_hidden_gets",
+      "description": "页面切到后台 120 秒，页面发的请求数（同样不含桩掉的三个）",
+      "unit": "requests",
+      "baseline": 0,
+      "limit": 0,
+      "set_by": "#2704",
+      "note": "#2687 修完后实测，10 次分布见 PR"
+    }
+  ]
+}

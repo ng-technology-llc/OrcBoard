@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/error.schema.json",
+  "title": "ErrorBody",
+  "description": "统一错误回包格式说明。code 为机器可读枚举，可选（兼容旧回包）。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "error"
+  ],
+  "properties": {
+    "error": {
+      "type": "string",
+      "description": "面向用户的错误描述说明文字"
+    },
+    "code": {
+      "type": "string",
+      "enum": [
+        "AnswerConflict",
+        "AnswerStale",
+        "HeldGone",
+        "ReadOnly",
+        "BadRequest",
+        "NotFound",
+        "SendRefused",
+        "ServerError"
+      ],
+      "description": "机器可读的标准错误码"
+    }
+  }
+}

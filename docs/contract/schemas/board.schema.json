@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board.schema.json",
+  "title": "board",
+  "description": "看板主接口 /api/board 返回的完整数据结构。server.py 产出，页面只读。见 board-api.md。",
+  "x-contract-version": 1,
+  "x-schema-version": 1,
+  "type": "object",
+  "required": [
+    "board",
+    "ui_version",
+    "github",
+    "updated_seconds",
+    "collected_seconds",
+    "started_seconds",
+    "done_since",
+    "error",
+    "error_type",
+    "herdr_state",
+    "infer"
+  ],
+  "properties": {
+    "board": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "看板数据主体；服务刚启动未完成首轮采集时为 null",
+      "required": [
+        "summary",
+        "projects",
+        "idle"
+      ],
+      "properties": {
+        "summary": {
+          "$ref": "board/top.json#/$defs/summary"
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "board/top.json#/$defs/project"
+          }
+        },
+        "idle": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workspace_labels": {
+          "type": "object",
+          "description": "工作区ID到工作区标签的映射"
+        },
+        "workspace_names": {
+          "type": "object",
+          "description": "工作区ID到工作区名称的映射"
+        },
+        "auto_notify": {
+          "type": "object",
+          "description": "自动通知视图"
+        },
+        "rail_pins": {
+          "type": "array",
+          "description": "左栏置顶的领队（项目 id，即工作区 id），按置顶的先后排；由 POST /api/rail-pin 设置（#1503）。不在 required 里：没有这个字段的看板（旧版后台或手写夹具）当作没有置顶",
+          "items": {
+            "type": "string"
+          }
+        },
+        "machines": {
+          "type": "array",
+          "description": "Herdr 里存的远程机器，按 herdr machine list 的顺序；没有存任何机器时为 []。由后台 machines 线程每 30 秒并行、限时查一遍（#2612）。不在 required 里：没有这个字段的看板（旧版后台或手写夹具）当作 []",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "target",
+              "state",
+              "last_ok_at",
+              "last_try_at",
+              "seconds",
+              "error",
+              "agent_count"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Herdr 里机器的名字，远程窗格号写成 <label>/<远程窗格号>"
+              },
+              "target": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Herdr 连这台机器用的 SSH 目标"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "checking",
+                  "online",
+                  "offline",
+                  "disabled"
+                ],
+                "description": "checking：启动后还没查完第一圈；online：最近一次成功；offline：最近一次失败；disabled：Herdr 里停用，不去连"
+              },
+              "last_ok_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "最后一次连上的时刻（UTC，Z 结尾，到秒）；从没连上过为 null"
+              },
+              "last_try_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "最后一次尝试的时刻（UTC，Z 结尾，到秒）；还没查过为 null"
+              },
+              "seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "最后一次成功的耗时（秒，保留两位）；从没连上过为 null"
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "最后一次失败的一行原因（已脱敏，最多 120 字）；成功后为 null"
+              },
+              "agent_count": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "最后一次连上时的 agent 数；offline 时是最后一次连上时的数；从没连上过为 null"
+              },
+              "agents": {
+                "type": "array",
+                "description": "#2615 这台机器上未归属的远程 agent 行（名字前缀对不上本机任何项目），字段与项目 all_agents 里的行相同；归到项目的不在这里。连不上时保留最后一次的样子",
+                "items": {
+                  "$ref": "board/rows.json#/$defs/agent"
+                }
+              },
+              "assigned": {
+                "type": "array",
+                "description": "#2615 这台机器上归到本机项目的远程 agent，只指路不带行（行在该项目的 all_agents 里）。在线时 agent_count = len(agents) + len(assigned)",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "pane",
+                    "project"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "pane": {
+                      "type": "string",
+                      "description": "远程窗格号，写成 <机器>/<远程窗格号>"
+                    },
+                    "project": {
+                      "type": "string",
+                      "description": "归到的本机工作区号（项目 id）"
+                    }
+                  }
+                }
+              },
+              "held": {
+                "$ref": "board/lead.json#/$defs/held",
+                "description": "#2622 挂在这台机器下的远程发件箱条目（project 为 <机器>/：归不到有领队的项目的远程 agent），结构与项目 lead.held 相同；没有就是 null。归到有领队的项目的远程条目只在那个项目的 lead.held 里"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ui_version": {
+      "type": [
+        "string",
+        "integer"
+      ],
+      "description": "前端资源版本号"
+    },
+    "github": {
+      "type": "object",
+      "required": [
+        "checked"
+      ],
+      "properties": {
+        "checked": {
+          "type": "object"
+        }
+      }
+    },
+    "updated_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "距离最近一次看板数据更新的秒数"
+    },
+    "collected_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "距离最近一次完整事实采集的秒数，首轮完成前为 null"
+    },
+    "started_seconds": {
+      "type": "number",
+      "description": "服务进程已运行的秒数"
+    },
+    "done_since": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "已完成事项的起始时间点（UTC ISO 8601）"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "错误信息"
+    },
+    "error_type": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "错误类型"
+    },
+    "herdr_state": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Herdr 运行状态"
+    },
+    "infer": {
+      "type": "object",
+      "required": [
+        "running",
+        "error",
+        "brief_running",
+        "brief_error"
+      ],
+      "properties": {
+        "running": {
+          "type": [
+            "string",
+            "boolean",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "brief_running": {
+          "type": [
+            "string",
+            "boolean",
+            "null"
+          ]
+        },
+        "brief_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "watch": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "watcher 事实条目字典"
+    },
+    "access": {
+      "type": "object",
+      "required": [
+        "remote"
+      ],
+      "properties": {
+        "remote": {
+          "type": "boolean"
+        },
+        "device": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "resources_decide": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "存储清理里待你决定的项数（#2025）：和 /api/resources 的 decide_count 是同一个数，取看板内存里最近一次检查的结果，读它不触发检查；从没检查过时为 null。不是 board.idle（没有 agent 的工作区名单）。"
+    },
+    "readonly": {
+      "type": "boolean",
+      "description": "是否为只读模式"
+    },
+    "ui_publish": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "前端页面编译与发布状态",
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "tree": {
+          "type": "string"
+        },
+        "at": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "error_tail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

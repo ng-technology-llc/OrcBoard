@@ -1,0 +1,484 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/roles.schema.json",
+  "title": "/api/roles",
+  "description": "角色模型配置快照、模式与并发工人数限制。server.py 产出；POST /api/roles 经领队命令改表后回同样的形状（#2440）。",
+  "x-contract-version": 1,
+  "type": "object",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "roles",
+        "mode",
+        "mode_source",
+        "max_working_workers",
+        "max_working_workers_source",
+        "sha256",
+        "fetched_at",
+        "last_modified"
+      ],
+      "properties": {
+        "roles": {
+          "type": "object",
+          "description": "各角色配置详情字典",
+          "properties": {},
+          "additionalProperties": {
+            "$ref": "#/$defs/role_config"
+          }
+        },
+        "mode": {
+          "type": "string",
+          "description": "当前运行模式"
+        },
+        "mode_source": {
+          "type": "string",
+          "description": "模式来源"
+        },
+        "max_working_workers": {
+          "type": "integer",
+          "description": "最大并发工人数"
+        },
+        "max_working_workers_source": {
+          "type": "string",
+          "description": "工人数限制来源"
+        },
+        "sha256": {
+          "type": ["string", "null"],
+          "description": "配置内容哈希"
+        },
+        "fetched_at": {
+          "type": "string",
+          "description": "快照拉取时刻"
+        },
+        "last_modified": {
+          "type": ["string", "null"],
+          "description": "最后修改时刻"
+        },
+        "agents": {
+          "type": "object",
+          "description": "roles.py show 的 agents 原样：{名字: {kind, family, model, effort, effort_levels}}（#2440）",
+          "properties": {},
+          "additionalProperties": {
+            "$ref": "#/$defs/agent_info"
+          }
+        },
+        "model_options": {
+          "type": "object",
+          "description": "可选模型，按 agent 的 kind 分组：该 kind 所有 agent 的模型，加上用该 kind agent 的角色行、by_risk 档的模型；去掉 none 和空值、去重、按字母排（#2440）。页面只从这里给模型下拉",
+          "properties": {},
+          "additionalProperties": {
+            "type": "array",
+            "items": {"type": "string"}
+          }
+        },
+        "history": {
+          "type": "array",
+          "description": "改动记录，新的在前，最多 20 条（#2440）",
+          "items": {
+            "$ref": "#/$defs/history_entry"
+          }
+        },
+        "error": {
+          "type": "string",
+          "description": "可选错误说明"
+        },
+        "now": {
+          "$ref": "#/$defs/now",
+          "description": "领队技能 roles.py now --json 算出的此刻会用谁，原样只留 checked_at、sha256、roles（#2674）。后台算、单独缓存；看板起来后还没算完时不带，POST 的回包不带"
+        },
+        "now_error": {
+          "type": "string",
+          "description": "此刻会用谁读不到时的人话原因（#2674）；有它时不带 now"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "string",
+          "description": "读取领队技能失败原因"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "roles": {
+      "type": "object",
+      "description": "各角色配置详情字典",
+      "properties": {},
+      "additionalProperties": {
+        "$ref": "#/$defs/role_config"
+      }
+    },
+    "mode": {
+      "type": "string",
+      "description": "当前运行模式"
+    },
+    "mode_source": {
+      "type": "string",
+      "description": "模式来源"
+    },
+    "max_working_workers": {
+      "type": "integer",
+      "description": "最大并发工人数"
+    },
+    "max_working_workers_source": {
+      "type": "string",
+      "description": "工人数限制来源"
+    },
+    "sha256": {
+      "type": ["string", "null"],
+      "description": "配置内容哈希"
+    },
+    "fetched_at": {
+      "type": "string",
+      "description": "快照拉取时刻"
+    },
+    "last_modified": {
+      "type": ["string", "null"],
+      "description": "最后修改时刻"
+    },
+    "agents": {
+      "type": "object",
+      "description": "roles.py show 的 agents 原样：{名字: {kind, family, model, effort, effort_levels}}（#2440）",
+      "properties": {},
+      "additionalProperties": {
+        "$ref": "#/$defs/agent_info"
+      }
+    },
+    "model_options": {
+      "type": "object",
+      "description": "可选模型，按 agent 的 kind 分组：该 kind 所有 agent 的模型，加上用该 kind agent 的角色行、by_risk 档的模型；去掉 none 和空值、去重、按字母排（#2440）。页面只从这里给模型下拉",
+      "properties": {},
+      "additionalProperties": {
+        "type": "array",
+        "items": {"type": "string"}
+      }
+    },
+    "history": {
+      "type": "array",
+      "description": "改动记录，新的在前，最多 20 条（#2440）",
+      "items": {
+        "$ref": "#/$defs/history_entry"
+      }
+    },
+    "error": {
+      "type": "string",
+      "description": "读取领队技能失败原因"
+    },
+    "now": {
+      "$ref": "#/$defs/now",
+      "description": "领队技能 roles.py now --json 算出的此刻会用谁，原样只留 checked_at、sha256、roles（#2674）。后台算、单独缓存；看板起来后还没算完时不带，POST 的回包不带"
+    },
+    "now_error": {
+      "type": "string",
+      "description": "此刻会用谁读不到时的人话原因（#2674）；有它时不带 now"
+    }
+  },
+  "$defs": {
+    "now": {
+      "type": "object",
+      "description": "roles.py now --json 的 checked_at、sha256、roles",
+      "required": [
+        "checked_at",
+        "sha256",
+        "roles"
+      ],
+      "properties": {
+        "checked_at": {
+          "type": "string",
+          "description": "算的时刻（ISO，UTC）"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "算的时候本机覆盖文件的哈希，同 sha256"
+        },
+        "roles": {
+          "type": "object",
+          "description": "角色名 → 此刻会用谁",
+          "properties": {},
+          "additionalProperties": {
+            "$ref": "#/$defs/now_role"
+          }
+        }
+      }
+    },
+    "now_role": {
+      "type": "object",
+      "description": "一个角色此刻会用谁；有 by_risk 的再按风险档各给一条",
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "此刻会用的 agent；全都用不了时为 null"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "模型名"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "思考档位"
+        },
+        "pool": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "走账号池时为 account-pool"
+        },
+        "skipped": {
+          "type": "array",
+          "description": "按表里顺序被跳过的候选",
+          "items": {
+            "$ref": "#/$defs/now_skipped"
+          }
+        },
+        "dormant": {
+          "type": "boolean",
+          "description": "派工此刻会因停用拒掉这个角色"
+        },
+        "by_risk": {
+          "type": "object",
+          "description": "按风险档",
+          "properties": {
+            "high": {
+              "$ref": "#/$defs/now_choice"
+            },
+            "normal": {
+              "$ref": "#/$defs/now_choice"
+            },
+            "low": {
+              "$ref": "#/$defs/now_choice"
+            }
+          }
+        }
+      }
+    },
+    "now_choice": {
+      "type": "object",
+      "description": "一条此刻会用谁的结果",
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "此刻会用的 agent；全都用不了时为 null"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "模型名"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "思考档位"
+        },
+        "pool": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "走账号池时为 account-pool"
+        },
+        "skipped": {
+          "type": "array",
+          "description": "按表里顺序被跳过的候选",
+          "items": {
+            "$ref": "#/$defs/now_skipped"
+          }
+        },
+        "dormant": {
+          "type": "boolean",
+          "description": "派工此刻会因停用拒掉这个角色"
+        }
+      }
+    },
+    "now_skipped": {
+      "type": "object",
+      "description": "被跳过的候选",
+      "required": [
+        "agent",
+        "reason"
+      ],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "被跳过的 agent"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "exhausted",
+            "claude-usage"
+          ],
+          "description": "exhausted 额度用完；claude-usage Claude 5 小时用量超过表里的线"
+        },
+        "until": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "额度恢复时刻（ISO），exhausted 带"
+        },
+        "basis": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "判断依据，exhausted 带"
+        },
+        "used_pct": {
+          "type": "number",
+          "description": "已用百分比，claude-usage 带"
+        },
+        "threshold": {
+          "type": "number",
+          "description": "表里的线，claude-usage 带"
+        }
+      }
+    },
+    "agent_info": {
+      "type": "object",
+      "description": "一个 agent 的设置（roles.py show 的 agents 里的一项）",
+      "properties": {
+        "kind": {"type": "string", "description": "agent 种类（claude、codex、agy、grok 等）"},
+        "family": {"type": ["string", "null"], "description": "模型家族"},
+        "model": {"type": ["string", "null"], "description": "模型名；none 表示不指定"},
+        "effort": {"type": ["string", "null"], "description": "思考档位"},
+        "effort_levels": {"type": "array", "description": "可选的思考档位；agy 等不收思考档的为空", "items": {"type": "string"}}
+      }
+    },
+    "history_entry": {
+      "type": "object",
+      "required": ["at", "command"],
+      "properties": {
+        "at": {"type": ["string", "null"], "description": "改动时刻（ISO）"},
+        "command": {"type": "string", "description": "改表时跑的领队命令"}
+      }
+    },
+    "fallback_item": {
+      "type": "object",
+      "required": ["name", "model"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "降级模型别名"
+        },
+        "model": {
+          "type": "string",
+          "description": "降级模型标识"
+        },
+        "effort": {
+          "type": ["string", "null"],
+          "description": "推理努力度"
+        }
+      }
+    },
+    "single_config": {
+      "type": "object",
+      "required": ["model", "source"],
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "模型名"
+        },
+        "effort": {
+          "type": ["string", "null"],
+          "description": "推理努力度"
+        },
+        "fallback": {
+          "type": "array",
+          "description": "降级模型列表",
+          "items": {
+            "$ref": "#/$defs/fallback_item"
+          }
+        },
+        "source": {
+          "type": "string",
+          "description": "配置来源"
+        },
+        "kind": {
+          "type": "string",
+          "description": "类别（如 process）"
+        },
+        "agent": {
+          "type": "string",
+          "description": "这一行用的 agent 名：roles.py show 的 use，relay 为 process（#2440）"
+        }
+      }
+    },
+    "role_config": {
+      "type": "object",
+      "required": ["name", "model", "source"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "角色标识"
+        },
+        "model": {
+          "type": "string",
+          "description": "模型名"
+        },
+        "effort": {
+          "type": ["string", "null"],
+          "description": "推理努力度"
+        },
+        "fallback": {
+          "type": "array",
+          "description": "降级模型列表",
+          "items": {
+            "$ref": "#/$defs/fallback_item"
+          }
+        },
+        "source": {
+          "type": "string",
+          "description": "配置来源"
+        },
+        "kind": {
+          "type": "string",
+          "description": "类别（如 process）"
+        },
+        "agent": {
+          "type": "string",
+          "description": "这一行用的 agent 名：roles.py show 的 use，relay 为 process（#2440）"
+        },
+        "by_risk": {
+          "type": "object",
+          "description": "按风险等级划分的配置",
+          "properties": {
+            "high": {
+              "$ref": "#/$defs/single_config"
+            },
+            "normal": {
+              "$ref": "#/$defs/single_config"
+            },
+            "low": {
+              "$ref": "#/$defs/single_config"
+            }
+          }
+        }
+      }
+    }
+  }
+}

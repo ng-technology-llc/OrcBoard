@@ -1,0 +1,156 @@
+.terminal-dialog-card {
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.terminal-dialog-question {
+  font-size: 17px;
+  font-weight: bold;
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+
+.terminal-dialog-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.terminal-dialog-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font-size: 15px;
+  box-sizing: border-box;
+}
+
+.terminal-dialog-option:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.terminal-dialog-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.terminal-dialog-option-label {
+  font-weight: bold;
+}
+
+.terminal-dialog-option-desc {
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+.terminal-dialog-error {
+  color: #d13438;
+  font-size: 13px;
+  margin-top: 8px;
+}
+
+.terminal-blocked-notice {
+  border: 1px dashed currentColor;
+  border-radius: 8px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.terminal-blocked-text {
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.terminal-blocked-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.btn-goto-terminal,
+.btn-let-lead-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 80px;
+  padding: 0 16px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 15px;
+  box-sizing: border-box;
+}
+
+.btn-goto-terminal:disabled,
+.btn-let-lead-handle:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.terminal-live-container {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* 「领队工作中」只留对话流里那一行（WorkingLine），这里不再重复写（#1371，变体 A9 / B6） */
+.terminal-live-status {
+  display: none;
+}
+
+/* 终端输出：对话里「领队工作中」那一行下面的灰色等宽字，缩进到和领队的话对齐，不画框、不铺底（#1371，变体 B6） */
+.terminal-live-scroll {
+  margin: 0;
+  padding: 0 0 0 40px;
+  height: 240px;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* 15 是 rules.md 的最小字号；12 行 × 1.5 = 270，高于 240 的框，超出的部分在框里滚（B-workbench-227） */
+  font-size: 15px;
+  line-height: 1.5;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 领队工作中的 ✻：慢慢转；系统要求减弱动画时静止（B-workbench-217、B-workbench-221） */
+.lp-activity .mk-ast {
+  display: inline-block;
+  animation: terminal-ast-spin 2s linear infinite;
+}
+
+@keyframes terminal-ast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-activity .mk-ast {
+    animation: none;
+  }
+}

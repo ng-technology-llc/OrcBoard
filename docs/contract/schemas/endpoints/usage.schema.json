@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/usage.schema.json",
+  "title": "/api/usage",
+  "description": "后台采集的 Claude（cswap）与 agy（agy-swap）全部账号用量快照。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "tools",
+    "checked_at",
+    "refreshing",
+    "refresh_ready_at"
+  ],
+  "properties": {
+    "tools": {
+      "type": "array",
+      "description": "本机已安装的工具列表，固定 Claude 在前",
+      "items": {
+        "$ref": "#/$defs/usage_tool"
+      }
+    },
+    "checked_at": {
+      "type": ["number", "null"],
+      "description": "最近一次采集检查时间戳（Unix 秒），未检查时为 null"
+    },
+    "refreshing": {
+      "type": "boolean",
+      "description": "是否正在执行采集或手动刷新"
+    },
+    "refresh_ready_at": {
+      "type": ["number", "null"],
+      "description": "允许下一次手动刷新的时间戳（Unix 秒），未发起过时为 null"
+    }
+  },
+  "$defs": {
+    "usage_tool": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "version",
+        "read_at",
+        "error",
+        "accounts"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["claude", "agy"],
+          "description": "工具标识"
+        },
+        "name": {
+          "type": "string",
+          "enum": ["Claude", "agy"],
+          "description": "工具显示名"
+        },
+        "version": {
+          "type": ["string", "null"],
+          "description": "工具版本号"
+        },
+        "read_at": {
+          "type": ["number", "null"],
+          "description": "最近一次成功读取时间戳（Unix 秒）"
+        },
+        "error": {
+          "type": ["string", "null"],
+          "description": "最近一次读取失败的界面说明；成功时为 null"
+        },
+        "accounts": {
+          "type": "array",
+          "description": "账号列表，按 number 升序排列",
+          "items": {
+            "$ref": "#/$defs/usage_account"
+          }
+        }
+      }
+    },
+    "usage_account": {
+      "type": "object",
+      "required": [
+        "number",
+        "label",
+        "email",
+        "plan",
+        "active",
+        "windows_in_use",
+        "seen_at",
+        "stale",
+        "problem",
+        "disabled",
+        "limited_until",
+        "group_limited_until",
+        "windows"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer",
+          "description": "账号槽位号"
+        },
+        "label": {
+          "type": "string",
+          "description": "账号显示名（有别名且不含 @ 且不等于邮箱时为「<别名> · <邮箱>」，无别名时为「<邮箱>」，都没有时为「账号 <number>」）"
+        },
+        "email": {
+          "type": ["string", "null"],
+          "description": "账号完整邮箱（工具给的原值），未知时为 null"
+        },
+        "plan": {
+          "type": ["string", "null"],
+          "description": "套餐名称（如 Free、Pro、Max 5x），未知时为 null"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "是否为当前激活账号"
+        },
+        "windows_in_use": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "正在使用该账号的运行实例数"
+        },
+        "seen_at": {
+          "type": ["number", "null"],
+          "description": "该账号用量数据采集时刻（Unix 秒），未知时为 null"
+        },
+        "stale": {
+          "type": "boolean",
+          "description": "是否为旧数据或不可用状态"
+        },
+        "problem": {
+          "type": ["string", "null"],
+          "description": "读取异常说明，正常时为 null"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "是否已停用或被隔离"
+        },
+        "limited_until": {
+          "type": ["number", "null"],
+          "description": "限流截止时间戳（Unix 秒），无限流时为 null"
+        },
+        "group_limited_until": {
+          "type": "object",
+          "description": "agy 号按组的限流截止时间戳（键为窗口组名 Gemini、Claude/GPT，值为 Unix 秒），只列被限的组；没有被限的组或 Claude 号为空对象",
+          "properties": {
+            "Gemini": {
+              "type": "number",
+              "description": "Gemini 组限流截止时间戳（Unix 秒）"
+            },
+            "Claude/GPT": {
+              "type": "number",
+              "description": "Claude/GPT 组限流截止时间戳（Unix 秒）"
+            }
+          },
+          "additionalProperties": false
+        },
+        "windows": {
+          "type": "array",
+          "description": "额度窗口列表",
+          "items": {
+            "$ref": "#/$defs/usage_window"
+          }
+        }
+      }
+    },
+    "usage_window": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "group",
+        "used_pct",
+        "resets_at"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "窗口键名"
+        },
+        "label": {
+          "type": "string",
+          "description": "窗口显示标签"
+        },
+        "group": {
+          "type": ["string", "null"],
+          "description": "窗口所属模型分组（如 Gemini、Claude/GPT），无分组时为 null"
+        },
+        "used_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "已用百分比（0–100）"
+        },
+        "resets_at": {
+          "type": ["number", "null"],
+          "description": "窗口重置时间戳（Unix 秒），未知时为 null"
+        }
+      }
+    }
+  }
+}

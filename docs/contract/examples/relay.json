@@ -1,0 +1,36 @@
+{
+  "valid": [
+    {"value": {"step": "waiting_review", "pid": 4242, "workers": {"implement": {"name": "ab-x602", "pane": "wP:pA1", "model": "m", "account": 1},
+      "review": {"name": "ab-r602", "pane": "wP:pB2"}}, "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z", "events": []},
+      "pr": 610, "head": "0000000000000000000000000000000000000000", "round": 1}},
+    {"value": {"step": "merged", "pid": 4242, "workers": {"implement": "ab-x602"},
+      "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00+00:00", "merged_at": "2026-11-12T12:00:00+00:00"}}},
+    {"expect": "warn", "value": {"step": "waiting_ci_somewhere_new", "pid": 4242, "workers": {},
+      "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z"}}},
+    {"expect": "warn", "value": {"step": "waiting_review", "pid": 4242}},
+    {"value": {"step": "woken", "pid": 4242, "workers": {}, "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z",
+      "wakes": [{"woken_at": "2026-11-12T10:30:00Z", "resumed_at": "2026-11-12T10:40:00Z", "reason": "checks-failed"},
+                {"woken_at": "2026-11-12T11:00:00Z", "resumed_at": null, "reason": "awaiting-approval"}],
+      "events": [{"event": "wake", "timestamp": "2026-11-12T11:00:00Z", "reason": "awaiting-approval", "detail": "PR #610"}]}}},
+    {"value": {"step": "waiting_implementer", "pid": 4242, "workers": {}, "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z"},
+      "capacity_wait": {"role": "implement", "since": "2026-11-12T10:05:00Z", "detail": "busy: capacity 8/8"}}},
+    {"expect": "warn", "value": {"step": "woken", "pid": 4242, "workers": {}, "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z",
+      "wakes": [{"woken_at": "2026-11-12T11:00:00Z", "resumed_at": null, "reason": "some-new-reason"}]}}},
+    {"expect": "warn", "value": {"step": "merged", "pid": 4242, "workers": {}, "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z"}}}
+  ],
+  "invalid": [
+    {"path": "$.step", "value": {"step": ["waiting_review"], "pid": 1, "workers": {}, "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z"}}},
+    {"path": "$.step", "value": {"pid": 1}},
+    {"path": "$.pid", "value": {"step": "waiting_review", "pid": "4242"}},
+    {"path": "$.pid", "value": {"step": "waiting_review"}},
+    {"path": "$.workers.review.pane", "value": {"step": "waiting_review", "pid": 1, "workers": {"review": {"pane": ["wP:pB2"], "name": "ab-r1"}},
+      "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z"}}},
+    {"expect": "warn", "path": "$.stage_times.first_implement_dispatched_at", "value": {"step": "waiting_review", "pid": 1, "workers": {},
+      "stage_times": {"first_implement_dispatched_at": "2026-11-12 10:00"}}},
+    {"expect": "warn", "path": "$.step", "value": {"step": "paused", "pid": 1, "workers": {}, "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z"}}},
+    {"expect": "warn", "path": "$.stage_times.wakes[0].reason", "value": {"step": "woken", "pid": 1, "workers": {},
+      "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z", "wakes": [{"woken_at": "2026-11-12T11:00:00Z", "reason": "paused"}]}}},
+    {"expect": "warn", "path": "$.capacity_wait", "value": {"step": "waiting_implementer", "pid": 1, "workers": {},
+      "stage_times": {"first_implement_dispatched_at": "2026-11-12T10:00:00Z"}, "capacity_wait": "implement"}}
+  ]
+}

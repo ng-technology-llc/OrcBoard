@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/brief.schema.json",
+  "title": "/api/brief",
+  "description": "请求重新排队生成指定领队窗格的进展简报。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "since"
+  ],
+  "properties": {
+    "since": {
+      "type": ["number", "string", "null"],
+      "description": "简报重置时刻或起点时间戳"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "pane"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "description": "领队终端窗格标识符"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

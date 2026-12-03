@@ -1,0 +1,76 @@
+/* 「已完成，待关闭」折开后的关窗：原位确认，Esc 收起，结果一行（2.1 工人栏、2.0 破坏性操作） */
+.wk-close {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 0;
+  min-width: 0;
+}
+
+.wk-close-btn {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--ink, #141312);
+  font: inherit;
+  font-size: 15px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.wk-close-btn:disabled {
+  color: var(--ink-2, #4d4943);
+  text-decoration: none;
+  cursor: default;
+}
+
+.wk-close-reason,
+.wk-close-msg,
+.wk-close-error,
+.wk-close-done {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-2, #4d4943);
+}
+
+.wk-close-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-strong, #c9c5bc);
+  border-radius: 8px;
+  background: var(--wash, #f4f3ef);
+}
+
+.wk-close-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wk-close-yes,
+.wk-close-no {
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.wk-close-yes {
+  border: 1px solid var(--red, #be2a14);
+  background: var(--red, #be2a14);
+  color: var(--on-ink, #ffffff);
+  font-weight: 600;
+}
+
+.wk-close-no {
+  border: 1px solid var(--rule-strong, #c9c5bc);
+  background: var(--paper, #ffffff);
+  color: var(--ink, #141312);
+}

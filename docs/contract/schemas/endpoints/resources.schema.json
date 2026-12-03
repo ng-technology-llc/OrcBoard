@@ -1,0 +1,428 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/resources.schema.json",
+  "title": "/api/resources",
+  "description": "闲置资源扫描、磁盘占用统计与清理执行状态。server.py 产出，页面只读。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "state",
+    "checked_at",
+    "items",
+    "unchecked",
+    "storage_totals",
+    "error",
+    "audit_seconds",
+    "audit_stages",
+    "clean"
+  ],
+  "properties": {
+    "state": {
+      "type": "string",
+      "enum": ["idle", "ready", "running", "waiting", "cleaning", "done", "error", "unknown"],
+      "description": "资源扫描与清理调度器状态"
+    },
+    "checked_at": {
+      "type": ["number", "null"],
+      "description": "扫描完成时间戳"
+    },
+    "items": {
+      "type": "array",
+      "description": "资产项明细列表",
+      "items": {
+        "$ref": "#/$defs/resource_item"
+      }
+    },
+    "unchecked": {
+      "type": "array",
+      "description": "因依赖缺失或错误未完成扫描的类别",
+      "items": {
+        "$ref": "#/$defs/unchecked_item"
+      }
+    },
+    "storage_totals": {
+      "type": "array",
+      "description": "各类别存储统计汇总",
+      "items": {
+        "$ref": "#/$defs/storage_total_item"
+      }
+    },
+    "error": {
+      "type": "string",
+      "description": "错误说明"
+    },
+    "audit_seconds": {
+      "type": ["number", "null"],
+      "description": "审计扫描耗时"
+    },
+    "audit_stages": {
+      "type": ["array", "null"],
+      "description": "扫描各阶段耗时拆解",
+      "items": {
+        "$ref": "#/$defs/audit_stage_item"
+      }
+    },
+    "clean": {
+      "type": ["object", "null"],
+      "description": "当前或上次清理任务进度与结果",
+      "properties": {
+        "started_at": {
+          "type": "number",
+          "description": "清理启动时间"
+        },
+        "step": {
+          "type": "string",
+          "description": "当前步骤"
+        },
+        "ids": {
+          "type": "array",
+          "description": "计划清理的资产 ID 清单",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": {"type": "string"},
+              "project": {"type": "string"},
+              "name": {"type": "string"}
+            }
+          }
+        },
+        "results": {
+          "type": "array",
+          "description": "清理结果记录",
+          "items": {
+            "type": "object",
+            "required": ["id", "ok", "message"],
+            "properties": {
+              "id": {"type": "string"},
+              "project": {"type": "string"},
+              "name": {"type": "string"},
+              "ok": {"type": "boolean"},
+              "message": {"type": "string"}
+            }
+          }
+        },
+        "finished_at": {
+          "type": ["number", "null"],
+          "description": "完成时间"
+        },
+        "current": {
+          "type": ["string", "null"],
+          "description": "当前正在处理的项"
+        },
+        "log_path": {
+          "type": "string",
+          "description": "清理日志文件绝对路径"
+        }
+      }
+    },
+    "check_id": {
+      "type": ["string", "null"],
+      "description": "当前批次检查 ID"
+    },
+    "board_keep_only": {
+      "type": ["integer", "null"],
+      "description": "由看板保护保留的条目数"
+    },
+    "ready": {
+      "type": ["object", "null"],
+      "description": "可直接安全清理的资源概览",
+      "properties": {
+        "items": {
+          "type": "integer",
+          "description": "可清理资产项数"
+        },
+        "issues": {
+          "type": "integer",
+          "description": "涉及工单数"
+        },
+        "earliest": {
+          "type": ["number", "null"],
+          "description": "最早一条空闲时间戳"
+        }
+      }
+    },
+    "clean_log_path": {
+      "type": ["string", "null"],
+      "description": "清理日志路径"
+    },
+    "decide_count": {
+      "type": "integer",
+      "description": "待你决定（cleanable 为 choose）的项数，后端只算这一次；/api/board 的 resources_decide 是同一个数（#2025）。检查过一次后才有"
+    },
+    "auto_clean": {
+      "type": "object",
+      "description": "看板在后台检查后自己清理确定安全的项（#2025）：状态、间隔和最近 7 天清了什么。检查过一次后才有",
+      "required": ["enabled", "paused_reason", "interval_seconds", "last_run_at", "next_run_at", "recent",
+                   "never_touches", "log_path"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "这个看板会不会自动清理：只读实例为 false"
+        },
+        "paused_reason": {
+          "type": ["string", "null"],
+          "description": "自动清理暂停的原因（领队技能版本不够、auto-clean.off、保留名单读不出、动手失败等），没有暂停时为 null"
+        },
+        "interval_seconds": {
+          "type": "integer",
+          "description": "当前后台检查的间隔秒数（平时 7200，gh 调用过多后 14400）"
+        },
+        "last_run_at": {
+          "type": ["number", "null"],
+          "description": "上次自动清理（含暂停或没有可清项的一轮）的时间戳，从没跑过时为 null"
+        },
+        "next_run_at": {
+          "type": ["number", "null"],
+          "description": "下次后台检查（以及其后的自动清理）的大约时间戳"
+        },
+        "recent": {
+          "type": "array",
+          "description": "最近 7 天自动清理过的逐项，读自 clean.jsonl 里 trigger 为 auto 的结果行，按时间倒序，最多 500 项",
+          "items": {
+            "$ref": "#/$defs/auto_clean_entry"
+          }
+        },
+        "never_touches": {
+          "type": "string",
+          "description": "自动清理从不动的东西，一句话"
+        },
+        "log_path": {
+          "type": "string",
+          "description": "清理记录文件 clean.jsonl 的绝对路径"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "auto_clean_entry": {
+      "type": "object",
+      "required": ["at", "id", "name", "object", "ok", "does", "recover", "message"],
+      "properties": {
+        "at": {
+          "type": "string",
+          "description": "这一项清理结果的时刻（clean.jsonl 的 time，ISO 8601）"
+        },
+        "id": {
+          "type": "string",
+          "description": "清单里的 id"
+        },
+        "name": {
+          "type": "string",
+          "description": "名字（工人名、目录、pid 或窗格）"
+        },
+        "object": {
+          "type": "string",
+          "description": "种类：worktree、worker、terminal、process"
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "是否清理成功"
+        },
+        "does": {
+          "type": ["string", "null"],
+          "description": "做了什么，和面板上那一行写的一样"
+        },
+        "recover": {
+          "type": ["string", "null"],
+          "description": "怎么找回，和面板上那一行写的一样"
+        },
+        "message": {
+          "type": "string",
+          "description": "清理结果的说明"
+        }
+      }
+    },
+    "resource_item": {
+      "type": "object",
+      "required": [
+        "id",
+        "group",
+        "object",
+        "project",
+        "name",
+        "workspace",
+        "status",
+        "issue",
+        "evidence",
+        "cwd",
+        "pane",
+        "size",
+        "stalled",
+        "reason",
+        "cleanable"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "资源唯一 ID"
+        },
+        "group": {
+          "type": "string",
+          "enum": ["reclaim", "in_use", "in-use", "unsure"],
+          "description": "资产状态分组"
+        },
+        "object": {
+          "type": "string",
+          "description": "资源种类（terminal、worktree 等）"
+        },
+        "project": {
+          "type": "string",
+          "description": "所属项目"
+        },
+        "name": {
+          "type": "string",
+          "description": "资源名称"
+        },
+        "workspace": {
+          "type": "string",
+          "description": "工作区"
+        },
+        "status": {
+          "type": "string",
+          "description": "状态"
+        },
+        "issue": {
+          "type": "string",
+          "description": "关联工单"
+        },
+        "evidence": {
+          "type": "string",
+          "description": "证据类型"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "工作目录"
+        },
+        "pane": {
+          "type": "string",
+          "description": "窗格 ID"
+        },
+        "size": {
+          "type": "string",
+          "description": "占用体积大小"
+        },
+        "stalled": {
+          "type": "boolean",
+          "description": "是否失联挂起"
+        },
+        "reason": {
+          "type": "string",
+          "description": "判定原因"
+        },
+        "cleanable": {
+          "type": "string",
+          "description": "可清理性等级（如 auto、manual）"
+        },
+        "tab": {
+          "type": "string",
+          "description": "标签页 ID"
+        },
+        "idle": {
+          "type": "string",
+          "description": "空闲时长文字"
+        },
+        "close": {
+          "type": "string",
+          "description": "清理时操作（如 window、worktree）"
+        },
+        "branch": {
+          "type": "string",
+          "description": "分支名"
+        },
+        "ahead_head": {
+          "type": "string",
+          "description": "领先 HEAD 提交"
+        },
+        "commits": {
+          "type": "array",
+          "description": "提交记录列表",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cause": {
+          "type": "string",
+          "description": "挂起原因"
+        },
+        "ignored": {
+          "type": "array",
+          "description": "未跟踪忽略文件列表",
+          "items": {
+            "type": "string"
+          }
+        },
+        "on_branch": {
+          "type": "boolean",
+          "description": "所在分支状态"
+        },
+        "title": {
+          "type": "string",
+          "description": "标题"
+        },
+        "allow_extra_merge": {
+          "type": "boolean",
+          "description": "额外合并允许标志"
+        },
+        "does": {
+          "type": "string",
+          "description": "点下去做什么，一句话，由后端 resources_text.py 唯一生成，页面原样显示；只有带按钮（可直接清理、无法自动判断）的项才有（#2023）"
+        },
+        "recover": {
+          "type": "string",
+          "description": "怎么找回，或写明找不回什么，一句话，由后端 resources_text.py 唯一生成，页面原样显示；clean.jsonl 记同一句（#2023）"
+        }
+      }
+    },
+    "unchecked_item": {
+      "type": "object",
+      "required": ["line", "reason"],
+      "properties": {
+        "line": {
+          "type": "string",
+          "description": "跳过检查的行或原因"
+        },
+        "reason": {
+          "type": "string",
+          "description": "详细说明"
+        }
+      }
+    },
+    "storage_total_item": {
+      "type": "object",
+      "required": ["object", "count", "unused", "size"],
+      "properties": {
+        "object": {
+          "type": "string",
+          "description": "资产类别"
+        },
+        "count": {
+          "type": ["string", "integer"],
+          "description": "总数"
+        },
+        "unused": {
+          "type": ["string", "integer"],
+          "description": "闲置数"
+        },
+        "size": {
+          "type": "string",
+          "description": "总空间大小"
+        }
+      }
+    },
+    "audit_stage_item": {
+      "type": "object",
+      "required": ["stage", "seconds"],
+      "properties": {
+        "stage": {
+          "type": "string",
+          "description": "阶段名"
+        },
+        "seconds": {
+          "type": "number",
+          "description": "阶段耗用秒数"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,115 @@
+@import '../../styles/tokens.css';
+
+/* tags.css: 角色标签与模型名称部件样式 */
+
+/* ── 角色标签 (.rtag) ── */
+.rtag {
+  display: inline-block;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-size: var(--fs-meta, 15px);
+  line-height: 1.3;
+  font-weight: 500;
+  font-family: var(--sans);
+  white-space: nowrap;
+  vertical-align: middle;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+
+/* 领队角色：全站唯一实心底色标签，深色底、反色文字 */
+.rtag.lead {
+  background-color: var(--ink);
+  color: var(--paper);
+  border-color: transparent;
+}
+
+/* 工人角色：透明底、边框、辅助中性灰文字 */
+.rtag.worker {
+  background-color: transparent;
+  border-color: var(--rule-strong, var(--ink-2));
+  color: var(--ink-2);
+}
+
+/* 评审角色：透明底、边框、辅助中性灰文字 */
+.rtag.reviewer {
+  background-color: transparent;
+  border-color: var(--rule-strong, var(--ink-2));
+  color: var(--ink-2);
+}
+
+/* ── 模型名称 (.mdl) ── */
+.mdl {
+  display: inline-block;
+  font-weight: 500;
+  font-size: var(--fs-meta, 15px);
+  line-height: 1.3;
+  font-family: var(--sans);
+  color: var(--ink-2);
+  background-color: transparent;
+  white-space: nowrap;
+  text-decoration: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+
+/* 家族色值映射规则（tokens.css 规范全部指向 --ink-2） */
+.mdl[data-family="claude"][data-tier="default"] { color: var(--mdl-claude-default, var(--ink-2)); }
+.mdl[data-family="claude"][data-tier="opus"] { color: var(--mdl-claude-opus, var(--ink-2)); }
+.mdl[data-family="claude"][data-tier="sonnet"] { color: var(--mdl-claude-sonnet, var(--ink-2)); }
+.mdl[data-family="claude"][data-tier="fable"] { color: var(--mdl-claude-fable, var(--ink-2)); }
+.mdl[data-family="claude"][data-tier="haiku"] { color: var(--mdl-claude-haiku, var(--ink-2)); }
+
+.mdl[data-family="gemini"][data-tier="default"] { color: var(--mdl-gemini-default, var(--ink-2)); }
+.mdl[data-family="gemini"][data-tier="high"] { color: var(--mdl-gemini-high, var(--ink-2)); }
+.mdl[data-family="gemini"][data-tier="low"] { color: var(--mdl-gemini-low, var(--ink-2)); }
+
+.mdl[data-family="codex"][data-tier="default"] { color: var(--mdl-codex-default, var(--ink-2)); }
+.mdl[data-family="codex"][data-tier="deepseek"] { color: var(--mdl-codex-deepseek, var(--ink-2)); }
+
+.mdl[data-family="cursor"][data-tier="default"] { color: var(--mdl-cursor-default, var(--ink-2)); }
+
+/* ── 机器名标签 (.mtag，#2616) ── */
+/* 远程 agent 名字后面的机器名：圆角描边、灰字，和角色标签（方角）区分开；窄屏放不下时省略号截断，名字不让位 */
+.mtag {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  border: 1px solid var(--rule-strong, var(--ink-2));
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: var(--fs-meta, 15px);
+  line-height: 1.3;
+  font-weight: 400;
+  font-family: var(--sans);
+  color: var(--ink-2);
+  background-color: transparent;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+
+/* 所在机器连不上：标签变灰、边改虚线 */
+.mtag[data-offline="true"] {
+  color: var(--ink-3);
+  border-style: dashed;
+}
+
+/* 名字 + 机器名标签包成一段（首页工人行、工单行用）：这一段不折行，名字不让位，放不下时标签省略号截断 */
+.mtag-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.mtag-group > :not(.mtag) {
+  flex: none;
+}

@@ -1,0 +1,50 @@
+@import '../../../styles/tokens.css';
+@import '../../../parts/tags/tags.css';
+
+/* 项目页角色与模型标签样式 */
+
+.project-tags-container {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-family: var(--sans);
+  color: var(--ink);
+  background-color: var(--paper);
+}
+
+.project-lead-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lead-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-title, 17px);
+  font-weight: 600;
+}
+
+.lead-who .rtag.lead {
+  background-color: var(--ink);
+  color: var(--paper);
+  border: 1px solid transparent;
+}
+
+/* 阶段标签基础外形规范 (B-project-611) */
+.stage-pill {
+  display: inline-block;
+  border: 1px solid var(--rule-strong, var(--ink-2));
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-size: var(--fs-meta, 15px);
+  line-height: 1.3;
+  font-weight: 500;
+  font-family: var(--sans);
+  background-color: transparent;
+  color: var(--ink-2);
+  box-sizing: border-box;
+  white-space: nowrap;
+}

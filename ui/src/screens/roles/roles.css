@@ -1,0 +1,400 @@
+/* 「角色与模型」页样式（S22 / #2441）。颜色只用 tokens.css 的变量。
+   #1664 起照样稿 A（#1621 方案 1、2.7「角色与模型」）：角色表是白底分组列表 .group / .group-row
+   （styles/surfaces.css），一个角色一行；内容一栏最宽 720 居中，内容之间不画线。
+   字只用四档（28 / 20 / 17 / 15），字重只用 400、600。 */
+
+.roles-page {
+  box-sizing: border-box;
+  max-width: calc(720px + 2 * var(--gutter, 16px));
+  min-width: 0;
+  margin: 0 auto;
+  padding: var(--sp-4, 16px) var(--gutter, 16px) var(--sp-8, 48px);
+  color: var(--ink);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+/* 窄于 1024：外壳已经留了 16 的页边，这页不再另加左右边（同成果、工单） */
+@media (max-width: 1023px) {
+  .roles-page {
+    max-width: 720px;
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+/* 宽屏（#1957）：页头顶离窗口顶 16 由外壳给，本页最上面不再另加上内边距；页头到第一块 12。
+   页头只在 ≥1024 画（<1024 部件什么都不画），所以下面两条不影响窄屏。 */
+@media (min-width: 1024px) {
+  .roles-page {
+    padding-top: 0;
+  }
+  .roles-page > .page-head + * {
+    margin-top: var(--sp-3, 12px);
+  }
+}
+
+.roles-desc,
+.roles-meta,
+.roles-foot,
+.roles-notice,
+.roles-banner,
+.roles-error-only {
+  margin: var(--sp-1, 4px) 0 0;
+  max-width: var(--measure, 40em);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  overflow-wrap: anywhere;
+}
+
+.roles-desc,
+.roles-meta,
+.roles-foot,
+.roles-notice {
+  color: var(--ink-2);
+}
+
+/* 出了问题没人在管：琥珀字和记号（状态五档 ▲） */
+.roles-banner,
+.roles-error-only {
+  color: var(--amber);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+/* 页头到第一块 12 */
+.roles-list {
+  margin-top: var(--sp-3, 12px);
+}
+
+/* 角色行本身不是整行按钮：不显示手形、按下不变底色 */
+.roles-item {
+  cursor: default;
+}
+.roles-item:active {
+  background: transparent;
+}
+
+.roles-item--editable {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-2, 8px);
+}
+
+.roles-item__title {
+  flex: none;
+  font-weight: var(--w-normal);
+  white-space: nowrap;
+}
+
+/* 第二行：模型和思考档，15 灰 */
+.roles-item__model {
+  display: block;
+}
+
+/* 三档风险明细（只读）：第二行起一档一行，不画竖线 */
+.roles-risks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roles-risk {
+  margin: 0;
+}
+
+/* 一组格子（#2676）：宽屏角色名（或档名）一列 120，右边三列；窄屏角色名一行，格子两列、用谁占满一行 */
+.roles-line {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  column-gap: var(--sp-3, 12px);
+  min-width: 0;
+}
+
+/* 角色名、档名和第一行下拉上下居中对齐：让出格名一行（21）和间距 4，再居中到 44 高里 */
+.roles-line > .roles-item__title {
+  padding-top: 34px;
+}
+
+.roles-line__caption {
+  padding-top: 36px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.roles-risks-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4, 16px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roles-cells {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2, 8px);
+  min-width: 0;
+}
+
+.roles-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1, 4px);
+  min-width: 0;
+}
+
+.roles-cell__name {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.roles-select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 44px;
+  height: var(--hit, 44px);
+  padding: 0 var(--sp-3, 12px);
+  border: 0 solid var(--ink);
+  border-radius: var(--r-control, 16px);
+  background: var(--fill);
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  cursor: pointer;
+}
+
+.roles-select:disabled {
+  background: var(--fill-3);
+  color: var(--ink-2);
+  cursor: default;
+}
+
+/* 没有思考档可选：只写文字，和下拉同高 */
+.roles-effort-text {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: var(--hit, 44px);
+  padding: 0 var(--sp-3, 12px);
+  border: 0 solid var(--ink);
+  border-radius: var(--r-control, 16px);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+/* 改过的格子：2 的边，左右内边距让出边的宽，字不移位 */
+.roles-select--changed,
+.roles-effort-text--changed {
+  padding: 0 10px;
+  border-width: 2px;
+}
+
+/* 备用不能用下拉写：占满一行，只写现在的备用 */
+.roles-cells__fixed {
+  grid-column: 1 / -1;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* 此刻会用谁（#2677）：在这组格子下面占满一行，长原因自动换行 */
+.roles-now {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.roles-now--amber {
+  color: var(--amber);
+}
+
+.roles-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+}
+
+.roles-local {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.roles-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  padding: 0 var(--sp-3, 12px);
+  border: 0;
+  border-radius: var(--r-control, 16px);
+  background: var(--fill);
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.roles-btn--primary {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.roles-btn:disabled {
+  background: var(--fill-3);
+  color: var(--ink-2);
+  cursor: default;
+}
+
+/* 应用栏（#2676）：有改动才有，贴在页底；在角色表之上、外壳的导航（500）之下 */
+.roles-apply {
+  position: sticky;
+  bottom: var(--sp-4, 16px);
+  z-index: 10;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2, 8px) var(--sp-3, 12px);
+  margin-top: var(--sp-4, 16px);
+  padding: var(--sp-3, 12px) var(--sp-4, 16px);
+  border-radius: var(--r-card, 24px);
+  background: var(--surface);
+  box-shadow: var(--shadow-bar);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+
+.roles-apply__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.roles-apply__error {
+  margin: 0;
+  color: var(--amber);
+}
+
+.roles-apply__actions {
+  display: flex;
+  flex: none;
+  gap: var(--sp-2, 8px);
+}
+
+@media (max-width: 1023px) {
+  .roles-line {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--sp-2, 8px);
+  }
+
+  .roles-line > .roles-item__title,
+  .roles-line__caption {
+    padding-top: 0;
+  }
+
+  .roles-cells {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .roles-cell--agent {
+    grid-column: 1 / -1;
+  }
+
+  /* 滚动容器 #main-content 的下内边距已经让出底部导航再加 16（shell.css），吸底从内边距里面算，这里不再让 */
+  .roles-apply {
+    bottom: 0;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .roles-apply__actions .roles-btn {
+    flex: 1 1 0;
+  }
+}
+
+/* 改动记录：在角色表下面 24，卡片样式同 .group */
+.roles-history {
+  margin-top: var(--sp-6, 24px);
+}
+
+.roles-history__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roles-history__item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-1, 4px);
+  cursor: default;
+}
+.roles-history__item:active {
+  background: transparent;
+}
+
+.roles-history__at {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.roles-history__cmd {
+  display: block;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.roles-history__more {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  padding: 10px var(--sp-4, 16px);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-normal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.roles-history__more:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+
+.roles-history__more:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.roles-foot {
+  margin-top: var(--sp-6, 24px);
+}

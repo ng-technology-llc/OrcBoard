@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/board-query.schema.json",
+  "title": "/api/board 查询参数",
+  "description": "看板主接口 /api/board 的查询参数格式说明。支持 epoch 秒数或 ISO 8601 时间戳。",
+  "x-contract-version": 1,
+  "type": "object",
+  "properties": {
+    "since": {
+      "type": "string",
+      "description": "起始时刻：epoch 秒（1-11位整数，可带小数）或 ISO 8601 字符串",
+      "anyOf": [
+        {
+          "pattern": "^[0-9]{1,11}(\\.[0-9]+)?$",
+          "description": "Epoch 秒数（1-11 位数字，可选带小数），拒绝 13 位毫秒数"
+        },
+        {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?$",
+          "description": "ISO 8601 时间戳"
+        }
+      ]
+    }
+  }
+}

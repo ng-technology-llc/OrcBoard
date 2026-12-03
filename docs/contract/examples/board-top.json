@@ -1,0 +1,2231 @@
+{
+  "valid": [
+    {
+      "value": {
+        "board": {
+          "summary": {
+            "need": 1,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 1,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w1",
+              "label": "orcboard",
+              "name": "看板",
+              "number": 1,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          },
+                          {
+                            "name": "ab-x103",
+                            "role": "评审",
+                            "model": "Sonnet 5.5",
+                            "status": "结束"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "检查中"
+                ],
+                "has_live_work": true,
+                "between_rounds": true,
+                "unknown": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w2",
+              "label": "empty-proj",
+              "name": "空项目",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": null,
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 0,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": null,
+              "lead_conflict": [],
+              "repo": null,
+              "done_log": [],
+              "done": null,
+              "total": null,
+              "batch": {},
+              "summary": "",
+              "inferred_seconds": null,
+              "seen_seconds": null,
+              "quiet": true,
+              "last_activity_at": null,
+              "requests": null
+            },
+            {
+              "id": "w3",
+              "label": "orcboard",
+              "name": "看门人报警项目",
+              "number": 3,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          },
+                          {
+                            "name": "ab-x103",
+                            "role": "评审",
+                            "model": "Sonnet 5.5",
+                            "status": "结束"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103",
+                        "relay_wait": "queued"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "reported",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "看门程序报错：进程停止"
+                ],
+                "has_live_work": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w4",
+              "label": "orcboard",
+              "name": "看门人停止项目",
+              "number": 4,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ],
+                        "relay_wait": null
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          },
+                          {
+                            "name": "ab-x103",
+                            "role": "评审",
+                            "model": "Sonnet 5.5",
+                            "status": "结束"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "stopped",
+                "last_scan_at": "2026-11-16T07:00:00Z",
+                "reported": [],
+                "has_live_work": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w5",
+              "label": "orcboard",
+              "name": "看门人未知项目",
+              "number": 5,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          },
+                          {
+                            "name": "ab-x103",
+                            "role": "评审",
+                            "model": "Sonnet 5.5",
+                            "status": "结束"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "unknown",
+                "last_scan_at": null,
+                "reported": [],
+                "has_live_work": false,
+                "unknown": true
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            }
+          ],
+          "idle": [
+            "w1:p2"
+          ],
+          "workspace_labels": {
+            "w1": "orcboard",
+            "w2": "empty-proj"
+          },
+          "workspace_names": {
+            "w1": "看板",
+            "w2": "空项目"
+          }
+        },
+        "ui_version": 1,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 10.0,
+        "collected_seconds": 10.0,
+        "started_seconds": 100.0,
+        "done_since": null,
+        "error": null,
+        "error_type": null,
+        "herdr_state": "running",
+        "infer": {
+          "running": false,
+          "error": null,
+          "brief_running": false,
+          "brief_error": null
+        }
+      },
+      "description": "完整看板顶层数据，覆盖所有可选字段与各类枚举值"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.board.projects[0].watchdog.state",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 1,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 1,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w1",
+              "label": "orcboard",
+              "name": "看板",
+              "number": 1,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "crashed",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "检查中"
+                ],
+                "has_live_work": true,
+                "between_rounds": true,
+                "unknown": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w2",
+              "label": "empty-proj",
+              "name": "空项目",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": null,
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 0,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": null,
+              "lead_conflict": [],
+              "repo": null,
+              "done_log": [],
+              "done": null,
+              "total": null,
+              "batch": {},
+              "summary": "",
+              "inferred_seconds": null,
+              "seen_seconds": null,
+              "quiet": true,
+              "last_activity_at": null,
+              "requests": null
+            }
+          ],
+          "idle": [
+            "w1:p2"
+          ],
+          "workspace_labels": {
+            "w1": "orcboard",
+            "w2": "empty-proj"
+          },
+          "workspace_names": {
+            "w1": "看板",
+            "w2": "空项目"
+          }
+        },
+        "ui_version": 1,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 10.0,
+        "collected_seconds": 10.0,
+        "started_seconds": 100.0,
+        "done_since": null,
+        "error": null,
+        "error_type": null,
+        "herdr_state": "running",
+        "infer": {
+          "running": false,
+          "error": null,
+          "brief_running": false,
+          "brief_error": null
+        }
+      },
+      "description": "watchdog.state 取值非法（crashed 不在枚举 running/reported/stopped/unknown 中）"
+    },
+    {
+      "path": "$.board.projects[0].glance.groups.unknown_group（键名）",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 1,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 1,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w1",
+              "label": "orcboard",
+              "name": "看板",
+              "number": 1,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "unknown_group": {
+                    "items": [],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "检查中"
+                ],
+                "has_live_work": true,
+                "between_rounds": true,
+                "unknown": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w2",
+              "label": "empty-proj",
+              "name": "空项目",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": null,
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 0,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": null,
+              "lead_conflict": [],
+              "repo": null,
+              "done_log": [],
+              "done": null,
+              "total": null,
+              "batch": {},
+              "summary": "",
+              "inferred_seconds": null,
+              "seen_seconds": null,
+              "quiet": true,
+              "last_activity_at": null,
+              "requests": null
+            }
+          ],
+          "idle": [
+            "w1:p2"
+          ],
+          "workspace_labels": {
+            "w1": "orcboard",
+            "w2": "empty-proj"
+          },
+          "workspace_names": {
+            "w1": "看板",
+            "w2": "空项目"
+          }
+        },
+        "ui_version": 1,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 10.0,
+        "collected_seconds": 10.0,
+        "started_seconds": 100.0,
+        "done_since": null,
+        "error": null,
+        "error_type": null,
+        "herdr_state": "running",
+        "infer": {
+          "running": false,
+          "error": null,
+          "brief_running": false,
+          "brief_error": null
+        }
+      },
+      "description": "glance.groups 包含未在枚举中的组名 unknown_group"
+    },
+    {
+      "path": "$.board.summary.need",
+      "value": {
+        "board": {
+          "summary": {
+            "need": "five",
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 1,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w1",
+              "label": "orcboard",
+              "name": "看板",
+              "number": 1,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "检查中"
+                ],
+                "has_live_work": true,
+                "between_rounds": true,
+                "unknown": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w2",
+              "label": "empty-proj",
+              "name": "空项目",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": null,
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 0,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": null,
+              "lead_conflict": [],
+              "repo": null,
+              "done_log": [],
+              "done": null,
+              "total": null,
+              "batch": {},
+              "summary": "",
+              "inferred_seconds": null,
+              "seen_seconds": null,
+              "quiet": true,
+              "last_activity_at": null,
+              "requests": null
+            }
+          ],
+          "idle": [
+            "w1:p2"
+          ],
+          "workspace_labels": {
+            "w1": "orcboard",
+            "w2": "empty-proj"
+          },
+          "workspace_names": {
+            "w1": "看板",
+            "w2": "空项目"
+          }
+        },
+        "ui_version": 1,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 10.0,
+        "collected_seconds": 10.0,
+        "started_seconds": 100.0,
+        "done_since": null,
+        "error": null,
+        "error_type": null,
+        "herdr_state": "running",
+        "infer": {
+          "running": false,
+          "error": null,
+          "brief_running": false,
+          "brief_error": null
+        }
+      },
+      "description": "summary.need 类型非法（字符串 five 而非整数）"
+    },
+    {
+      "path": "$.board.projects[0].glance.groups.doing.items[0].windows[0].status",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 1,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 1,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w1",
+              "label": "orcboard",
+              "name": "看板",
+              "number": 1,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "paused"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "检查中"
+                ],
+                "has_live_work": true,
+                "between_rounds": true,
+                "unknown": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w2",
+              "label": "empty-proj",
+              "name": "空项目",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": null,
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 0,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": null,
+              "lead_conflict": [],
+              "repo": null,
+              "done_log": [],
+              "done": null,
+              "total": null,
+              "batch": {},
+              "summary": "",
+              "inferred_seconds": null,
+              "seen_seconds": null,
+              "quiet": true,
+              "last_activity_at": null,
+              "requests": null
+            }
+          ],
+          "idle": [
+            "w1:p2"
+          ],
+          "workspace_labels": {
+            "w1": "orcboard",
+            "w2": "empty-proj"
+          },
+          "workspace_names": {
+            "w1": "看板",
+            "w2": "空项目"
+          }
+        },
+        "ui_version": 1,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 10.0,
+        "collected_seconds": 10.0,
+        "started_seconds": 100.0,
+        "done_since": null,
+        "error": null,
+        "error_type": null,
+        "herdr_state": "running",
+        "infer": {
+          "running": false,
+          "error": null,
+          "brief_running": false,
+          "brief_error": null
+        }
+      },
+      "description": "glance 窗口状态 status 取值非法（paused 不在枚举 正在进行/结束 中）"
+    },
+    {
+      "path": "$.board.projects[0].glance.groups.doing.items[0].relay_wait",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 1,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 1,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "id": "w1",
+              "label": "orcboard",
+              "name": "看板",
+              "number": 1,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "waiting_ci",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "检查中"
+                ],
+                "has_live_work": true,
+                "between_rounds": true,
+                "unknown": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w2",
+              "label": "empty-proj",
+              "name": "空项目",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": null,
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 0,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": null,
+              "lead_conflict": [],
+              "repo": null,
+              "done_log": [],
+              "done": null,
+              "total": null,
+              "batch": {},
+              "summary": "",
+              "inferred_seconds": null,
+              "seen_seconds": null,
+              "quiet": true,
+              "last_activity_at": null,
+              "requests": null
+            }
+          ],
+          "idle": [
+            "w1:p2"
+          ],
+          "workspace_labels": {
+            "w1": "orcboard",
+            "w2": "empty-proj"
+          },
+          "workspace_names": {
+            "w1": "看板",
+            "w2": "空项目"
+          }
+        },
+        "ui_version": 1,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 10.0,
+        "collected_seconds": 10.0,
+        "started_seconds": 100.0,
+        "done_since": null,
+        "error": null,
+        "error_type": null,
+        "herdr_state": "running",
+        "infer": {
+          "running": false,
+          "error": null,
+          "brief_running": false,
+          "brief_error": null
+        }
+      },
+      "description": "glance 组条目 relay_wait 取值非法（waiting_ci 不在枚举 queued/approval/null 中）"
+    },
+    {
+      "path": "$.board.projects[0].id",
+      "value": {
+        "board": {
+          "summary": {
+            "need": 1,
+            "asking": 0,
+            "glance": 2,
+            "alerts": 0,
+            "working": 1,
+            "agents": 2,
+            "llm_calls": 10
+          },
+          "projects": [
+            {
+              "label": "orcboard",
+              "name": "看板",
+              "number": 1,
+              "focused": true,
+              "rows": [],
+              "need": 1,
+              "glance": {
+                "open": 5,
+                "you": 1,
+                "doing": 1,
+                "nobody": 1,
+                "closed_7d": 1,
+                "no_issue": 0,
+                "excluded_7d": 0,
+                "groups": {
+                  "you": {
+                    "items": [
+                      {
+                        "number": 101,
+                        "title": "工单 101",
+                        "title_src": "原始工单 101",
+                        "plain": "工单 101",
+                        "stage": "待你决定",
+                        "agents": [
+                          "ab-x101"
+                        ],
+                        "roles": [
+                          {
+                            "kind": "worker",
+                            "word": "实现"
+                          }
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/101",
+                        "waiting_on": "w1:p1",
+                        "ask": "是否批准合并",
+                        "waiting_owner": true,
+                        "waiting_owner_texts": [
+                          "请确认变更"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "doing": {
+                    "items": [
+                      {
+                        "number": 102,
+                        "title": "工单 102",
+                        "title_src": null,
+                        "plain": null,
+                        "stage": null,
+                        "agents": [
+                          "ab-x102"
+                        ],
+                        "roles": [
+                          "实现"
+                        ],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/102",
+                        "relay": "接力 · 进行中",
+                        "relay_wait": "approval",
+                        "windows": [
+                          {
+                            "name": "ab-x102",
+                            "role": "实现",
+                            "model": "Gemini 3.8 Flash (High)",
+                            "status": "正在进行"
+                          }
+                        ],
+                        "workers": [
+                          "ab-x102"
+                        ]
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "nobody": {
+                    "items": [
+                      {
+                        "number": 103,
+                        "title": "工单 103",
+                        "plain": "工单 103",
+                        "stage": "未开始",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/103"
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "closed": {
+                    "items": [
+                      {
+                        "number": 104,
+                        "title": "工单 104",
+                        "plain": "工单 104",
+                        "stage": "已关闭",
+                        "agents": [],
+                        "roles": [],
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/104",
+                        "closed_at": "2026-11-15T12:00:00Z",
+                        "closed_ago": 3600.0
+                      }
+                    ],
+                    "more": 0
+                  },
+                  "waiting": {
+                    "items": [
+                      {
+                        "number": 105,
+                        "issue": 105,
+                        "title": "工单 105",
+                        "text": "等待外部依赖完成",
+                        "url": "https://github.com/ng-technology-llc/OrcBoard/issues/105"
+                      }
+                    ],
+                    "more": 0
+                  }
+                },
+                "loose": [
+                  {
+                    "name": "ab-xloose",
+                    "title": "Loose worker",
+                    "issue": null,
+                    "model": "Sonnet 5.5",
+                    "waiting": 3
+                  }
+                ]
+              },
+              "glance_count": 2,
+              "asking": 0,
+              "working": 1,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 2,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": {
+                "state": "running",
+                "last_scan_at": "2026-11-16T08:00:00Z",
+                "reported": [
+                  "检查中"
+                ],
+                "has_live_work": true,
+                "between_rounds": true,
+                "unknown": false
+              },
+              "lead_conflict": [],
+              "repo": "ng-technology-llc/OrcBoard",
+              "done_log": [],
+              "done": 5,
+              "total": 10,
+              "batch": {
+                "issues": 10,
+                "issues_done": 5,
+                "other_open": 2,
+                "issues_url": "https://github.com/ng-technology-llc/OrcBoard/issues"
+              },
+              "summary": "看板测试项目",
+              "inferred_seconds": 120.0,
+              "seen_seconds": 45.0,
+              "quiet": false,
+              "last_activity_at": "2026-11-16T08:00:00Z",
+              "requests": null
+            },
+            {
+              "id": "w2",
+              "label": "empty-proj",
+              "name": "空项目",
+              "number": 2,
+              "focused": false,
+              "rows": [],
+              "need": 0,
+              "glance": null,
+              "glance_count": 0,
+              "asking": 0,
+              "working": 0,
+              "alerts": 0,
+              "warnings": 0,
+              "agents": 0,
+              "all_agents": [],
+              "lead": null,
+              "watchdog": null,
+              "lead_conflict": [],
+              "repo": null,
+              "done_log": [],
+              "done": null,
+              "total": null,
+              "batch": {},
+              "summary": "",
+              "inferred_seconds": null,
+              "seen_seconds": null,
+              "quiet": true,
+              "last_activity_at": null,
+              "requests": null
+            }
+          ],
+          "idle": [
+            "w1:p2"
+          ],
+          "workspace_labels": {
+            "w1": "orcboard",
+            "w2": "empty-proj"
+          },
+          "workspace_names": {
+            "w1": "看板",
+            "w2": "空项目"
+          }
+        },
+        "ui_version": 1,
+        "github": {
+          "checked": {}
+        },
+        "updated_seconds": 10.0,
+        "collected_seconds": 10.0,
+        "started_seconds": 100.0,
+        "done_since": null,
+        "error": null,
+        "error_type": null,
+        "herdr_state": "running",
+        "infer": {
+          "running": false,
+          "error": null,
+          "brief_running": false,
+          "brief_error": null
+        }
+      },
+      "description": "project.id 为 null（违反必填项要求或类型错误）"
+    }
+  ]
+}

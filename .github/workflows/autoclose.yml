@@ -1,0 +1,42 @@
+name: autoclose
+
+# dev 上的单平时由接力合入时当场关；这里每天扫一次 dev 最近 72 小时兜底（#2724）。
+# 定时只认默认分支上的这份文件，它的 github.sha、github.ref_name 是 main 的，所以范围在步骤里从 dev 算。
+on:
+  push:
+    branches:
+      - 'tmp-*'
+      - 'tmp/*'
+  schedule:
+    - cron: '30 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: read
+  contents: read
+
+jobs:
+  autoclose:
+    name: autoclose
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name != 'push' && 'dev' || '' }}
+          fetch-depth: ${{ github.event_name == 'push' && 2 || 0 }}
+      - name: Close issues referenced in merged PRs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PUSH_BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            PUSH_BRANCH=dev
+            COMMIT_SHA=$(git rev-parse HEAD)
+            BEFORE_SHA=$(git rev-list --first-parent -1 --before='72 hours ago' HEAD)
+          fi
+          python3 tools/autoclose.py

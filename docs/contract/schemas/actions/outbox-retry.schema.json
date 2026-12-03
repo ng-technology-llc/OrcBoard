@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/outbox-retry.schema.json",
+  "title": "/api/outbox-retry",
+  "description": "「再发一次」：把不确定或未送达的话重新排队，生成新条目并记下原条目；同一条重复点只出一条。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "held"
+  ],
+  "properties": {
+    "held": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "这个项目的发件箱现状；没有就是 null",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "该项目发件箱里还没结束、或刚结束不久的条目，格式见 outbox-item.schema.json",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "project",
+              "pane",
+              "kind",
+              "status",
+              "status_at",
+              "attempts",
+              "text"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "条目编号（页面生成，同一编号重复提交只算一次）"
+              },
+              "send_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "发送编号（放行时生成，可为空）"
+              },
+              "project": {
+                "type": "string",
+                "description": "所属项目"
+              },
+              "pane": {
+                "type": "string",
+                "description": "目标窗格"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "answer",
+                  "chat",
+                  "dialog_key",
+                  "dialog_answer",
+                  "auto_notify",
+                  "resume"
+                ],
+                "description": "种类：answer（答案）、chat（对话）、dialog_key（对话框按键）、dialog_answer（钩子提问的答案）、auto_notify（自动通知）、resume（额度恢复提醒）"
+              },
+              "question_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "对应的题（种类为 answer 时才有，其余可为空）"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "withdraw_window",
+                  "held_for_idle",
+                  "sending",
+                  "pending_retry",
+                  "verifying",
+                  "uncertain",
+                  "undelivered",
+                  "withdrawn",
+                  "abandoned",
+                  "delivered"
+                ],
+                "description": "发送状态（共 10 种状态）：\n- withdraw_window（撤回窗口）：Owner 点了答案，5 秒内可撤回。题目算哪类、进不进待你操作：不算待你回答；在暂存条里显示；不进待你操作。\n- held_for_idle（等领队空闲）：领队在忙或已有存着的话，Owner 打的话进来；可改可撤；领队空闲满 3 秒放行。题目算哪类、进不进待你操作：对话，不涉及题；不进待你操作。\n- sending（发送中）：放行时先在库里提交发送编号和「发送中」再调 Herdr。题目算哪类、进不进待你操作：同撤回窗口。\n- pending_retry（待送达，确定没打字）：30 秒后自动再试，最多 3 次。题目算哪类、进不进待你操作：同撤回窗口。\n- verifying（核对中）：核对中（≤120 秒）。找到证据已送达，超时不确定。题目算哪类、进不进待你操作：同撤回窗口。\n- uncertain（不确定）：只有 Owner 能动。原位显示目标窗格屏幕最后 12 行。题目算哪类、进不进待你操作：不算待你回答、不算待领队确认；算一条待你操作，原因「这句话可能没送到」，带屏幕尾部和三个按钮；对话消息同样算。\n- undelivered（未送达）：终态。题目算哪类、进不进待你操作：答案：题目回到待你回答，卡上带「上次没送到的是：……」；对话：算一条待你操作，原因「这句话没送到」，可再发或不发。\n- withdrawn（已撤回）：终态。题目算哪类、进不进待你操作：答案：题目回到待你回答；对话：不计。\n- abandoned（已放弃）：终态。题目算哪类、进不进待你操作：答案：题目回到待你回答；对话：不计。\n- delivered（已送达）：终态。题目算哪类、进不进待你操作：答案：题目进「已回答待确认」，之后按 #692 的规则；对话：不计。"
+              },
+              "status_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "进入当前状态的时刻（带时区的 ISO 8601）"
+              },
+              "attempts": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3,
+                "description": "已试次数（待送达状态最多 3 次）"
+              },
+              "retry_of": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "重发来源：再发一次时记录原条目编号"
+              },
+              "proof": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "a",
+                  "b",
+                  "owner",
+                  null
+                ],
+                "description": "送达证据：a（本进程看到成功）、b（目标窗格对话记录出现一字不差整句）、owner（Owner 确认领队已收到）"
+              },
+              "screen_tail": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 12,
+                "description": "屏幕尾部（不确定时最多 12 行，只给 Owner 看，不算证据）"
+              },
+              "text": {
+                "type": "string",
+                "description": "发送文本或按键"
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "创建时刻（带时区的 ISO 8601）"
+              },
+              "window_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "撤回窗口的截止时刻（只有状态为 withdraw_window 时才有）"
+              },
+              "abandon_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "放弃的原因（可选，只有状态为 abandoned 时才有，其余为空）：钩子题被终端先答时为「终端已先回答：<答案>」"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "items"
+      ]
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "发件箱条目编号"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+#!/bin/sh
+# git 的外壳（issue #2752）。不是 push 的子命令直接转给真的 git，不起 Python；
+# LEAD_PRIVACY=required 时的 push 先交给 ../gh_guard.py 确认推送钩子在。
+here=${0%/*}
+real=
+set -f
+IFS=:
+for dir in $PATH; do
+  [ -n "$dir" ] && [ -f "$dir/git" ] && [ -x "$dir/git" ] || continue
+  # 外壳自己、经链接指回来的、别的技能副本里的外壳都不算真的 git，否则会互相转个没完。
+  if [ "$dir/git" -ef "$0" ] || [ -e "$dir/../gh_guard.py" ]; then continue; fi
+  real=$dir/git
+  break
+done
+unset IFS
+if [ -z "$real" ]; then
+  echo "git 外壳：PATH 里没有真的 git" >&2
+  exit 127
+fi
+[ "${LEAD_PRIVACY-}" = required ] || exec "$real" "$@"
+
+# 子命令前面的全局选项有几个参数；带值的选项要跳过它的值（-C push 里的 push 是目录名）。
+before=0
+value=
+sub=
+for arg do
+  if [ -n "$value" ]; then
+    value=
+  else
+    case $arg in
+      -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source | --super-prefix | --shallow-file)
+        value=1 ;;
+      -h | --help | -v | --version) break ;;
+      -*) ;;
+      *) sub=$arg; break ;;
+    esac
+  fi
+  before=$((before + 1))
+done
+[ "$sub" = push ] || exec "$real" "$@"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "git 外壳：没有 python3，确认不了推送钩子，没有推" >&2
+  exit 3
+fi
+exec python3 "$here/../gh_guard.py" git-push "$real" "$before" "$@"

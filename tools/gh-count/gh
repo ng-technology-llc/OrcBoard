@@ -1,0 +1,25 @@
+#!/bin/sh
+# Counts the gh calls one board check makes through audit.py (#702).
+#
+# resources.py puts this directory first on PATH for the audit.py child only, and sets AB_GH_COUNT_FILE to a
+# temporary file. Each call appends one line to that file, then the real gh found further down PATH runs with the
+# same arguments, and its output and exit code come back unchanged. The board process itself is not affected.
+# With no count file set, it only passes the call through.
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+
+if [ -n "$AB_GH_COUNT_FILE" ]; then
+  printf 'gh\n' >> "$AB_GH_COUNT_FILE" 2>/dev/null
+fi
+
+# Take this directory out of PATH, then find the real gh.
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$here" | paste -sd: -)
+export PATH
+
+real=$(command -v gh 2>/dev/null)
+if [ -z "$real" ] || [ "$real" -ef "$0" ]; then
+  echo "gh-count: 找不到真正的 gh" >&2
+  exit 1
+fi
+
+exec "$real" "$@"

@@ -1,0 +1,600 @@
+{
+  "tools": [
+    {
+      "id": "claude",
+      "name": "Claude",
+      "version": "1.2.0",
+      "read_at": 1795780800.0,
+      "error": null,
+      "accounts": [
+        {
+          "number": 1,
+          "label": "owner1@example.com",
+          "email": "owner1@example.com",
+          "plan": "Max 5x",
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795633200.0,
+          "stale": true,
+          "problem": "最近一次读取失败（http-429）",
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "seven_day",
+              "label": "每周",
+              "group": null,
+              "used_pct": 63.0,
+              "resets_at": 1796025600.25
+            },
+            {
+              "key": "scoped:Fable",
+              "label": "Fable 每周",
+              "group": null,
+              "used_pct": 20.0,
+              "resets_at": 1796025600.25
+            }
+          ]
+        },
+        {
+          "number": 2,
+          "label": "owner2@example.com",
+          "email": "owner2@example.com",
+          "plan": "Pro",
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795780705.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "five_hour",
+              "label": "5 小时",
+              "group": null,
+              "used_pct": 12.5,
+              "resets_at": 1795797000.0
+            },
+            {
+              "key": "seven_day",
+              "label": "每周",
+              "group": null,
+              "used_pct": 30.5,
+              "resets_at": 1796025600.25
+            }
+          ]
+        },
+        {
+          "number": 3,
+          "label": "owner3@example.com",
+          "email": "owner3@example.com",
+          "plan": "Free",
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795780760.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "five_hour",
+              "label": "5 小时",
+              "group": null,
+              "used_pct": 0.0,
+              "resets_at": null
+            },
+            {
+              "key": "seven_day",
+              "label": "每周",
+              "group": null,
+              "used_pct": 5.0,
+              "resets_at": 1796205600.000001
+            }
+          ]
+        },
+        {
+          "number": 4,
+          "label": "owner4@example.com",
+          "email": "owner4@example.com",
+          "plan": "Max 5x",
+          "active": true,
+          "windows_in_use": 0,
+          "seen_at": 1795780788.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "five_hour",
+              "label": "5 小时",
+              "group": null,
+              "used_pct": 48.0,
+              "resets_at": 1795791600.524188
+            },
+            {
+              "key": "seven_day",
+              "label": "每周",
+              "group": null,
+              "used_pct": 74.0,
+              "resets_at": 1796025600.25
+            },
+            {
+              "key": "scoped:Fable",
+              "label": "Fable 每周",
+              "group": null,
+              "used_pct": 11.0,
+              "resets_at": 1796025600.25
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agy",
+      "name": "agy",
+      "version": "0.3.2",
+      "read_at": 1795780800.0,
+      "error": null,
+      "accounts": [
+        {
+          "number": 1,
+          "label": "owner-agy1@example.com",
+          "email": "owner-agy1@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795739800.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 20,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 35.5,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 10,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 44,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 2,
+          "label": "owner-agy2@example.com",
+          "email": "owner-agy2@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795740300.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 15,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 22,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 18,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 3,
+          "label": "owner-agy3@example.com",
+          "email": "owner-agy3@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795738800.0,
+          "stale": false,
+          "problem": null,
+          "disabled": true,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 0,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 1,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 0,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 0,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 4,
+          "label": "owner-agy4@example.com",
+          "email": "owner-agy4@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795780680.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 8,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 12,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 4,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 7,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 5,
+          "label": "owner-agy5@example.com",
+          "email": "owner-agy5@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 4,
+          "seen_at": 1795739600.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 91,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 66,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 40,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 58,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 6,
+          "label": "owner-agy6.long-mailbox@example.com",
+          "email": "owner-agy6.long-mailbox@example.com",
+          "plan": null,
+          "active": true,
+          "windows_in_use": 2,
+          "seen_at": 1795740000.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 62,
+              "resets_at": null
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 70,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 33,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 51,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 7,
+          "label": "owner-agy7@example.com",
+          "email": "owner-agy7@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795737800.0,
+          "stale": true,
+          "problem": "最近一次读取失败（timeout）",
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 5,
+              "resets_at": 1795723200.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 9,
+              "resets_at": 1795996800.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 2,
+              "resets_at": 1795721400.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 6,
+              "resets_at": 1795996800.0
+            }
+          ]
+        },
+        {
+          "number": 8,
+          "label": "owner-agy8@example.com",
+          "email": "owner-agy8@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795739900.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": 1795831200.0,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 100,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 97,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 12,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 30,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 9,
+          "label": "fast-lane · owner-agy9@example.com",
+          "email": "owner-agy9@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 1,
+          "seen_at": 1795739700.0,
+          "stale": false,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 25,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 40,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 15,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 20,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 10,
+          "label": "backup · owner-agy10@example.com",
+          "email": "owner-agy10@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": 1795736800.0,
+          "stale": false,
+          "problem": null,
+          "disabled": true,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": [
+            {
+              "key": "gemini-5h",
+              "label": "5 小时",
+              "group": "Gemini",
+              "used_pct": 3,
+              "resets_at": 1795788000.0
+            },
+            {
+              "key": "gemini-weekly",
+              "label": "每周",
+              "group": "Gemini",
+              "used_pct": 4,
+              "resets_at": 1796083200.0
+            },
+            {
+              "key": "3p-5h",
+              "label": "5 小时",
+              "group": "Claude/GPT",
+              "used_pct": 1,
+              "resets_at": 1795786200.0
+            },
+            {
+              "key": "3p-weekly",
+              "label": "每周",
+              "group": "Claude/GPT",
+              "used_pct": 2,
+              "resets_at": 1796083200.0
+            }
+          ]
+        },
+        {
+          "number": 11,
+          "label": "owner-agy11@example.com",
+          "email": "owner-agy11@example.com",
+          "plan": null,
+          "active": false,
+          "windows_in_use": 0,
+          "seen_at": null,
+          "stale": true,
+          "problem": null,
+          "disabled": false,
+          "limited_until": null,
+          "group_limited_until": {},
+          "windows": []
+        }
+      ]
+    }
+  ],
+  "checked_at": 1795780800.0,
+  "refreshing": false,
+  "refresh_ready_at": null
+}

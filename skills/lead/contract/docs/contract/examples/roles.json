@@ -1,0 +1,11 @@
+{
+  "valid": [
+    {"value": {"roles": {"implement": {"letter": "x"}, "review": {"letter": "r"}, "relay": {"letter": "q"}, "lead": {}}, "agents": {}}}
+  ],
+  "invalid": [
+    {"path": "$.roles", "value": {"agents": {}}},
+    {"path": "$.roles.implement.letter", "value": {"roles": {"implement": {"letter": "X"}}}},
+    {"path": "$.roles.implement.letter", "value": {"roles": {"implement": {"letter": 1}}}},
+    {"expect": "warn", "path": "$.roles.designer（键名）", "value": {"roles": {"designer": {"letter": "d"}}}}
+  ]
+}

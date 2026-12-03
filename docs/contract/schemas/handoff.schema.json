@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/handoff.schema.json",
+  "title": "HANDOFF.md",
+  "description": "领队的交接文件。看板取它的修改时间，并从正文里找出写到的单号 #<n>（lead_health.read_handoff，#647）；别的内容不读，随便写，只要求是 UTF-8 文本。见 lead-board.md「HANDOFF.md」。",
+  "x-contract-version": 1,
+  "x-board-reads": "mtime, #<n> issue numbers",
+  "type": "string"
+}

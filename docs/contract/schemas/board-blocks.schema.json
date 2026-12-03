@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board-blocks.schema.json",
+  "title": "board-blocks",
+  "description": "按「项目 × 区段」分块的页面数据格式（给 R11b、R10 用）。top 块只放心跳与动作权限、不放任何计数；各区段独立版本号；asks、actions、anomalies 块出带稳定 key 与 reason 的条目供前端 countsOf 计数。见 board-api.md。",
+  "x-contract-version": 1,
+  "x-schema-version": 1,
+  "type": "object",
+  "required": [
+    "top",
+    "blocks"
+  ],
+  "properties": {
+    "top": {
+      "type": "object",
+      "description": "心跳与本设备动作能力，不放任何计数",
+      "required": [
+        "updated_seconds",
+        "collected_seconds",
+        "started_seconds",
+        "can"
+      ],
+      "properties": {
+        "updated_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "距离最近一次更新的秒数"
+        },
+        "collected_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "距离最近一次事实采集的秒数，首轮前为 null"
+        },
+        "started_seconds": {
+          "type": "number",
+          "description": "服务已运行的秒数"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "错误信息"
+        },
+        "error_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "错误类型"
+        },
+        "can": {
+          "type": "array",
+          "description": "本设备能执行的动作名列表（如 operate、answer、chat 等，R3b 用）",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "blocks": {
+      "type": "object",
+      "description": "版本变动的分块字典，键为「项目ID:区段名」",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "v",
+          "project",
+          "section"
+        ],
+        "properties": {
+          "v": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "该块的版本号，同一块内容不变则版本号不变"
+          },
+          "project": {
+            "type": "string",
+            "description": "所属项目ID"
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "rows",
+              "all_agents",
+              "lead",
+              "glance",
+              "requests",
+              "done_log",
+              "asks",
+              "actions",
+              "anomalies"
+            ],
+            "description": "区段名"
+          },
+          "items": {
+            "type": "array",
+            "description": "区段数据条目列表"
+          },
+          "data": {
+            "description": "单一对象区段（如 lead、glance、requests）的数据载荷"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "ask_item": {
+      "type": "object",
+      "required": [
+        "key",
+        "reason"
+      ],
+      "description": "待你回答条目，带稳定 key 与 reason 供前端 countsOf 计数",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "稳定标识键"
+        },
+        "reason": {
+          "type": "string",
+          "description": "产生提问的原因"
+        },
+        "title": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "action_item": {
+      "type": "object",
+      "required": [
+        "key",
+        "reason",
+        "actions"
+      ],
+      "description": "待你操作条目，带稳定 key 与 reason 供前端 countsOf 计数。发件箱不确定、对话的未送达各算一条，原因分别为「这句话可能没送到」「这句话没送到」，带屏幕尾部和三个动作（resend 再发一次、received 领队收到了、drop 不发了）。",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "稳定标识键"
+        },
+        "reason": {
+          "type": "string",
+          "description": "操作原因，如「这句话可能没送到」「这句话没送到」"
+        },
+        "screen_tail": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "description": "目标窗格屏幕最后最多 12 行文本"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "resend",
+              "received",
+              "drop"
+            ]
+          },
+          "description": "可选操作：resend（再发一次）、received（领队收到了）、drop（不发了）"
+        }
+      }
+    },
+    "anomaly_item": {
+      "type": "object",
+      "required": [
+        "key",
+        "reason",
+        "kind"
+      ],
+      "description": "异常条目，带稳定 key 与 reason 供前端 countsOf 计数",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "稳定标识键"
+        },
+        "reason": {
+          "type": "string",
+          "description": "异常原因说明"
+        },
+        "kind": {
+          "type": "string",
+          "description": "异常类别"
+        }
+      }
+    }
+  }
+}

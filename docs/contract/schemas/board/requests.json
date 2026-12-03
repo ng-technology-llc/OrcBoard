@@ -1,0 +1,408 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board/requests.json",
+  "title": "board-requests",
+  "description": "看板 requests、waiting_owner 数据格式说明",
+  "type": "object",
+  "$defs": {
+    "requests": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "present",
+        "error",
+        "stale",
+        "error_since",
+        "updated_at",
+        "lead_pane",
+        "mine",
+        "counts",
+        "rows"
+      ],
+      "properties": {
+        "present": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "error_since": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lead_pane": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mine": {
+          "type": "boolean"
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "done",
+            "doing",
+            "queued",
+            "waiting_owner",
+            "unplanned",
+            "declined"
+          ],
+          "properties": {
+            "done": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "doing": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "queued": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "waiting_owner": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unplanned": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "declined": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "handed_off": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "said",
+              "said_at",
+              "did",
+              "result",
+              "state",
+              "issues",
+              "waiting_issue",
+              "waiting_question",
+              "reason",
+              "title",
+              "now",
+              "next",
+              "updated_at",
+              "field_error",
+              "group",
+              "source",
+              "issue_facts",
+              "issue_summary",
+              "mismatch",
+              "gap",
+              "shown_title",
+              "shown_title_from",
+              "shown_now",
+              "shown_now_from"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "said": {
+                "type": "string"
+              },
+              "said_at": {
+                "type": "string"
+              },
+              "did": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string",
+                "enum": [
+                  "owner",
+                  "lead"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "doing",
+                  "queued",
+                  "waiting_owner",
+                  "unplanned",
+                  "declined",
+                  "handed_off"
+                ]
+              },
+              "handed_to": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "issues": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "waiting_issue": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "waiting_question": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "now": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "next": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "field_error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "group": {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "doing",
+                  "queued",
+                  "waiting_owner",
+                  "unplanned",
+                  "declined",
+                  "handed_off",
+                  "awaiting_lead"
+                ]
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              },
+              "issue_facts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "number",
+                    "title",
+                    "state",
+                    "stage",
+                    "workers",
+                    "progress"
+                  ],
+                  "properties": {
+                    "number": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "open",
+                        "closed",
+                        null
+                      ]
+                    },
+                    "stage": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "workers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "progress": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              },
+              "issue_summary": {
+                "type": "object",
+                "required": [
+                  "total",
+                  "closed",
+                  "open"
+                ],
+                "properties": {
+                  "total": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "closed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "open": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "mismatch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gap": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "shown_title": {
+                "type": "string"
+              },
+              "shown_title_from": {
+                "type": "string",
+                "enum": [
+                  "lead",
+                  "said"
+                ]
+              },
+              "shown_now": {
+                "type": "string"
+              },
+              "shown_now_from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "lead",
+                  "result",
+                  "did",
+                  "reason",
+                  "question",
+                  "waiting",
+                  "unstarted",
+                  "board",
+                  "unseen",
+                  null
+                ]
+              },
+              "question_open": {
+                "type": "boolean"
+              },
+              "question_answered": {
+                "type": "boolean"
+              },
+              "taken_from": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "required": [
+                  "project",
+                  "id"
+                ],
+                "properties": {
+                  "project": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "waiting_owner": {
+      "type": "object",
+      "required": [
+        "text",
+        "issue"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "issue": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

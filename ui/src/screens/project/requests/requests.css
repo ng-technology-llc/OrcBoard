@@ -1,0 +1,479 @@
+/* 项目页「你交代的事」块。只用黑、灰两色，不用红；字号不小于 15px，可点区域不小于 44×44；窄屏时间换到标题下方。 */
+
+.owner-requests {
+  --req-ink: var(--ink, #141312);
+  --req-muted: var(--ink-2, #6b6862);
+  --req-line: var(--line, #d9d6cf);
+  color: var(--req-ink);
+  font-size: 15px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* 一行不超过 40 字（版式扫描的第 5 项） */
+.owner-requests p {
+  max-width: 38em;
+}
+
+.owner-requests .owner-req-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.owner-requests .heading {
+  margin: 0;
+  font-size: var(--fs-title, 20px);
+  line-height: var(--lh-title, 1.25);
+  font-weight: var(--w-strong, 600);
+}
+
+.owner-requests .ct {
+  color: var(--req-muted);
+  font-size: 15px;
+}
+
+.owner-requests .owner-req-stamp {
+  margin-left: auto;
+  color: var(--req-muted);
+  font-size: 15px;
+}
+
+.owner-requests .owner-req-error {
+  margin: 8px 0;
+  color: var(--req-ink);
+}
+
+.owner-requests .none {
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-group h4 {
+  margin: 12px 0 0;
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  font-weight: var(--w-strong, 600);
+}
+
+.owner-requests .owner-req-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* 项与项之间不画线，靠留白分开（规范「清单四层」「分区手段」） */
+.owner-requests .owner-req-row {
+  padding: 10px 0;
+  min-width: 0;
+}
+
+.owner-requests .owner-req-flagline {
+  margin-bottom: 2px;
+}
+
+.owner-requests .owner-req-flag {
+  display: inline-block;
+  border: 1px solid var(--req-ink);
+  padding: 0 6px;
+  font-size: 15px;
+}
+
+.owner-requests .owner-req-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+.owner-requests .owner-req-title {
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.owner-requests .owner-req-title.is-fallback {
+  font-weight: 400;
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-time {
+  color: var(--req-muted);
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.owner-requests .owner-req-now,
+.owner-requests .owner-req-next,
+.owner-requests .owner-req-gap {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.owner-requests .owner-req-gap {
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 6px;
+  font-size: 15px;
+}
+
+.owner-requests .owner-req-prog {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-boxes {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.owner-requests .owner-req-box {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--req-ink);
+}
+
+.owner-requests .owner-req-box.done {
+  background: var(--req-ink);
+}
+
+.owner-requests .owner-req-box.half {
+  background: linear-gradient(90deg, var(--req-ink) 50%, transparent 50%);
+}
+
+.owner-requests .owner-req-bar {
+  display: inline-block;
+  width: 80px;
+  height: 6px;
+  border: 1px solid var(--req-ink);
+}
+
+.owner-requests .owner-req-bar i {
+  display: block;
+  height: 100%;
+  background: var(--req-ink);
+}
+
+.owner-requests .link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--req-ink);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.owner-requests .owner-req-toggle,
+.owner-requests .owner-req-fu-entry,
+.owner-requests .owner-req-fu-undo,
+.owner-requests .owner-req-rel-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* 折叠入口（「更早完成 N 项」「不做 N 项」「其余 N 项」）：整行可点 44 高，正文字常规字重，
+   不画上边线，箭头由样式画在行尾，收起 ▸、展开 ▾（规范「折叠入口」，#1549、#1656） */
+.owner-requests .owner-req-fold,
+.owner-requests .owner-req-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  max-width: var(--measure, 720px);
+  min-height: var(--hit, 44px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  font-weight: var(--w-normal, 400);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+[data-project-root] .owner-requests .owner-req-fold,
+[data-project-root] .owner-requests .owner-req-more {
+  font-size: var(--fs-body, 17px);
+}
+.owner-requests .owner-req-fold::after,
+.owner-requests .owner-req-more::after {
+  content: '▸' / '';
+  flex: none;
+  font-size: calc(var(--fs-title, 20px) * 1.4);
+  line-height: 1;
+}
+.owner-requests .owner-req-fold[aria-expanded='true']::after,
+.owner-requests .owner-req-more[aria-expanded='true']::after {
+  content: '▾' / '';
+}
+.owner-requests .owner-req-fold:hover,
+.owner-requests .owner-req-more:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+}
+.owner-requests .owner-req-fold:focus-visible,
+.owner-requests .owner-req-more:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.owner-requests .owner-req-detail {
+  margin: 8px 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--req-line);
+  font-size: 15px;
+}
+
+.owner-requests .owner-req-line,
+.owner-requests .owner-req-said {
+  display: flex;
+  gap: 10px;
+  margin: 4px 0;
+  min-width: 0;
+}
+
+.owner-requests .owner-req-k {
+  flex: 0 0 4.5em;
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-v {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.owner-requests .owner-req-quote {
+  margin: 2px 0;
+  white-space: pre-wrap;
+}
+
+.owner-requests .owner-req-meta-when,
+.owner-requests .meta {
+  color: var(--req-muted);
+  font-size: 15px;
+}
+
+.owner-requests .owner-req-issues {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+.owner-requests .owner-req-iss {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.owner-requests .owner-req-iss.done {
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-iss-title {
+  font-weight: 400;
+}
+
+.owner-requests .owner-req-word {
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-fu {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--req-line);
+  background: transparent;
+}
+
+.owner-requests .owner-req-fu-k,
+.owner-requests .owner-req-fu-wait,
+.owner-requests .owner-req-fu-done {
+  margin: 0 0 6px;
+}
+
+.owner-requests .owner-req-fu-hint,
+.owner-requests .owner-req-fu-err {
+  margin: 6px 0 0;
+}
+
+.owner-requests .owner-req-fu-err {
+  color: var(--req-ink);
+  font-weight: 600;
+}
+
+.owner-requests .owner-req-fu-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* 输入外框：画在容器层，左边透明多行输入框，右下角贴着 44×44 圆形发送图标（不和输入框矩形重叠） */
+.owner-requests .owner-req-fu-field {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-1, 4px);
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--sp-1, 4px);
+  border: 0;
+  border-radius: var(--r-control, 16px);
+  background: var(--fill, #F1F0ED);
+}
+
+.owner-requests .owner-req-fu-field:has(.compose-textarea:focus-visible) {
+  outline: 2px solid var(--req-ink);
+  outline-offset: 0;
+}
+
+.owner-requests .owner-req-fu-text {
+  position: static;
+  flex: 1 1 auto;
+  align-items: flex-end;
+  min-width: 0;
+  width: auto;
+  padding: 0;
+  border-top: 0;
+  background: transparent;
+  z-index: auto;
+}
+
+.owner-requests .owner-req-fu-text .compose-textarea {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: normal;
+}
+
+.owner-requests .owner-req-fu-text .compose-textarea:focus {
+  outline: none;
+  border-color: transparent;
+}
+
+.owner-requests .owner-req-fu-text .compose-textarea:disabled {
+  background: transparent;
+}
+
+.owner-requests .owner-req-fu-text .compose-note {
+  padding: 0 8px 4px;
+  color: var(--req-muted);
+}
+
+.owner-requests .owner-req-fu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* 圆形箭头发送按钮（同答题卡 ask.css 与主发送框 cmp-send）：字用 text-indent 移出屏幕留给读屏；
+   ::after 画圆底、::before 用 mask 画箭头，按钮自己透明底、字色 --ink（和外框底色保持对比度），44×44 整块可点 */
+.owner-requests .owner-req-fu-send {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit, 44px);
+  min-width: var(--hit, 44px);
+  height: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink, #141312);
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  white-space: nowrap;
+  text-indent: -10000px;
+  overflow: hidden;
+  cursor: pointer;
+  --send-bg: var(--ink, #141312);
+  --send-mark: var(--on-ink, #FFFFFF);
+}
+
+.owner-requests .owner-req-fu-send::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: calc(var(--hit, 44px) / 2);
+  background: var(--send-bg);
+}
+
+.owner-requests .owner-req-fu-send::before {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  background: var(--send-mark);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 18V4M5 10l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 18V4M5 10l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.owner-requests .owner-req-fu-send:hover:not(:disabled)::after {
+  opacity: 0.9;
+}
+
+.owner-requests .owner-req-fu-send:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 0;
+}
+
+.owner-requests .owner-req-fu-send:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  --send-bg: var(--fill-3, #E9E8E4);
+  --send-mark: var(--ink-3, #6B6760);
+}
+
+.owner-requests .offline-note {
+  color: var(--req-muted);
+  font-size: 15px;
+}
+
+/* 窄屏：时间换到标题下方，整页不横向滚动 */
+@media (max-width: 640px) {
+  .owner-requests .owner-req-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .owner-requests .owner-req-said,
+  .owner-requests .owner-req-line {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .owner-requests .owner-req-k {
+    flex-basis: auto;
+  }
+}

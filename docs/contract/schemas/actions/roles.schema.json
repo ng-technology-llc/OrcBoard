@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/roles.schema.json",
+  "title": "/api/roles",
+  "description": "改角色表（#2440，拆自 #2184；#2673 新增 apply）：看板不打开表文件，只经领队技能的 roles.py 带页面读到的 sha256 写本机覆盖；表在这期间被别处改过回 409「表已被改过」，页面重读、不重试覆盖；表正被别处修改回 503；正文不合法或 roles.py 退出 2、4 回 400（code BadRequest）。远程仅放行 set、reset 与仅含本机已定义选项的 apply，只读实例拒绝写入。入参在 $defs.body，按 op 分六种。回包是写入后重读的快照，形状同 GET /api/roles 的成功分支（各字段 $ref 到 ../endpoints/roles.schema.json）。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "roles",
+    "mode",
+    "mode_source",
+    "max_working_workers",
+    "max_working_workers_source",
+    "sha256",
+    "fetched_at",
+    "last_modified"
+  ],
+  "properties": {
+    "roles": {"type": "object", "$ref": "../endpoints/roles.schema.json#/properties/roles", "description": "各角色配置详情字典（写入后重读）"},
+    "mode": {"type": "string", "$ref": "../endpoints/roles.schema.json#/properties/mode"},
+    "mode_source": {"type": "string", "$ref": "../endpoints/roles.schema.json#/properties/mode_source"},
+    "max_working_workers": {"type": "integer", "$ref": "../endpoints/roles.schema.json#/properties/max_working_workers"},
+    "max_working_workers_source": {"type": "string", "$ref": "../endpoints/roles.schema.json#/properties/max_working_workers_source"},
+    "sha256": {"type": ["string", "null"], "$ref": "../endpoints/roles.schema.json#/properties/sha256", "description": "写入后本机覆盖文件的哈希，下一次写入带它"},
+    "fetched_at": {"type": "string", "$ref": "../endpoints/roles.schema.json#/properties/fetched_at"},
+    "last_modified": {"type": ["string", "null"], "$ref": "../endpoints/roles.schema.json#/properties/last_modified"},
+    "agents": {"type": "object", "$ref": "../endpoints/roles.schema.json#/properties/agents"},
+    "model_options": {"type": "object", "$ref": "../endpoints/roles.schema.json#/properties/model_options"},
+    "history": {"type": "array", "$ref": "../endpoints/roles.schema.json#/properties/history"},
+    "error": {"type": "string", "$ref": "../endpoints/roles.schema.json#/properties/error", "description": "写入后重读表时的出错说明（回的是旧表）"}
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,99}$",
+      "description": "名字不许以 - 开头（免得被当成命令行选项），最长 100 字"
+    },
+    "expect_sha256": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{64}|none)$",
+      "description": "页面读到的 sha256（64 位十六进制）；读到 null 时发 none"
+    },
+    "role": {
+      "type": "string",
+      "enum": ["lead", "implement", "review", "test-writer", "fixer", "merge-main", "plan", "plan-review", "judge", "research", "prod-evidence"],
+      "description": "要改的角色；relay 不能改"
+    },
+    "set_body": {
+      "title": "set",
+      "type": "object",
+      "required": ["op", "role", "expect_sha256"],
+      "properties": {
+        "op": {"const": "set"},
+        "role": {"$ref": "#/$defs/role"},
+        "risk": {"type": "string", "enum": ["high", "normal", "low"], "description": "只改这一档（by_risk），主行不动"},
+        "agent": {"$ref": "#/$defs/name"},
+        "model": {"$ref": "#/$defs/name", "description": "模型 ID；none 清掉行上的模型"},
+        "effort": {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "none"], "description": "思考档位；none 去掉"},
+        "expect_sha256": {"$ref": "#/$defs/expect_sha256"}
+      },
+      "anyOf": [
+        {"required": ["agent"]},
+        {"required": ["model"]},
+        {"required": ["effort"]}
+      ]
+    },
+    "reset_body": {
+      "title": "reset",
+      "type": "object",
+      "required": ["op", "role", "expect_sha256"],
+      "properties": {
+        "op": {"const": "reset"},
+        "role": {"$ref": "#/$defs/role"},
+        "expect_sha256": {"$ref": "#/$defs/expect_sha256"}
+      }
+    },
+    "agent_add_body": {
+      "title": "agent-add",
+      "type": "object",
+      "required": ["op", "name", "expect_sha256"],
+      "properties": {
+        "op": {"const": "agent-add"},
+        "name": {"$ref": "#/$defs/name"},
+        "kind": {"$ref": "#/$defs/name"},
+        "family": {"$ref": "#/$defs/name"},
+        "args": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "启动参数，原样写进 agent 的 args；第一项不能是 --",
+          "items": {"type": "string", "minLength": 1, "maxLength": 200}
+        },
+        "expect_sha256": {"$ref": "#/$defs/expect_sha256"}
+      }
+    },
+    "agent_remove_body": {
+      "title": "agent-remove",
+      "type": "object",
+      "required": ["op", "name", "expect_sha256"],
+      "properties": {
+        "op": {"const": "agent-remove"},
+        "name": {"$ref": "#/$defs/name"},
+        "expect_sha256": {"$ref": "#/$defs/expect_sha256"}
+      }
+    },
+    "top_set_body": {
+      "title": "top-set",
+      "type": "object",
+      "required": ["op", "key", "value", "expect_sha256"],
+      "properties": {
+        "op": {"const": "top-set"},
+        "key": {"type": "string", "enum": ["claude_usage_threshold", "max_working_workers", "check_budget", "github_quota_per_worker_hour"]},
+        "value": {"description": "任意 JSON；null 为恢复默认"},
+        "expect_sha256": {"$ref": "#/$defs/expect_sha256"}
+      }
+    },
+    "apply_body": {
+      "title": "apply",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "expect_sha256", "changes"],
+      "properties": {
+        "op": {"const": "apply"},
+        "expect_sha256": {"$ref": "#/$defs/expect_sha256"},
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 40,
+          "description": "整批角色改动，1–40 项",
+          "items": {
+            "anyOf": [
+              {
+                "title": "apply-reset",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["role", "reset"],
+                "properties": {
+                  "role": {"$ref": "#/$defs/role"},
+                  "reset": {"const": true}
+                }
+              },
+              {
+                "title": "apply-set",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["role"],
+                "properties": {
+                  "role": {"$ref": "#/$defs/role"},
+                  "risk": {"type": "string", "enum": ["high", "normal", "low"], "description": "只改这一档（by_risk），主行不动"},
+                  "agent": {"$ref": "#/$defs/name"},
+                  "model": {"$ref": "#/$defs/name", "description": "模型 ID；none 清掉行上的模型"},
+                  "effort": {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "none"], "description": "思考档位；none 去掉"},
+                  "fallback": {
+                    "type": "array",
+                    "maxItems": 2,
+                    "items": {"$ref": "#/$defs/name"},
+                    "description": "备用 agent 列表，0–2 项；[] 清空备用"
+                  }
+                },
+                "anyOf": [
+                  {"required": ["agent"]},
+                  {"required": ["model"]},
+                  {"required": ["effort"]},
+                  {"required": ["fallback"]}
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "body": {
+      "type": "object",
+      "description": "按 op 分六种，每种都带 expect_sha256",
+      "anyOf": [
+        {"$ref": "#/$defs/set_body"},
+        {"$ref": "#/$defs/reset_body"},
+        {"$ref": "#/$defs/agent_add_body"},
+        {"$ref": "#/$defs/agent_remove_body"},
+        {"$ref": "#/$defs/top_set_body"},
+        {"$ref": "#/$defs/apply_body"}
+      ]
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

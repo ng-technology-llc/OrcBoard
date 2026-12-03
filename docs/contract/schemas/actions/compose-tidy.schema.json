@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/compose-tidy.schema.json",
+  "title": "/api/compose/tidy",
+  "description": "调用模型将多条碎片原话整理为一条发送草稿，不向终端发字。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "text"
+  ],
+  "properties": {
+    "text": {
+      "type": "string",
+      "description": "整理后的发送文本"
+    },
+    "kept_original": {
+      "type": "boolean",
+      "description": "是否保留原话未修改"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "pane",
+        "items"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "description": "目标窗格标识符"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "description": "待整理的多条碎片原话",
+          "items": {
+            "type": "string",
+            "description": "单条原话文本"
+          }
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

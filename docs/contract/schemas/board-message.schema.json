@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board-message.schema.json",
+  "title": "看板发给领队的一条消息",
+  "description": "看板经 Herdr 发进领队窗格的文字。看板写，领队读。见 lead-board.md「看板发给领队的消息」。",
+  "x-contract-version": 1,
+  "x-written-by": "board",
+  "type": "string",
+  "anyOf": [
+    {"$ref": "#/$defs/chat"},
+    {"$ref": "#/$defs/auto"},
+    {"$ref": "#/$defs/answer_numbered"},
+    {"$ref": "#/$defs/answer_quoted"}
+  ],
+  "$defs": {
+    "chat": {
+      "title": "Owner 的话",
+      "type": "string",
+      "pattern": "\\S",
+      "not": {"pattern": "^【看板", "description": "Owner 从看板发的话不带开头（#672）；以【看板开头的是看板自己的消息"},
+      "description": "Owner 在看板上发给领队的话（对话输入框、已处理、补充或催办、催领队确认），原样发出，前面不加开头。没有开头的就是 Owner 说的；带【看板自动消息】的不是 Owner 说的"
+    },
+    "auto": {
+      "title": "看板自动消息",
+      "type": "string",
+      "pattern": "^【看板自动消息】\\S"
+    },
+    "answer_numbered": {
+      "title": "回答有题号的题",
+      "type": "string",
+      "pattern": "^回答 \\S+「[^」\\n]+」：\\S"
+    },
+    "answer_quoted": {
+      "title": "回答没有题号的题",
+      "type": "string",
+      "pattern": "^回答 ?「[\\s\\S]+?」：\\S",
+      "description": "看板答题时「回答」和「「」之间没有空格；请补推荐（没有题号）时有一个空格"
+    },
+    "file_choice_answer": {
+      "title": "questions.json 选择题的回答",
+      "type": "string",
+      "pattern": "^回答 \\S+「[^」\\n]+」：[^（）\\n]+（[^\\n]+）$",
+      "not": {"pattern": "：选 ", "description": "发出去时不带「选」"}
+    },
+    "recommendation_request": {
+      "title": "请领队补推荐",
+      "type": "string",
+      "pattern": "^回答(?: Q\\S*)?「[\\s\\S]+」：请按 grilling 格式重问这道题，给推荐答案和理由。$"
+    },
+    "lead_skill_message": {
+      "title": "领队技能发进领队窗格的话",
+      "description": "领队技能（接班、恢复、别的领队的通知）发进窗格的话。看板据开头认出这不是 Owner 打的字（asks_ledger.not_new_words）。",
+      "type": "string",
+      "anyOf": [
+        {"title": "接班", "pattern": "^TAKEOVER "},
+        {"title": "恢复", "pattern": "^RESUME："},
+        {"title": "别的领队的话", "pattern": "^来自\\s*[^\\n：:（(]{1,30}?(lead|领队)\\s*[：:（(]"},
+        {"title": "通知", "pattern": "^来自\\s*[^\\n：:（(]{1,60}?\\s*的通知\\s*[（(：:]"}
+      ]
+    },
+    "reserved_prefix": {
+      "title": "看板认得、但目前不发的前缀",
+      "type": "string",
+      "pattern": "^【看板 · (单聊|群发|查询)】",
+      "description": "【看板 · 单聊】是 #672 以前 Owner 的话前面的开头，旧的对话记录里还有；群发、查询从没发过"
+    }
+  }
+}

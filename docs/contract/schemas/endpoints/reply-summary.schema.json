@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/reply-summary.schema.json",
+  "title": "/api/reply-summary",
+  "description": "智能体最新回复或屏幕内容的 AI 概括结果。server.py 产出，页面只读。入参校验在 $defs.query。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "pane",
+    "state",
+    "summary",
+    "made_at",
+    "model",
+    "model_name",
+    "source",
+    "stale",
+    "error"
+  ],
+  "properties": {
+    "pane": {
+      "type": "string",
+      "description": "窗格标识符"
+    },
+    "state": {
+      "type": "string",
+      "enum": ["ready", "pending", "none", "error"],
+      "description": "概括状态"
+    },
+    "summary": {
+      "type": ["string", "null"],
+      "description": "中文概括正文"
+    },
+    "made_at": {
+      "type": ["number", "null"],
+      "description": "概括生成的时间戳"
+    },
+    "model": {
+      "type": ["string", "null"],
+      "description": "生成概括使用的模型标识"
+    },
+    "model_name": {
+      "type": ["string", "null"],
+      "description": "生成概括使用的模型名称"
+    },
+    "source": {
+      "type": ["string", "null"],
+      "enum": ["brief", "reply", "screen", null],
+      "description": "概括来源渠道"
+    },
+    "stale": {
+      "type": "boolean",
+      "description": "当前概括是否已过时（内容已更新但尚未重新概括完）"
+    },
+    "error": {
+      "type": ["string", "null"],
+      "description": "错误说明信息"
+    }
+  },
+  "$defs": {
+    "query": {
+      "title": "/api/reply-summary 查询参数",
+      "type": "object",
+      "required": ["pane"],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+:[A-Za-z0-9]+$",
+          "description": "窗格标识符，形如 workspace:pane"
+        }
+      }
+    }
+  }
+}

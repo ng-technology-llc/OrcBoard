@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/peek.schema.json",
+  "title": "/api/peek",
+  "description": "窗格屏幕文本、最新回复、多轮对话、单聊记录，以及按转录合成的工具调用条目（停靠栏「领队在做什么」用，#1418）。server.py 产出，页面只读。入参校验在 $defs.query。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["text", "reply", "turns", "chat", "source", "steps", "revision"],
+  "properties": {
+    "text": {
+      "type": "string",
+      "description": "窗格尾部屏幕纯文本"
+    },
+    "reply": {
+      "type": ["string", "null"],
+      "description": "智能体最新一条回复，暂无时为 null"
+    },
+    "turns": {
+      "type": "array",
+      "description": "智能体多轮问答记录列表",
+      "items": {
+        "anyOf": [
+          {
+            "title": "claude",
+            "type": "object",
+            "required": ["you", "agent", "at"],
+            "properties": {
+              "you": {
+                "type": "string",
+                "description": "提问者输入"
+              },
+              "agent": {
+                "type": "string",
+                "description": "智能体回复"
+              },
+              "at": {
+                "type": "string",
+                "description": "时间戳 (ISO 8601)"
+              }
+            }
+          },
+          {
+            "title": "agy",
+            "type": "object",
+            "required": ["you", "agent", "at"],
+            "properties": {
+              "you": {
+                "type": "string",
+                "description": "提问者输入"
+              },
+              "agent": {
+                "type": "string",
+                "description": "智能体回复"
+              },
+              "at": {
+                "type": "null",
+                "description": "时间戳（未提供时为 null）"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "chat": {
+      "type": "array",
+      "description": "单聊消息记录列表",
+      "items": {
+        "anyOf": [
+          {
+            "title": "claude",
+            "type": "object",
+            "required": ["who", "text", "at", "via", "images"],
+            "properties": {
+              "who": {
+                "type": "string",
+                "enum": ["you", "lead", "agent"],
+                "description": "消息发送者"
+              },
+              "text": {
+                "type": "string",
+                "description": "消息正文"
+              },
+              "at": {
+                "type": "string",
+                "description": "发送时间 (ISO 8601)"
+              },
+              "via": {
+                "type": "string",
+                "description": "来源通道，如 you 或 event"
+              },
+              "images": {
+                "type": "integer",
+                "description": "附带图片数量"
+              },
+              "turn": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "回合序号（#2633）：这一条属于会话记录里第几个回合，每来一条 Owner 的话或一次事件加一，同一份会话记录里只增不减；换了会话记录文件从小数重新开始。看板每条都带；页面拿它和「正在写」那段的 chat_turn 比（events.md）"
+              }
+            }
+          },
+          {
+            "title": "agy",
+            "type": "object",
+            "required": ["who", "text", "at", "via", "images"],
+            "properties": {
+              "who": {
+                "type": "string",
+                "enum": ["you", "lead", "agent"],
+                "description": "消息发送者"
+              },
+              "text": {
+                "type": "string",
+                "description": "消息正文"
+              },
+              "at": {
+                "type": "null",
+                "description": "发送时间（未提供时为 null）"
+              },
+              "via": {
+                "type": "string",
+                "description": "来源通道"
+              },
+              "images": {
+                "type": "integer",
+                "description": "附带图片数量"
+              },
+              "turn": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "回合序号（#2633），同 claude 分支"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "source": {
+      "type": "string",
+      "enum": ["transcript", "screen"],
+      "description": "条目的来源：transcript 是读到了有转录解析器的转录；screen 是读不到转录、窗格不在快照里，或 agent 没有转录解析器（agy、codex 等），此时 steps 为空，页面退回显示屏幕文本"
+    },
+    "steps": {
+      "type": "array",
+      "description": "转录里的工具调用，按 tool_use_id 把调用和结果合成一条，旧的在前、新的在后，最多最近 30 条；助手说的话不在里面。source 为 screen 时为空数组",
+      "items": {
+        "type": "object",
+        "required": ["id", "tool", "summary", "status", "started_at", "ended_at", "duration_s"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "tool_use_id"
+          },
+          "tool": {
+            "type": "string",
+            "description": "工具名，如 Bash、Read、Edit、Grep、WebSearch"
+          },
+          "summary": {
+            "type": "string",
+            "description": "一句话摘要：Bash 取命令第一行，读写文件取路径，Grep/Glob 取搜索式，WebSearch 取搜索词，WebFetch 取地址，子任务取描述；没有可写的为空串"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "done", "failed"],
+            "description": "running 是调用已发出还没有结果；done 是结果回来了；failed 是结果带失败标记（is_error），或这一轮已结束而没有结果（被打断）"
+          },
+          "started_at": {
+            "type": "string",
+            "description": "调用的时刻 (ISO 8601，UTC)"
+          },
+          "ended_at": {
+            "type": ["string", "null"],
+            "description": "结果回来（或被打断）的时刻 (ISO 8601，UTC)；进行中为 null"
+          },
+          "duration_s": {
+            "type": "integer",
+            "description": "用时（秒）；进行中的写到后台读这一刻为止"
+          }
+        }
+      }
+    },
+    "revision": {
+      "type": "integer",
+      "description": "随条目增减、状态变化变大的整数；两次读到一样就是没有新东西。只在同一份转录里单调递增：转录被截短重读后会从 0 重新数，页面按「变了」而不是「变大了」判断"
+    }
+  },
+  "$defs": {
+    "query": {
+      "title": "/api/peek 查询参数",
+      "type": "object",
+      "required": ["pane"],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9]+:[A-Za-z0-9]+$",
+          "description": "窗格标识符：本机窗格写 workspace:pane；远程机器上的窗格写 <机器>/<workspace:pane>（#2614），只读屏幕，reply、turns、chat、steps 为空，机器最近一次没连上时不读屏、text 写明原因"
+        },
+        "screen": {
+          "type": "string",
+          "enum": ["0", "1"],
+          "description": "是否获取屏幕文本，'0' 为不读"
+        }
+      }
+    }
+  }
+}

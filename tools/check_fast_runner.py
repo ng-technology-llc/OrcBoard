@@ -1,0 +1,577 @@
+"""快速检查：只跑受本次改动影响的测试和始终要跑的快检。
+
+用法（由 tools/check-fast.sh 调用）：
+  check_fast_runner.py                   提交前（读暂存区改动）
+  check_fast_runner.py <from>..<to>      检查指定提交范围
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# ── 始终要跑的快检 ──────────────────────────────────────────────
+# 导入检查（check.sh 开头的 ast 扫描）、check_copy、契约自检——这些本来就快。
+ALWAYS_CHECKS = [
+    "import_scan",     # 测试文件不能读本地路径
+    "check_copy",      # 文字用词防回退
+    "contract_self",   # 契约自检
+    "check_ruff",      # 后台 Python 的 ruff 检查，只拦新增（#1415，只查改到的 .py）
+]
+
+# ── 只改文档 → 直接通过 ──────────────────────────────────────────
+DOC_ONLY_EXTENSIONS = {".md", ".scratch", ".txt"}
+
+# ── 文件本身不是模块、但测试它的是某个测试文件 ─────────────────────
+# 按文件名匹配找不到对应测试时，用这张表指明测试文件。
+FILE_TEST_ALIASES = {
+    "tools/check_fast_runner.py": ["tests/test_check_fast.py"],
+    ".githooks/pre-commit": ["tests/test_check_fast.py"],
+    "tools/perf_budget.json": ["tests/test_perf_budget.py"],
+    "tools/ci-tested-tree.mjs": ["tests/test_ci_plan.py"],
+    "common/beats.py": ["tests/test_liveness.py", "tests/test_health_api.py"],
+    "jobs/liveness.py": ["tests/test_liveness.py"],
+    "web/health.py": ["tests/test_health_api.py"],
+}
+
+# ── 公共模块：改了它时要跑的测试文件集合 ──────────────────────────
+# 这些模块被多处引用，不能只凭文件名匹配单个测试文件。
+# 映射的值是测试文件的 stem（不含 test_ 前缀和 .py 后缀）。
+BROAD_MODULES = {
+    "board.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "domain/asks.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "domain/ask_cards.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "domain/workers.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "domain/issues.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "domain/glance.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "domain/lead.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "domain/requests.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "store/tracker.py": [
+        "board", "board_assembly", "contract_board_output",
+        "contract_degrade", "contract_fix",
+    ],
+    "store/db.py": [
+        "store_db", "auto_notify", "000_state_isolation", "readonly",
+    ],
+    "server.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "web/handler.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access", "health_api",
+    ],
+    "web/access.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "web/static.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "web/app.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "web/views.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "jobs/poll.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access", "poll_savings", "liveness",
+    ],
+    "jobs/locate.py": [
+        "poll_savings", "transcripts",
+    ],
+    "jobs/timing.py": [
+        "timing_log",
+    ],
+    "jobs/lead_reads.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "jobs/owner.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "act/send.py": [
+        "server", "direct_endpoint", "request_host",
+        "static", "remote_access",
+    ],
+    "infer.py": [
+        "infer", "inferred_wait", "inferred_ask_questions_file",
+        "infer_issue_link", "infer_issue_titles",
+    ],
+    "collect/transcript_formats.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "collect/transcript_locate.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "collect/transcript_progress.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "collect/transcript_reader.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "domain/chat.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "domain/question_text.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "domain/lead_asks.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "domain/owner_answers.py": [
+        "transcripts", "lead_reply_format",
+    ],
+    "watcher.py": [
+        "watchdog_before_first_read", "watchdog_status",
+        "background_wake", "background_status", "background_tasks",
+    ],
+}
+
+
+def changed_files(commit_range: str | None) -> list[str]:
+    """返回改动的文件路径列表（相对于仓库根目录）。"""
+    if commit_range:
+        # 指定提交范围
+        parts = commit_range.split("..", 1)
+        if len(parts) != 2:
+            print(f"check-fast: 提交范围格式应为 <from>..<to>，收到 {commit_range!r}", file=sys.stderr)
+            sys.exit(1)
+        result = subprocess.run(
+            ["git", "diff", "--name-only", parts[0], parts[1]],
+            capture_output=True, text=True, cwd=ROOT,
+        )
+    else:
+        # 提交前：读已暂存的文件
+        result = subprocess.run(
+            ["git", "diff", "--name-only", "--cached"],
+            capture_output=True, text=True, cwd=ROOT,
+        )
+        if result.returncode != 0:
+            print(f"check-fast: git diff --cached failed: {result.stderr.strip()}", file=sys.stderr)
+            sys.exit(1)
+        staged = result.stdout.strip().splitlines()
+        # 也检查未暂存但已修改的文件（工作树改动）
+        result2 = subprocess.run(
+            ["git", "diff", "--name-only", "HEAD"],
+            capture_output=True, text=True, cwd=ROOT,
+        )
+        unstaged = result2.stdout.strip().splitlines() if result2.returncode == 0 else []
+        return list(dict.fromkeys(staged + unstaged))  # 去重保序
+    if result.returncode != 0:
+        print(f"check-fast: git diff failed: {result.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+    return result.stdout.strip().splitlines()
+
+
+def is_doc_only(files: list[str]) -> bool:
+    """只改了文档、.md、.scratch 时直接通过。"""
+    return all(
+        Path(f).suffix in DOC_ONLY_EXTENSIONS
+        for f in files
+    )
+
+
+def select_tests(files: list[str]) -> tuple[list[str], list[str]]:
+    """根据改动文件选出需要跑的测试文件路径和跳过原因。
+
+    返回 (test_files, reasons)。
+    """
+    test_files: dict[str, str] = {}  # path -> reason
+    reasons: list[str] = []
+    tests_dir = ROOT / "tests"
+
+    for f in files:
+        p = Path(f)
+
+        # 0. 有指定测试文件的特殊文件
+        if f in FILE_TEST_ALIASES:
+            for t in FILE_TEST_ALIASES[f]:
+                if (ROOT / t).is_file():
+                    test_files[t] = f"改了 {f}"
+            continue
+
+        # 1. 改的就是测试文件 → 跑它自己（已被删除的不进测试集合）
+        if f.startswith("tests/test_") and f.endswith(".py"):
+            if (ROOT / f).is_file():
+                test_files[f] = f"改了测试文件 {f}"
+            else:
+                reasons.append(f"测试文件 {f} 已被删除，其余由 CI 的整套把关")
+            continue
+
+        # 2. 改了 tests/ 下的非测试文件（fixture 等）→ 跑所有测试
+        if f.startswith("tests/"):
+            # 改了 fixture 或 _isolation.py 之类，安全起见跑全部
+            reasons.append(f"改了 {f}，跑全部测试")
+            all_tests = sorted(str(t.relative_to(ROOT)) for t in tests_dir.glob("test_*.py"))
+            for t in all_tests:
+                if (ROOT / t).is_file():
+                    test_files[t] = f"改了 {f}"
+            continue
+
+        # 3. 改了 tools/ 下的文件
+        if f.startswith("tools/"):
+            stem = p.stem.replace("-", "_").replace(".", "_")
+            # 找匹配的测试
+            candidates = sorted(tests_dir.glob(f"test_{stem}*.py"))
+            if candidates:
+                for c in candidates:
+                    rel = str(c.relative_to(ROOT))
+                    if (ROOT / rel).is_file():
+                        test_files[rel] = f"改了 {f}"
+            elif p.name == "check_copy.py":
+                for pattern in ["test_check_copy*.py"]:
+                    for c in sorted(tests_dir.glob(pattern)):
+                        rel = str(c.relative_to(ROOT))
+                        if (ROOT / rel).is_file():
+                            test_files[rel] = f"改了 {f}"
+            else:
+                reasons.append(f"改了 {f}，没有对应测试文件，其余由 CI 的整套把关")
+            continue
+
+        # 4. 改了根目录的 .py 模块
+        if p.suffix == ".py" and "/" not in f:
+            module_name = p.stem
+            # 检查是否是公共模块
+            if f in BROAD_MODULES:
+                for test_stem in BROAD_MODULES[f]:
+                    test_path = f"tests/test_{test_stem}.py"
+                    if (ROOT / test_path).is_file():
+                        test_files[test_path] = f"改了公共模块 {f}"
+                reasons.append(f"改了公共模块 {f}，跑直接相关的测试文件集合，其余由 CI 的整套把关")
+                continue
+            else:
+                # 按 test_<module>*.py 匹配
+                candidates = sorted(tests_dir.glob(f"test_{module_name}*.py"))
+                if candidates:
+                    for c in candidates:
+                        rel = str(c.relative_to(ROOT))
+                        if (ROOT / rel).is_file():
+                            test_files[rel] = f"改了 {f}"
+                else:
+                    reasons.append(f"改了 {f}，没有对应测试文件，其余由 CI 的整套把关")
+            continue
+
+        # 4b. 改了子包下的 .py 模块（common/, collect/, domain/, store/, jobs/, act/, web/, ai/）
+        subpackages = {"common", "collect", "domain", "store", "jobs", "act", "web", "ai"}
+        if p.suffix == ".py" and len(p.parts) > 1 and p.parts[0] in subpackages:
+            pkg = p.parts[0]
+            mod = p.stem
+            if f in BROAD_MODULES:
+                for test_stem in BROAD_MODULES[f]:
+                    test_path = f"tests/test_{test_stem}.py"
+                    if (ROOT / test_path).is_file():
+                        test_files[test_path] = f"改了公共模块 {f}"
+                reasons.append(f"改了公共模块 {f}，跑直接相关的测试文件集合，其余由 CI 的整套把关")
+                continue
+
+            patterns = [
+                re.compile(rf"\bimport\s+{pkg}\.{mod}\b"),
+                re.compile(rf"\bfrom\s+{pkg}\.{mod}\s+import\b"),
+                re.compile(rf"\bfrom\s+{pkg}\s+import\s+[^#\n]*\b{mod}\b"),
+            ]
+            for tf in sorted(tests_dir.glob("test_*.py")):
+                rel = str(tf.relative_to(ROOT))
+                try:
+                    content = tf.read_text(encoding="utf-8")
+                    if any(pat.search(content) for pat in patterns):
+                        test_files[rel] = f"引用了 {f}"
+                except OSError:
+                    pass
+            reasons.append(f"改了子包模块 {f}，选出引用它的测试文件集合，其余由 CI 的整套把关")
+            continue
+
+        # 5. 改了前端文件（index.html, static/, ui/）
+        if f == "index.html" or f.startswith("static/") or f.startswith("ui/"):
+            # 前端文件不影响 Python 测试
+            reasons.append(f"改了 {f}，前端改动由 CI 的 Playwright 把关")
+            continue
+
+        # 6. 改了配置文件
+        if f.startswith("config/"):
+            stem = p.stem.replace("-", "_")
+            candidates = sorted(tests_dir.glob(f"test_*{stem}*.py"))
+            if candidates:
+                for c in candidates:
+                    rel = str(c.relative_to(ROOT))
+                    if (ROOT / rel).is_file():
+                        test_files[rel] = f"改了 {f}"
+            else:
+                reasons.append(f"改了 {f}，没有对应测试文件，其余由 CI 的整套把关")
+            continue
+
+        # 7. 改了 .github/ / docs/ / 其他
+        if p.suffix in DOC_ONLY_EXTENSIONS:
+            continue  # 纯文档，跳过
+        reasons.append(f"改了 {f}，其余由 CI 的整套把关")
+
+    # 保证选出的集合每一项都是磁盘上真实存在的测试文件（整套测试的子集）
+    valid_tests = [t for t in sorted(test_files.keys()) if (ROOT / t).is_file()]
+    return valid_tests, reasons
+
+
+def run_import_scan(python: str) -> bool:
+    """check.sh 开头的 ast 扫描：测试文件不能读本地路径。"""
+    script = r'''
+import ast
+import sys
+from pathlib import Path
+
+bad_prefixes = (".scratch", "/Users/")
+violations = []
+
+for path in sorted(Path("tests").rglob("*.py")):
+    if "__pycache__" in path.parts:
+        continue
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError) as exc:
+        sys.stderr.write(f"check-fast: {path}: {exc}\n")
+        raise SystemExit(1)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if name not in {"Path", "open"} or not node.args:
+            continue
+        arg = node.args[0]
+        if (
+            isinstance(arg, ast.Constant)
+            and isinstance(arg.value, str)
+            and arg.value.startswith(bad_prefixes)
+        ):
+            violations.append((path, node.lineno, arg.value))
+
+if violations:
+    sys.stderr.write("check-fast: tests read uncommitted local paths:\n")
+    for path, lineno, value in violations:
+        sys.stderr.write(f"  {path}:{lineno}: {value!r}\n")
+    raise SystemExit(1)
+'''
+    result = subprocess.run([python, "-I", "-c", script], cwd=ROOT)
+    return result.returncode == 0
+
+
+def run_check_copy(python: str) -> bool:
+    """跑 tools/check_copy.py。"""
+    check_copy = ROOT / "tools" / "check_copy.py"
+    if not check_copy.exists():
+        return True
+    result = subprocess.run([python, "-I", str(check_copy)], cwd=ROOT)
+    return result.returncode == 0
+
+
+def run_contract_self(python: str) -> bool:
+    """跑 tools/contract_check.py --self-test。"""
+    contract = ROOT / "tools" / "contract_check.py"
+    if not contract.exists():
+        return True
+    result = subprocess.run([python, "-I", str(contract), "--self-test"], cwd=ROOT)
+    return result.returncode == 0
+
+
+def run_check_ruff(python: str, files: list[str]) -> bool:
+    """跑 tools/check_ruff.py，只查本次改到的 .py（基线只拦新增，#1415）。"""
+    py_files = [f for f in files if f.endswith(".py") and (ROOT / f).is_file()]
+    check_ruff_tool = ROOT / "tools" / "check_ruff.py"
+    if not py_files or not check_ruff_tool.is_file():
+        return True
+    result = subprocess.run(
+        [python, "-I", str(check_ruff_tool), "--files", *py_files], cwd=ROOT,
+    )
+    return result.returncode == 0
+
+
+def run_check_layers(python: str) -> bool:
+    """跑 tools/check_layers.py。"""
+    check_layers_tool = ROOT / "tools" / "check_layers.py"
+    if not check_layers_tool.is_file():
+        return True
+    result = subprocess.run([python, "-I", str(check_layers_tool)], cwd=ROOT)
+    return result.returncode == 0
+
+
+def get_move_allow_targets() -> dict[Path, tuple[str, list[str]]]:
+    allow_dir = ROOT / "tools" / "move_allow"
+    targets: dict[Path, tuple[str, list[str]]] = {}
+    if not allow_dir.is_dir():
+        return targets
+    for p in sorted(allow_dir.glob("*.txt")):
+        header = ""
+        try:
+            for line in p.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("# base "):
+                    header = line
+                    break
+        except OSError:
+            continue
+        if header:
+            parts = header[len("# base ") :].split()
+            if len(parts) >= 3 and parts[1] == "files":
+                base_sha = parts[0]
+                target_files = parts[2:]
+                targets[p] = (base_sha, target_files)
+    return targets
+
+
+def run_tests(python: str, test_files: list[str]) -> bool:
+    """跑选出的测试文件。"""
+    if not test_files:
+        return True
+
+    tmp_base = os.environ.get("TMPDIR", "/tmp")
+    test_home = subprocess.run(
+        ["mktemp", "-d", f"{tmp_base.rstrip('/')}/orcboard-tests.XXXXXX"],
+        capture_output=True, text=True,
+    ).stdout.strip()
+
+    env = os.environ.copy()
+    env["HOME"] = test_home
+    env["ORCBOARD_TEST_HOME"] = test_home
+    env["ORCBOARD_STATE"] = f"{test_home}/.local/state/orcboard/state.json"
+
+    result = subprocess.run(
+        [python, "-m", "unittest"] + test_files + ["-v"],
+        cwd=ROOT, env=env,
+    )
+
+    subprocess.run(["rm", "-rf", test_home], capture_output=True)
+    return result.returncode == 0
+
+
+def main() -> None:
+    commit_range = sys.argv[1] if len(sys.argv) > 1 else None
+    python = sys.executable
+
+    files = changed_files(commit_range)
+
+    if not files:
+        print("check-fast: 没有改动的文件，跳过。")
+        return
+
+    print(f"check-fast: 检测到 {len(files)} 个改动文件")
+
+    # 只改了文档 → 直接通过
+    if is_doc_only(files):
+        print("check-fast: 只改了文档，跳过测试。")
+        return
+
+    test_files, reasons = select_tests(files)
+    failed = False
+
+    # 始终要跑的快检
+    print("check-fast: 跑始终检查...")
+    if not run_import_scan(python):
+        print("check-fast: FAIL import_scan", file=sys.stderr)
+        failed = True
+    if not run_check_copy(python):
+        print("check-fast: FAIL check_copy", file=sys.stderr)
+        failed = True
+    if not run_contract_self(python):
+        print("check-fast: FAIL contract_self", file=sys.stderr)
+        failed = True
+    if not run_check_ruff(python, files):
+        print("check-fast: FAIL check_ruff", file=sys.stderr)
+        failed = True
+
+    # 改了任何产品 .py 跑分层检查
+    subpackages = {"common", "collect", "domain", "store", "jobs", "act", "web", "ai"}
+    has_product_py = any(
+        Path(f).suffix == ".py" and ("/" not in f or Path(f).parts[0] in subpackages)
+        for f in files
+    )
+    if has_product_py:
+        print("check-fast: 跑分层检查...")
+        if not run_check_layers(python):
+            print("check-fast: FAIL check_layers", file=sys.stderr)
+            failed = True
+
+    # 改了 tools/move_allow/ 或 --files 列的文件时跑搬家核对
+    move_targets = get_move_allow_targets()
+    diff_base = "origin/main"
+    res_base = subprocess.run(["git", "rev-parse", "--verify", "origin/main"], capture_output=True, cwd=ROOT)
+    if res_base.returncode != 0:
+        diff_base = "main"
+
+    for allow_file, (base_sha, target_files) in move_targets.items():
+        rel_allow = str(allow_file.relative_to(ROOT))
+        in_base = (
+            subprocess.run(
+                ["git", "cat-file", "-e", f"{diff_base}:{rel_allow}"],
+                capture_output=True,
+                cwd=ROOT,
+            ).returncode
+            == 0
+        )
+        # 已并入基准分支的历史放行单，未被本次修改时不重复跑
+        if in_base and rel_allow not in files:
+            continue
+        should_run = rel_allow in files or any(tf in files for tf in target_files)
+        if should_run:
+            print(f"check-fast: 跑搬家核对 {rel_allow}...")
+            cmd = [python, "-I", "tools/check_move.py", "--base", base_sha, "--files", *target_files, "--allow", rel_allow]
+            res = subprocess.run(cmd, cwd=ROOT)
+            if res.returncode != 0:
+                print("check-fast: FAIL check_move", file=sys.stderr)
+                failed = True
+
+    # 打印选出的测试和原因
+    if test_files:
+        print(f"check-fast: 选出 {len(test_files)} 个测试文件：")
+        for t in test_files:
+            print(f"  {t}")
+    else:
+        print("check-fast: 没有选出需要跑的测试文件。")
+
+    for r in reasons:
+        print(f"check-fast: {r}")
+
+    # 跑选出的测试
+    if test_files:
+        print("check-fast: 跑测试...")
+        if not run_tests(python, test_files):
+            print("check-fast: FAIL tests", file=sys.stderr)
+            failed = True
+
+    if failed:
+        sys.exit(1)
+
+    print("check-fast: 全部通过。")
+
+
+if __name__ == "__main__":
+    main()

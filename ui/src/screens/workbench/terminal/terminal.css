@@ -1,0 +1,7 @@
+.terminal-block {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  box-sizing: border-box;
+}

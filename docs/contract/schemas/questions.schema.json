@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/questions.schema.json",
+  "title": "questions.json",
+  "description": "领队问 Owner 的题。领队写，看板只读（lead_questions.py）。见 lead-board.md「questions.json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["version", "questions"],
+  "allOf": [{"required": ["lead", "updated_at"], "x-severity": "warn"}],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "updated_at": {"type": "string", "format": "date-time", "x-severity": "warn"},
+    "lead": {
+      "type": "object",
+      "x-severity": "warn",
+      "required": ["pane"],
+      "properties": {
+        "name": {"type": "string"},
+        "pane": {"type": "string", "pattern": "\\S", "description": "不能为空"}
+      }
+    },
+    "questions": {
+      "type": "array",
+      "x-unique-by": "id",
+      "items": {"$ref": "#/$defs/question"}
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S", "description": "不能为空"},
+    "question": {
+      "type": "object",
+      "required": ["id", "title", "reply", "status"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "header": {"type": ["string", "null"], "maxLength": 12, "description": "卡顶的题头标签，不超过 12 个字；缺省不出标签"},
+        "body": {"type": ["string", "null"]},
+        "reply": {"enum": ["choice", "text", "fixed"]},
+        "options": {
+          "type": ["array", "null"],
+          "x-unique-by": "key",
+          "items": {
+            "type": "object",
+            "required": ["key", "label"],
+            "properties": {
+              "key": {"$ref": "#/$defs/text"},
+              "label": {"$ref": "#/$defs/text"},
+              "detail": {"type": ["string", "null"]}
+            }
+          }
+        },
+        "recommended": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "asked_at": {"type": "string", "format": "date-time", "x-severity": "warn"},
+        "status": {"enum": ["open", "answered", "withdrawn"]},
+        "answer": {"type": ["string", "null"], "x-severity": "warn"},
+        "answered_at": {
+          "anyOf": [{"type": "null"}, {"type": "string", "format": "date-time"}],
+          "x-severity": "warn"
+        }
+      },
+      "x-member-of": [{"value": "recommended", "list": "options", "key": "key"}],
+      "allOf": [
+        {"if": {"properties": {"reply": {"const": "choice"}}, "required": ["reply"]},
+         "then": {"required": ["options"], "properties": {"options": {"type": "array", "minItems": 2}}}},
+        {"if": {"properties": {"reply": {"const": "fixed"}}, "required": ["reply"]},
+         "then": {"required": ["options"], "properties": {"options": {"type": "array", "minItems": 1, "maxItems": 1}}}},
+        {"if": {"properties": {"reply": {"const": "text"}}, "required": ["reply"]},
+         "then": {"properties": {"options": {"anyOf": [{"type": "null"}, {"type": "array", "maxItems": 0}]}}}}
+      ]
+    }
+  }
+}

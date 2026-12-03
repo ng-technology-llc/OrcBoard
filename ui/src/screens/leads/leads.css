@@ -1,0 +1,250 @@
+/*
+ * 领队列表页（#leads）的样式
+ * 依据：docs/design/shell.md；行和左栏一致：名字 17 常规，第二行 15 常规，不带下划线。
+ */
+
+.leads {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding-bottom: var(--sp-7, 32px);
+}
+
+/* #1653（并进 #1552）：宽屏内容列和首页正文同一个起点——首页 .home-page 在主区里左右各留 32，
+   这里同样离主区左边 32，不再在主区里居中；窄屏照旧页边 16（主区自己留），768–1023 最宽 720 居中。
+   #1703：这里宽度改回 auto——width: 100% 再加左右 32 外边距，1024 宽时主区内容只有 712（不到 720 的上限），
+   列表按 712 宽再挤出 64，右边冲出视口 16；auto 时宽度 = 主区内容宽 − 64，最宽仍 720，和首页正文同一宽度规则 */
+@media (min-width: 1024px) {
+  .leads {
+    width: auto;
+    margin-left: 32px;
+    margin-right: 32px;
+  }
+}
+
+/* #1377：页头一行小字小结，15 灰，和组标题、行里的字同一条左线 */
+.leads-head {
+  margin: 0 0 var(--sp-3, 12px);
+  padding: 0 var(--sp-4, 16px);
+}
+
+.leads-head__sub {
+  margin: 0;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+  overflow-wrap: anywhere;
+}
+
+/* #1953：宽屏页头（64 高）到第一块 12 */
+.leads-page-head {
+  margin-bottom: var(--sp-3, 12px);
+}
+
+/* 页头里的小结：一行，省略号由 .page-head__sub 管 */
+.page-head__sub > .leads-head__sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 分组列表 .group / .group-row 的样子在 styles/surfaces.css；这里只写这一页多出来的头像和名字字重 */
+.leads__item {
+  position: relative;
+  min-width: 0;
+}
+
+.leads__row {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* #1941：置顶的行行尾一个 44×44 的实心钉按钮（和左栏同一个图标），点了取消置顶；
+   它是链接的兄弟、绝对定位在行尾，行右侧多留 56，字不会压到钉子；
+   按行顶内边距（10px）对齐名字那一行，第二行折成两行时钉子不跟着往下掉 */
+.leads__item--pinned .leads__row {
+  padding-right: 56px;
+}
+
+.leads__pin {
+  position: absolute;
+  top: 10px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit, 44px);
+  height: var(--hit, 44px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-item, 8px);
+  background: transparent;
+  color: var(--ink, #141312);
+  cursor: pointer;
+}
+
+.leads__pin:active {
+  background: var(--fill, #f1f0ed);
+}
+
+.leads__pin:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: -2px;
+}
+
+.leads__pin-error {
+  color: var(--red, #be2a14);
+}
+
+/* 44 圆头像：头像底，名字头两个字，15 加粗 */
+.leads__avatar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit, 44px);
+  height: var(--hit, 44px);
+  border-radius: calc(var(--hit, 44px) / 2);
+  background: var(--avatar, #e6e4df);
+  color: var(--ink, #141312);
+  font-size: var(--fs-meta, 15px);
+  line-height: 1;
+  font-weight: var(--w-strong, 600);
+}
+
+/* 深色已暂停（#1628），页面不再设 data-theme="dark"，只剩测试会设；头像底令牌 --avatar 没有深色取值，
+   这时借选中底 --fill-2（深色下指到 --sel），浅色字才读得清 */
+:root[data-theme='dark'] .leads__avatar {
+  background: var(--fill-2);
+}
+
+/* 名字 17 加粗；未设置领队的项目名字常规、头像淡一档（样稿 A） */
+.leads__name {
+  font-weight: var(--w-strong, 600);
+}
+
+.leads__row--unassigned .leads__name {
+  font-weight: var(--w-normal, 400);
+}
+
+.leads__row--unassigned .leads__avatar {
+  background: var(--fill-2, #eeedea);
+  color: var(--ink-2, #4d4943);
+}
+
+/* 第二行 15 灰，最多两行；正在干活的行（不是红琥珀蓝）黑字不加粗 */
+.leads__second {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 2px;
+  text-decoration: none;
+}
+
+.leads__second.leads__second--doing {
+  color: var(--ink, #141312);
+  font-weight: var(--w-normal, 400);
+}
+
+.leads__idle {
+  white-space: nowrap;
+}
+
+.leads__status {
+  display: inline;
+}
+
+.leads__status--quiet .sw-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.leads__status--quiet .sw-mark,
+.leads__status .sw-mark {
+  margin-right: 0.4em;
+}
+
+.leads__line {
+  text-decoration: none;
+}
+
+.leads__none {
+  margin: 0 0 var(--sp-3, 12px);
+  padding: 0 var(--sp-4, 16px);
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4d4943);
+}
+
+/* 组与组之间 24 */
+.leads__unassigned,
+.leads-settings {
+  margin-top: var(--sp-6, 24px);
+}
+
+/* 页底「设置」组：开关行的样子在 surfaces.css 的 .switch-row；本机断线时停用原因在行下面，远程时停用原因在白块下面 */
+.leads-settings .leads-auto__hint {
+  margin: 0;
+  padding: 0 var(--sp-4, 16px) 10px;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+}
+
+.leads-settings .leads-auto__hint--error {
+  color: var(--red, #be2a14);
+}
+
+.leads-settings__note {
+  margin: var(--sp-2, 8px) 0 0;
+  padding: 0 var(--sp-4, 16px);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+}
+
+/* #2455：手机（< 1024）领队列表按效果图（mockup-leads.html）：
+   头像 36 圆、名字常规 17/1.4、状态词连同记号加粗、一屏 11–13 行；远程时页头写「· 远程」，去掉灰底小方块；宽屏不变 */
+@media (max-width: 1023px) {
+  .leads__row {
+    min-height: 56px;
+  }
+
+  .leads__avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+  }
+
+  .leads__name {
+    line-height: 1.4;
+    font-weight: var(--w-normal, 400);
+  }
+
+  .leads__second {
+    margin-top: 0;
+  }
+
+  .leads__status:not(.leads__status--quiet),
+  .leads__status:not(.leads__status--quiet) .sw-text {
+    font-weight: var(--w-strong, 600);
+  }
+
+  .shell-main:has(.leads) [data-shell-topbar] [data-remote-badge] {
+    padding: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    font-weight: var(--w-normal, 400) !important;
+    line-height: inherit;
+  }
+
+  .shell-main:has(.leads) [data-shell-topbar] [data-remote-badge]::before {
+    content: '· ';
+  }
+}

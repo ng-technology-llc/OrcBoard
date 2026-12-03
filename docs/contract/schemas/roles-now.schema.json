@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/roles-now.schema.json",
+  "title": "roles.py now --json",
+  "description": "领队技能 roles.py now --json 的输出：每个角色此刻会用谁、首选为什么被跳过。看板只读（collect/roles_now.py），只留 checked_at、sha256、roles。见 lead-board.md「roles.py now --json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["checked_at", "sha256", "roles"],
+  "properties": {
+    "checked_at": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/role_now"
+      }
+    }
+  },
+  "$defs": {
+    "skipped": {
+      "type": "object",
+      "required": ["agent", "reason"],
+      "properties": {
+        "agent": {"type": "string"},
+        "reason": {"type": "string", "enum": ["exhausted", "claude-usage"]},
+        "until": {"type": ["string", "null"]},
+        "basis": {"type": ["string", "null"]},
+        "used_pct": {"type": "number"},
+        "threshold": {"type": "number"}
+      }
+    },
+    "choice": {
+      "type": "object",
+      "properties": {
+        "agent": {"type": ["string", "null"]},
+        "model": {"type": ["string", "null"]},
+        "effort": {"type": ["string", "null"]},
+        "pool": {"type": ["string", "null"]},
+        "skipped": {"type": "array", "items": {"$ref": "#/$defs/skipped"}},
+        "dormant": {"type": "boolean"}
+      }
+    },
+    "role_now": {
+      "allOf": [{"$ref": "#/$defs/choice"}],
+      "type": "object",
+      "properties": {
+        "by_risk": {
+          "type": "object",
+          "properties": {
+            "high": {"$ref": "#/$defs/choice"},
+            "normal": {"$ref": "#/$defs/choice"},
+            "low": {"$ref": "#/$defs/choice"}
+          }
+        }
+      }
+    }
+  }
+}

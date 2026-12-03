@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/seat.schema.json",
+  "title": "seat.json",
+  "description": "领队的座位：现在是哪个窗格、哪个会话在当领队。领队写，看板只读（lead_health.read_seat）。见 lead-board.md「seat.json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["pane_id"],
+  "properties": {
+    "pane_id": {"type": "string", "pattern": "\\S", "description": "不能为空"},
+    "agent_session": {
+      "x-severity": "warn",
+      "description": "会话号字符串，或 {\"value\": 会话号}",
+      "type": ["string", "object"],
+      "pattern": "\\S",
+      "required": ["value"],
+      "properties": {"value": {"type": "string", "pattern": "\\S"}}
+    },
+    "workspace_id": {"type": "string"},
+    "claimed_at": {"type": "string", "format": "date-time", "x-severity": "warn"}
+  },
+  "allOf": [{"required": ["agent_session"], "x-severity": "warn"}]
+}

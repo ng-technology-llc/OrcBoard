@@ -1,0 +1,57 @@
+/* 状态词、记号与徽标样式 */
+
+.sw {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--sans, sans-serif);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.5);
+  white-space: nowrap;
+}
+
+.sw-mark {
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* 状态五档颜色 */
+.sw-red { color: var(--red, #BE2A14); }
+.sw-amber { color: var(--amber, #855F00); }
+.sw-blue { color: var(--blue, #1A5CB0); }
+.sw-green { color: var(--green, #1E7034); }
+.sw-doing { color: var(--ink, #141312); }
+.sw-wait { color: var(--ink-2, #4D4943); }
+.sw-end { color: var(--ink-2, #4D4943); }
+.sw-offline { color: var(--ink-2, #4D4943); }
+
+/* 时间显示 TimeText */
+.timetext {
+  font-family: var(--sans, sans-serif);
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  white-space: nowrap;
+}
+
+/* ✻ 旋转动画：重画不重启动画 */
+@keyframes star-spin-anim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.star-ast {
+  display: inline-block;
+  line-height: 1;
+  font-style: normal;
+  vertical-align: middle;
+}
+
+.star-spin {
+  animation: star-spin-anim 1.2s linear infinite;
+  transform-origin: center center;
+}

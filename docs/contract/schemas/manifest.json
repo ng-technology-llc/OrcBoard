@@ -1,0 +1,209 @@
+{
+  "contract_version": 1,
+  "doc": "docs/contract/lead-board.md",
+  "items": [
+    {
+      "id": "questions",
+      "where": "coord",
+      "file": "questions.json",
+      "kind": "json",
+      "schema": "questions.schema.json",
+      "written_by": "lead",
+      "read_by": "lead_questions.py"
+    },
+    {
+      "id": "requests",
+      "where": "coord",
+      "file": "requests.json",
+      "kind": "json",
+      "schema": "requests.schema.json",
+      "written_by": "lead",
+      "read_by": "lead_requests.py"
+    },
+    {
+      "id": "relay",
+      "where": "coord",
+      "glob": "relay-*.json",
+      "file_pattern": "relay-[0-9]+\\.json",
+      "kind": "json",
+      "schema": "relay.schema.json",
+      "written_by": "lead/scripts/relay",
+      "read_by": "watcher.py"
+    },
+    {
+      "id": "seat",
+      "where": "coord",
+      "file": "seat.json",
+      "kind": "json",
+      "schema": "seat.schema.json",
+      "written_by": "lead",
+      "read_by": "lead_health.py"
+    },
+    {
+      "id": "watch",
+      "where": "coord",
+      "file": "watch.json",
+      "kind": "json",
+      "schema": "watch.schema.json",
+      "written_by": "lead/scripts/watch.py",
+      "read_by": "watcher.py"
+    },
+    {
+      "id": "handoff",
+      "where": "coord",
+      "file": "HANDOFF.md",
+      "kind": "text",
+      "schema": "handoff.schema.json",
+      "written_by": "lead",
+      "read_by": "lead_health.py"
+    },
+    {
+      "id": "decisions",
+      "where": "coord",
+      "file": "decisions.md",
+      "kind": "text",
+      "schema": "decisions.schema.json",
+      "written_by": "lead",
+      "read_by": "lead"
+    },
+    {
+      "id": "roles",
+      "where": "skill",
+      "file": "roles.json",
+      "kind": "json",
+      "schema": "roles.schema.json",
+      "written_by": "lead",
+      "read_by": "board.py"
+    },
+    {
+      "id": "audit-line",
+      "where": "stdout",
+      "kind": "line",
+      "schema": "audit-line.schema.json",
+      "written_by": "lead/scripts/audit.py",
+      "read_by": "resources.py"
+    },
+    {
+      "id": "roles-show",
+      "where": "stdout",
+      "kind": "json",
+      "schema": "roles-show.schema.json",
+      "written_by": "lead/scripts/roles.py show --json",
+      "read_by": "roles_view.py"
+    },
+    {
+      "id": "roles-now",
+      "where": "stdout",
+      "kind": "json",
+      "schema": "roles-now.schema.json",
+      "written_by": "lead/scripts/roles.py now --json",
+      "read_by": "collect/roles_now.py"
+    },
+    {
+      "id": "names",
+      "where": "herdr",
+      "kind": "string",
+      "schema": "names.schema.json",
+      "written_by": "lead",
+      "read_by": "board.py"
+    },
+    {
+      "id": "comment-first-line",
+      "where": "github",
+      "kind": "string",
+      "schema": "comment-first-line.schema.json",
+      "written_by": "workers",
+      "read_by": "none"
+    },
+    {
+      "id": "board-message",
+      "where": "herdr",
+      "kind": "string",
+      "schema": "board-message.schema.json",
+      "written_by": "board",
+      "read_by": "lead"
+    },
+    {
+      "id": "board",
+      "where": "api",
+      "kind": "json",
+      "schema": "board.schema.json",
+      "written_by": "server.py",
+      "read_by": "static/js"
+    },
+    {
+      "id": "board-blocks",
+      "where": "api",
+      "kind": "json",
+      "schema": "board-blocks.schema.json",
+      "written_by": "server.py",
+      "read_by": "static/js"
+    },
+    {
+      "id": "outbox-item",
+      "where": "api",
+      "kind": "json",
+      "schema": "outbox-item.schema.json",
+      "written_by": "server.py",
+      "read_by": "static/js"
+    },
+    {
+      "id": "health",
+      "where": "api",
+      "kind": "json",
+      "schema": "endpoints/health.schema.json",
+      "written_by": "server.py",
+      "read_by": "external"
+    }
+  ],
+  "endpoints": {
+    "/api/asks": "endpoints/asks.schema.json",
+    "/api/board-query": "endpoints/board-query.schema.json",
+    "/api/catchup": "endpoints/catchup.schema.json",
+    "/api/ci": "endpoints/ci.schema.json",
+    "/api/conclusion": "endpoints/conclusion.schema.json",
+    "/api/health": "endpoints/health.schema.json",
+    "/api/issue": "endpoints/issue.schema.json",
+    "/api/issues": "endpoints/issues.schema.json",
+    "/api/models": "endpoints/models.schema.json",
+    "/api/peek": "endpoints/peek.schema.json",
+    "/api/push/key": "endpoints/push-key.schema.json",
+    "/api/reply-summary": "endpoints/reply-summary.schema.json",
+    "/api/resources": "endpoints/resources.schema.json",
+    "/api/roles": "endpoints/roles.schema.json",
+    "/api/usage": "endpoints/usage.schema.json"
+  },
+  "actions": {
+    "/api/answer-dialog": "actions/answer-dialog.schema.json",
+    "/api/answer-dismiss": "actions/answer-dismiss.schema.json",
+    "/api/answer": "actions/answer.schema.json",
+    "/api/auto-notify": "actions/auto-notify.schema.json",
+    "/api/brief": "actions/brief.schema.json",
+    "/api/compose/hold": "actions/compose-hold.schema.json",
+    "/api/compose/tidy": "actions/compose-tidy.schema.json",
+    "/api/compose/undo": "actions/compose-undo.schema.json",
+    "/api/focus": "actions/focus.schema.json",
+    "/api/hook/ask-close": "actions/hook-ask-close.schema.json",
+    "/api/hook/ask": "actions/hook-ask.schema.json",
+    "/api/hook/event": "actions/hook-event.schema.json",
+    "/api/models": "actions/models.schema.json",
+    "/api/outbox-abandon": "actions/outbox-abandon.schema.json",
+    "/api/outbox-confirm": "actions/outbox-confirm.schema.json",
+    "/api/outbox-retry": "actions/outbox-retry.schema.json",
+    "/api/paste-image": "actions/paste-image.schema.json",
+    "/api/presence": "actions/presence.schema.json",
+    "/api/push/subscribe": "actions/push-subscribe.schema.json",
+    "/api/push/unsubscribe": "actions/push-unsubscribe.schema.json",
+    "/api/rail-pin": "actions/rail-pin.schema.json",
+    "/api/refresh": "actions/refresh.schema.json",
+    "/api/reply": "actions/reply.schema.json",
+    "/api/resources/check": "actions/resources-check.schema.json",
+    "/api/resources/clean/stop": "actions/resources-clean-stop.schema.json",
+    "/api/resources/clean": "actions/resources-clean.schema.json",
+    "/api/resources/viewing": "actions/resources-viewing.schema.json",
+    "/api/roles": "actions/roles.schema.json",
+    "/api/seen": "actions/seen.schema.json",
+    "/api/task": "actions/task.schema.json",
+    "/api/usage/refresh": "actions/usage-refresh.schema.json"
+  }
+}

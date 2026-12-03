@@ -1,0 +1,57 @@
+/* 引用块不占版面：它的挂点不出盒子，只有挂在页面最外层的「引用」浮层 */
+.wbk-block[data-block='conversation/quote'] {
+  display: contents;
+}
+
+.wbq-pop {
+  position: fixed;
+  z-index: 60;
+  min-height: var(--hit);
+  min-width: var(--hit);
+  padding: 0 var(--sp-4);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  color: var(--on-ink);
+  background: var(--ink);
+  border: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+/* 发送框上方的引用片段 */
+.wbq-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  border-left: 3px solid var(--rule-strong);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+
+.wbq-chip-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: center;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.wbq-chip-clear {
+  flex: 0 0 auto;
+  min-width: var(--hit);
+  min-height: var(--hit);
+  font: inherit;
+  font-size: var(--fs-body);
+  color: var(--ink-2);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}

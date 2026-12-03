@@ -1,0 +1,763 @@
+{
+  "valid": [
+    {
+      "ref": "#/$defs/lead",
+      "value": {
+        "pane": "w1:p0",
+        "name": "lead-demo",
+        "named": true,
+        "worker": false,
+        "worker_issue": 101,
+        "role": {
+          "kind": "lead",
+          "word": "领队"
+        },
+        "kind": "claude",
+        "harness": "Claude Code",
+        "model": "claude-opus",
+        "model_since": "2026-11-16T08:00:00Z",
+        "model_prev": "claude-sonnet",
+        "effort": "high",
+        "cross": false,
+        "title": "领队任务",
+        "terminal_title": "lead-demo",
+        "brief": "负责领队推进",
+        "status": "working",
+        "label": "工作中",
+        "needs_you": false,
+        "decide": false,
+        "for_seconds": 120.0,
+        "exact": true,
+        "alert": false,
+        "asked": false,
+        "detail": "正在检查代码",
+        "context": 15.5,
+        "context_used": "155k/1M",
+        "tab_label": "领队",
+        "background": {
+          "agents": 1,
+          "monitors": 0,
+          "shells": 0
+        },
+        "waiting_background": 0,
+        "activity": {
+          "tool": "Bash",
+          "what": "检查代码",
+          "tool_seconds": 12,
+          "tool_running": true,
+          "said": "运行中",
+          "said_seconds": 30,
+          "read_seconds": 15
+        },
+        "anomaly": "watchdog",
+        "level": "warn",
+        "anomaly_kind": "watchdog",
+        "answered_notes": [
+          {
+            "question": "是否继续",
+            "answer": "是",
+            "at": "2026-11-16T08:00:00Z"
+          }
+        ],
+        "report": {
+          "headline": "核心链路已跑通",
+          "waiting_on_owner": "",
+          "waiting_answered": false,
+          "asks": [
+            {
+              "question": "方案选择",
+              "quote": "请选 A 或 B",
+              "recommend": "方案 A",
+              "why": "成熟稳定",
+              "pro": "快",
+              "con": "旧",
+              "default": "A",
+              "deadline": "18:00",
+              "cost": "0",
+              "kind": "choice",
+              "options": [
+                {
+                  "label": "方案 A",
+                  "reply": "选 A",
+                  "key": "A"
+                },
+                {
+                  "label": "方案 B",
+                  "reply": "选 B",
+                  "key": "B"
+                }
+              ],
+              "recommended": 0,
+              "from_at": "2026-11-16T08:00:00Z",
+              "carried": false,
+              "ask_id": "ask-101",
+              "card_key": "card-101",
+              "answered": false,
+              "source": "conversation",
+              "ref": "#101",
+              "task_number": 1,
+              "issue_number": 101,
+              "cleared": {
+                "reason": "已确认",
+                "at": "2026-11-16T08:00:00Z"
+              }
+            }
+          ],
+          "done": [
+            "完成基础设置"
+          ],
+          "next": [
+            "继续下一阶段"
+          ],
+          "covered_at": "2026-11-16T08:00:00Z",
+          "made_at": "2026-11-16T08:00:00Z",
+          "stale": false,
+          "model": "claude-opus",
+          "fallback": {
+            "from": "claude-opus",
+            "to": "claude-haiku",
+            "error": "限流"
+          },
+          "meta": {
+            "model": "claude-opus",
+            "cost": 0.05,
+            "seconds": 3.2,
+            "input_tokens": 1200,
+            "cached_input_tokens": 800,
+            "fallback": {
+              "from": "claude-opus",
+              "to": "claude-haiku",
+              "error": "限流"
+            }
+          },
+          "no_brief": false
+        },
+        "recently_cleared": [
+          {
+            "question": "是否继续",
+            "reason": "已回答",
+            "at": "2026-11-16T08:00:00Z"
+          }
+        ],
+        "last_exchange": {
+          "you": {
+            "text": "开始",
+            "at": "2026-11-16T07:59:00Z"
+          },
+          "lead": {
+            "text": "正在执行",
+            "at": "2026-11-16T08:00:00Z"
+          }
+        },
+        "question": "请决定下一步方案",
+        "dialog": {
+          "tool_id": "tool-1",
+          "question": "确认执行？",
+          "options": [
+            {
+              "label": "确认",
+              "description": "立即执行"
+            },
+            {
+              "label": "取消",
+              "description": "取消执行"
+            }
+          ]
+        },
+        "terminal_approval": {
+          "name": "Bash"
+        },
+        "open_asks": 1,
+        "report_error": "生成简报失败",
+        "questions_file": {
+          "present": true,
+          "error": null,
+          "updated_at": "2026-11-16T08:00:00Z",
+          "lead_pane": "w1:p0",
+          "mine": true,
+          "open": 1
+        },
+        "waiting_owner": [
+          {
+            "text": "等待决定",
+            "issue": 101
+          }
+        ],
+        "report_status": {
+          "state": "queued",
+          "since": "2026-11-16T08:00:00Z",
+          "model": "Haiku 5.5",
+          "reason": "new_messages"
+        },
+        "type": "agent",
+        "group": "doing",
+        "health": {
+          "seat": {
+            "state": "ok"
+          },
+          "handoff": {
+            "age_seconds": 60,
+            "behind": {
+              "dispatched": 0,
+              "merged": 0
+            },
+            "error": null
+          },
+          "relays": {
+            "stopped": 0,
+            "issues": [],
+            "woken": []
+          },
+          "relay_stops": {
+            "stopped": [
+              {
+                "issue": 101,
+                "reason": "checks-failed",
+                "detail": "lint error",
+                "woken_at": "2026-11-16T08:00:00Z",
+                "checks": "failed",
+                "key": "wake-1",
+                "text": "检查未通过"
+              }
+            ],
+            "held": [
+              {
+                "issue": 102,
+                "why": "queued"
+              }
+            ]
+          },
+          "watchdog": {
+            "state": "running"
+          },
+          "questions": {
+            "state": "current",
+            "older_than_chat": false
+          },
+          "requests": {
+            "state": "current",
+            "older_than_chat": false
+          },
+          "context_used": "155k/1M",
+          "problems": [
+            "无问题"
+          ],
+          "notice": "领队会话的名字丢了，按席位记录认出"
+        },
+        "held": {
+          "items": [
+            {
+              "id": "h-1",
+              "send_id": "s-1a2b3c",
+              "project": "w1",
+              "pane": "w1:p0",
+              "kind": "chat",
+              "question_id": "q-7",
+              "status": "uncertain",
+              "status_at": "2026-11-16T08:00:00+00:00",
+              "attempts": 1,
+              "retry_of": "h-0",
+              "proof": "owner",
+              "screen_tail": [
+                "● 好的，我先看一下",
+                "❯"
+              ],
+              "text": "消息待发",
+              "created_at": "2026-11-16T07:59:00+00:00",
+              "window_until": "2026-11-16T08:00:05+00:00"
+            }
+          ]
+        },
+        "operate": {
+          "text": "请在终端执行命令",
+          "said": "请运行 git status",
+          "at": "2026-11-16T08:00:00Z"
+        },
+        "quota": {
+          "reset_at": 1700010000.0,
+          "auto": {
+            "state": "waiting",
+            "at": 1700010000.0
+          }
+        }
+      }
+    },
+    {
+      "ref": "#/$defs/lead",
+      "value": null
+    }
+  ],
+  "invalid": [
+    {
+      "ref": "#/$defs/lead",
+      "path": "$.model_since",
+      "value": {
+        "pane": "w1:p0",
+        "name": "lead-demo",
+        "named": true,
+        "worker": false,
+        "role": {
+          "kind": "lead",
+          "word": "领队"
+        },
+        "kind": "claude",
+        "model": "claude-opus",
+        "title": "领队",
+        "brief": "",
+        "status": "idle",
+        "label": "空闲",
+        "needs_you": false,
+        "decide": false,
+        "for_seconds": 60,
+        "exact": true,
+        "alert": false,
+        "asked": false,
+        "tab_label": "领队",
+        "waiting_background": 0,
+        "activity": null,
+        "open_asks": 0,
+        "type": "agent",
+        "group": "idle",
+        "health": {
+          "seat": {
+            "state": "ok"
+          },
+          "handoff": {
+            "age_seconds": 0,
+            "behind": null,
+            "error": null
+          },
+          "relays": {
+            "stopped": 0,
+            "issues": [],
+            "woken": []
+          },
+          "relay_stops": {
+            "stopped": [],
+            "held": []
+          },
+          "watchdog": {
+            "state": "running"
+          },
+          "questions": {
+            "state": "current",
+            "older_than_chat": false
+          },
+          "requests": null,
+          "context_used": null,
+          "problems": [],
+          "notice": null
+        }
+      }
+    },
+    {
+      "ref": "#/$defs/lead",
+      "path": "$.role.kind",
+      "value": {
+        "pane": "w1:p0",
+        "name": "lead-demo",
+        "named": true,
+        "worker": false,
+        "role": {
+          "kind": "not_a_role",
+          "word": "领队"
+        },
+        "kind": "claude",
+        "model": "claude-opus",
+        "model_since": "2026-11-16T08:00:00Z",
+        "title": "领队",
+        "brief": "",
+        "status": "idle",
+        "label": "空闲",
+        "needs_you": false,
+        "decide": false,
+        "for_seconds": 60,
+        "exact": true,
+        "alert": false,
+        "asked": false,
+        "tab_label": "领队",
+        "waiting_background": 0,
+        "activity": null,
+        "open_asks": 0,
+        "type": "agent",
+        "group": "idle",
+        "health": {
+          "seat": {
+            "state": "ok"
+          },
+          "handoff": {
+            "age_seconds": 0,
+            "behind": null,
+            "error": null
+          },
+          "relays": {
+            "stopped": 0,
+            "issues": [],
+            "woken": []
+          },
+          "relay_stops": {
+            "stopped": [],
+            "held": []
+          },
+          "watchdog": {
+            "state": "running"
+          },
+          "questions": {
+            "state": "current",
+            "older_than_chat": false
+          },
+          "requests": null,
+          "context_used": null,
+          "problems": [],
+          "notice": null
+        }
+      }
+    },
+    {
+      "ref": "#/$defs/lead",
+      "path": "$.health.seat.state",
+      "value": {
+        "pane": "w1:p0",
+        "name": "lead-demo",
+        "named": true,
+        "worker": false,
+        "role": {
+          "kind": "lead",
+          "word": "领队"
+        },
+        "kind": "claude",
+        "model": "claude-opus",
+        "model_since": "2026-11-16T08:00:00Z",
+        "title": "领队",
+        "brief": "",
+        "status": "idle",
+        "label": "空闲",
+        "needs_you": false,
+        "decide": false,
+        "for_seconds": 60,
+        "exact": true,
+        "alert": false,
+        "asked": false,
+        "tab_label": "领队",
+        "waiting_background": 0,
+        "activity": null,
+        "open_asks": 0,
+        "type": "agent",
+        "group": "idle",
+        "health": {
+          "seat": {
+            "state": "invalid_seat_state"
+          },
+          "handoff": {
+            "age_seconds": 0,
+            "behind": null,
+            "error": null
+          },
+          "relays": {
+            "stopped": 0,
+            "issues": [],
+            "woken": []
+          },
+          "relay_stops": {
+            "stopped": [],
+            "held": []
+          },
+          "watchdog": {
+            "state": "running"
+          },
+          "questions": {
+            "state": "current",
+            "older_than_chat": false
+          },
+          "requests": null,
+          "context_used": null,
+          "problems": [],
+          "notice": null
+        }
+      }
+    },
+    {
+      "ref": "#/$defs/lead",
+      "path": "$.model_prev",
+      "value": {
+        "pane": "w1:p0",
+        "name": "lead-demo",
+        "named": true,
+        "worker": false,
+        "worker_issue": 101,
+        "role": {
+          "kind": "lead",
+          "word": "领队"
+        },
+        "kind": "claude",
+        "harness": "Claude Code",
+        "model": "claude-opus",
+        "model_since": "2026-11-16T08:00:00Z",
+        "model_prev": 5,
+        "effort": "high",
+        "cross": false,
+        "title": "领队任务",
+        "terminal_title": "lead-demo",
+        "brief": "负责领队推进",
+        "status": "working",
+        "label": "工作中",
+        "needs_you": false,
+        "decide": false,
+        "for_seconds": 120.0,
+        "exact": true,
+        "alert": false,
+        "asked": false,
+        "detail": "正在检查代码",
+        "context": 15.5,
+        "context_used": "155k/1M",
+        "tab_label": "领队",
+        "background": {
+          "agents": 1,
+          "monitors": 0,
+          "shells": 0
+        },
+        "waiting_background": 0,
+        "activity": {
+          "tool": "Bash",
+          "what": "检查代码",
+          "tool_seconds": 12,
+          "tool_running": true,
+          "said": "运行中",
+          "said_seconds": 30,
+          "read_seconds": 15
+        },
+        "anomaly": "watchdog",
+        "level": "warn",
+        "anomaly_kind": "watchdog",
+        "answered_notes": [
+          {
+            "question": "是否继续",
+            "answer": "是",
+            "at": "2026-11-16T08:00:00Z"
+          }
+        ],
+        "report": {
+          "headline": "核心链路已跑通",
+          "waiting_on_owner": "",
+          "waiting_answered": false,
+          "asks": [
+            {
+              "question": "方案选择",
+              "quote": "请选 A 或 B",
+              "recommend": "方案 A",
+              "why": "成熟稳定",
+              "pro": "快",
+              "con": "旧",
+              "default": "A",
+              "deadline": "18:00",
+              "cost": "0",
+              "kind": "choice",
+              "options": [
+                {
+                  "label": "方案 A",
+                  "reply": "选 A",
+                  "key": "A"
+                },
+                {
+                  "label": "方案 B",
+                  "reply": "选 B",
+                  "key": "B"
+                }
+              ],
+              "recommended": 0,
+              "from_at": "2026-11-16T08:00:00Z",
+              "carried": false,
+              "ask_id": "ask-101",
+              "card_key": "card-101",
+              "answered": false,
+              "source": "conversation",
+              "ref": "#101",
+              "task_number": 1,
+              "issue_number": 101,
+              "cleared": {
+                "reason": "已确认",
+                "at": "2026-11-16T08:00:00Z"
+              }
+            }
+          ],
+          "done": [
+            "完成基础设置"
+          ],
+          "next": [
+            "继续下一阶段"
+          ],
+          "covered_at": "2026-11-16T08:00:00Z",
+          "made_at": "2026-11-16T08:00:00Z",
+          "stale": false,
+          "model": "claude-opus",
+          "fallback": {
+            "from": "claude-opus",
+            "to": "claude-haiku",
+            "error": "限流"
+          },
+          "meta": {
+            "model": "claude-opus",
+            "cost": 0.05,
+            "seconds": 3.2,
+            "input_tokens": 1200,
+            "cached_input_tokens": 800,
+            "fallback": {
+              "from": "claude-opus",
+              "to": "claude-haiku",
+              "error": "限流"
+            }
+          },
+          "no_brief": false
+        },
+        "recently_cleared": [
+          {
+            "question": "是否继续",
+            "reason": "已回答",
+            "at": "2026-11-16T08:00:00Z"
+          }
+        ],
+        "last_exchange": {
+          "you": {
+            "text": "开始",
+            "at": "2026-11-16T07:59:00Z"
+          },
+          "lead": {
+            "text": "正在执行",
+            "at": "2026-11-16T08:00:00Z"
+          }
+        },
+        "question": "请决定下一步方案",
+        "dialog": {
+          "tool_id": "tool-1",
+          "question": "确认执行？",
+          "options": [
+            {
+              "label": "确认",
+              "description": "立即执行"
+            },
+            {
+              "label": "取消",
+              "description": "取消执行"
+            }
+          ]
+        },
+        "terminal_approval": {
+          "name": "Bash"
+        },
+        "open_asks": 1,
+        "report_error": "生成简报失败",
+        "questions_file": {
+          "present": true,
+          "error": null,
+          "updated_at": "2026-11-16T08:00:00Z",
+          "lead_pane": "w1:p0",
+          "mine": true,
+          "open": 1
+        },
+        "waiting_owner": [
+          {
+            "text": "等待决定",
+            "issue": 101
+          }
+        ],
+        "report_status": {
+          "state": "queued",
+          "since": "2026-11-16T08:00:00Z",
+          "model": "Haiku 5.5",
+          "reason": "new_messages"
+        },
+        "type": "agent",
+        "group": "doing",
+        "health": {
+          "seat": {
+            "state": "ok"
+          },
+          "handoff": {
+            "age_seconds": 60,
+            "behind": {
+              "dispatched": 0,
+              "merged": 0
+            },
+            "error": null
+          },
+          "relays": {
+            "stopped": 0,
+            "issues": [],
+            "woken": []
+          },
+          "relay_stops": {
+            "stopped": [
+              {
+                "issue": 101,
+                "reason": "checks-failed",
+                "detail": "lint error",
+                "woken_at": "2026-11-16T08:00:00Z",
+                "checks": "failed",
+                "key": "wake-1",
+                "text": "检查未通过"
+              }
+            ],
+            "held": [
+              {
+                "issue": 102,
+                "why": "queued"
+              }
+            ]
+          },
+          "watchdog": {
+            "state": "running"
+          },
+          "questions": {
+            "state": "current",
+            "older_than_chat": false
+          },
+          "requests": {
+            "state": "current",
+            "older_than_chat": false
+          },
+          "context_used": "155k/1M",
+          "problems": [
+            "无问题"
+          ],
+          "notice": "领队会话的名字丢了，按席位记录认出"
+        },
+        "held": {
+          "items": [
+            {
+              "id": "h-1",
+              "send_id": "s-1a2b3c",
+              "project": "w1",
+              "pane": "w1:p0",
+              "kind": "chat",
+              "question_id": "q-7",
+              "status": "uncertain",
+              "status_at": "2026-11-16T08:00:00+00:00",
+              "attempts": 1,
+              "retry_of": "h-0",
+              "proof": "owner",
+              "screen_tail": [
+                "● 好的，我先看一下",
+                "❯"
+              ],
+              "text": "消息待发",
+              "created_at": "2026-11-16T07:59:00+00:00",
+              "window_until": "2026-11-16T08:00:05+00:00"
+            }
+          ]
+        },
+        "operate": {
+          "text": "请在终端执行命令",
+          "said": "请运行 git status",
+          "at": "2026-11-16T08:00:00Z"
+        },
+        "quota": {
+          "reset_at": 1700010000.0,
+          "auto": {
+            "state": "waiting",
+            "at": 1700010000.0
+          }
+        }
+      }
+    }
+  ]
+}

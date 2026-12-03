@@ -1,0 +1,738 @@
+/* 工单页。颜色只用 tokens.css 的变量；分组标题 17 号、前面带记号。
+   #1658 起照样稿 A（#1621 方案 1、2.7「工单」）：页头右边圆形「刷新」，下面胶囊搜索框和「筛选」按钮，
+   筛选收进面板（ui/Sheet.tsx）；列表是白底分组列表，行与行之间不画线，一行一个看得见的记号。 */
+
+.issues {
+  padding: var(--sp-4, 16px) var(--gutter, 16px) var(--sp-8, 48px);
+  color: var(--ink, #141312);
+  font-family: var(--sans, sans-serif);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.issues * {
+  box-sizing: border-box;
+}
+
+/* 窄于 1024：外壳已经留了 16 的页边和顶上 16 间距，这页不再另加上边距和左右边 */
+@media (max-width: 1023px) {
+  .issues {
+    padding-top: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+.issues[data-wide='no'] > :first-child {
+  margin-top: 0;
+}
+
+/* 内容一栏最宽 720（rules.md「间距」）；宽屏的详情和筛选面板排在它右边 */
+.issues-head,
+.issues-tools,
+.issues > .issues-note {
+  max-width: 720px;
+}
+
+/* 宽屏：页头由 ui/PageHead.tsx 画（页名 20 加粗、计数居中在 720 列上方、刷新键在列的右端）；
+   页头自己顶在主区顶上 16（shell-page-head），到搜索框那一行 12 */
+.issues[data-wide='yes'] {
+  padding-top: 0;
+}
+
+.issues-head.page-head {
+  margin-bottom: var(--sp-3, 12px);
+}
+
+.issues-head.page-head .issues-meta {
+  justify-content: center;
+}
+
+.issues-meta {
+  margin: 0;
+  color: var(--ink-2, #4d4943);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  display: flex;
+  gap: var(--sp-3, 12px);
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* 窄屏（<1024）：计数写成列表第一组上方的组标题（17 加粗，白块外），「清空筛选」跟在同一行末尾 */
+.issues-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2, 8px);
+  padding: 0 var(--sp-4, 16px);
+  margin-bottom: var(--sp-2, 8px);
+}
+
+.issues-list-head__title {
+  margin: 0;
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #141312);
+}
+
+.issues-list-head .issue-link {
+  margin-right: -8px;
+  flex: none;
+}
+
+/* 页头右边的圆形「刷新」（ui/CircleButton.tsx，样子在 styles/surfaces.css 的 .circle-btn） */
+.issues-refresh {
+  margin-left: auto;
+}
+
+.topbar__slot .issues-refresh {
+  margin-left: 0;
+}
+
+.issues-note {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4d4943);
+  margin: 12px 0;
+}
+
+.issues-empty {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4d4943);
+  margin: 24px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.issues-empty p {
+  margin: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* 按钮与链接：可点区域不小于 44 */
+.issue-link,
+.issue-chip,
+.issue-more,
+.issue-row__action {
+  min-height: var(--hit, 44px);
+  min-width: var(--hit, 44px);
+  padding: 8px 16px;
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink, #141312);
+  background: var(--fill, #f1f0ed);
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  cursor: pointer;
+}
+
+.issue-link {
+  background: transparent;
+  padding-inline: 8px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.issue-link:disabled {
+  color: var(--ink-2, #4d4943);
+  cursor: default;
+  text-decoration: none;
+}
+
+/* 选项按钮按下：底深一档、字加粗，外加一圈黑边，不只靠底色分辨 */
+.issue-chip[aria-pressed='true'] {
+  background: var(--fill-2, #eeedea);
+  box-shadow: inset 0 0 0 2px var(--ink, #141312);
+  font-weight: var(--w-strong, 600);
+}
+
+.issue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.issue-chip__name {
+  white-space: nowrap;
+}
+
+.issue-filter-count {
+  min-width: 2ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2, #4d4943);
+}
+
+/* 胶囊搜索框和「筛选」按钮一行：白底整圆角，浮在页面底上 */
+.issues-tools {
+  display: flex;
+  gap: var(--sp-2, 8px);
+  align-items: stretch;
+  margin-top: var(--sp-3, 12px);
+  min-width: 0;
+}
+
+.issue-search {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+
+.issue-search__icon {
+  position: absolute;
+  left: var(--sp-4, 16px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  color: var(--ink-2, #4d4943);
+  pointer-events: none;
+}
+
+.issue-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--hit, 44px);
+  padding: 8px var(--sp-4, 16px) 8px 44px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--ink, #141312);
+  background: var(--surface, #fff);
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  box-shadow: var(--shadow-card);
+}
+
+.issue-search input::placeholder {
+  color: var(--ink-3, #6b6760);
+}
+
+.issue-search input:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 2px;
+}
+
+.issues-filter-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  min-height: var(--hit, 44px);
+  min-width: var(--hit, 44px);
+  padding: 0 var(--sp-4, 16px);
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink, #141312);
+  background: var(--surface, #fff);
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.issues-filter-toggle[aria-expanded='true'] {
+  background: var(--fill-2, #eeedea);
+}
+
+.issues-filter-toggle:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 2px;
+}
+
+/* 已选数：数字徽标黑底白字（rules.md「颜色」） */
+.issues-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--ink, #141312);
+  color: var(--on-ink, #fff);
+  font-weight: var(--w-strong, 600);
+  font-variant-numeric: tabular-nums;
+  line-height: 22px;
+}
+
+/* 筛选面板里的内容（面板本身的样子在 ui/sheet.css） */
+.issue-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5, 20px);
+  padding: var(--sp-2, 8px) 0 var(--sp-4, 16px);
+  min-width: 0;
+}
+
+.issue-strip {
+  display: flex;
+  gap: var(--sp-2, 8px);
+  min-width: 0;
+}
+
+.issue-filters__group .issue-strip {
+  flex-wrap: wrap;
+}
+
+/* 横滑栏里的按钮不许被挤窄，排不下就横着滑 */
+.issue-strip > * {
+  flex: none;
+}
+
+.issue-strip[data-hscroll] {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+  padding: 2px;
+}
+
+.issue-filters__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2, 8px);
+  min-width: 0;
+}
+
+.issue-filters__label {
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink-2, #4d4943);
+}
+
+/* 窄屏面板是页面底，选项按钮用白底才分得出来 */
+.sheet[data-sheet-placement='bottom'] .issue-chip,
+.sheet[data-sheet-placement='bottom'] .issue-more {
+  background: var(--surface, #fff);
+}
+
+.sheet[data-sheet-placement='bottom'] .issue-chip[aria-pressed='true'] {
+  background: var(--fill-2, #eeedea);
+}
+
+.issue-select {
+  height: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  max-width: 100%;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--ink, #141312);
+  background: var(--fill, #f1f0ed);
+  border: 0;
+  border-radius: var(--r-control, 16px);
+}
+
+.issue-select:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 2px;
+}
+
+/* 标签：一行一个，整行可点，行与行之间不画线；选中的加粗、底深一档 */
+.issue-filter-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-3, 12px);
+  width: 100%;
+  min-height: var(--hit, 44px);
+  padding: 8px var(--sp-3, 12px);
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink, #141312);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-control, 16px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.issue-filter-row:hover {
+  background: var(--fill, #f1f0ed);
+}
+
+.issue-filter-row[aria-pressed='true'] {
+  font-weight: var(--w-strong, 600);
+  background: var(--fill-2, #eeedea);
+}
+
+.issue-filter-row:focus-visible,
+.issue-chip:focus-visible,
+.issue-more:focus-visible,
+.issue-row__action:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 2px;
+}
+
+.issue-more {
+  align-self: flex-start;
+}
+
+/* 列表、宽屏详情、宽屏筛选面板排成一横排；列表最宽 720 */
+.issues-grid {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4, 16px);
+  margin-top: var(--sp-6, 24px);
+  min-width: 0;
+}
+
+.issues-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 720px;
+}
+
+/* ≥1280 和内容并排的筛选面板：顶和列表对齐，不再另留外边距 */
+.issues-grid > .sheet[data-sheet-placement='side'] {
+  margin: 0;
+  top: var(--sp-4, 16px);
+  height: calc(100vh - 2 * var(--sp-4, 16px));
+}
+
+/* 分组：组标题 17 加粗在白底容器外上方（「● 待你决定」记号是红的）；组与组之间 24 */
+.issues .grouped-list__group {
+  margin-bottom: var(--sp-6, 24px);
+}
+
+.issues .grouped-list__group-header,
+.issues .grouped-list__fold-row {
+  padding: 0 var(--sp-4, 16px);
+}
+
+.issues .grouped-list__group-title {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600);
+}
+
+.issues .grouped-list__group[data-group-id='decide'] .grouped-list__group-mark {
+  color: var(--red, #be2a14);
+}
+
+/* 收起的组是白底一整行（折叠入口，不画上边线） */
+.issues .grouped-list__fold-row {
+  background: var(--surface, #fff);
+  border-radius: var(--r-card, 24px);
+  box-shadow: var(--shadow-card);
+}
+
+.issues .grouped-list__section-title {
+  display: none;
+}
+
+.issues .grouped-list__items {
+  overflow: hidden;
+  border-radius: var(--r-card, 24px);
+  background: var(--surface, #fff);
+  box-shadow: var(--shadow-card);
+}
+
+/* 窄屏并进上一组白块的折起分组：不再单独浮起，展开后条目仍在同一白块内 */
+.issues .grouped-list__group--joined {
+  margin-bottom: 0;
+}
+
+.issues .grouped-list__group--joined .grouped-list__fold-row,
+.issues .grouped-list__group--joined .grouped-list__items {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.issues .grouped-list__group--folded > .grouped-list__items {
+  margin-top: var(--sp-6, 24px);
+}
+
+.issues .grouped-list__items .grouped-list__more-btn {
+  width: 100%;
+  padding: var(--sp-2, 8px) var(--sp-4, 16px);
+}
+
+/* 行：标题常规字重，占满第一行；行与行之间不画线，也没有额外间距 */
+.issue-row {
+  margin: 0;
+  padding: 2px var(--sp-4, 16px);
+}
+
+.issue-row.is-selected {
+  background: var(--fill-2, #eeedea);
+}
+
+.issue-row__main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+}
+
+.issue-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.issue-row__title {
+  display: block;
+  width: 100%;
+  padding: 10px 0 2px;
+  margin: 0;
+  min-height: var(--hit, 44px);
+  font: inherit;
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-normal, 400);
+  line-height: 1.4;
+  color: var(--ink, #141312);
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.issue-row__title:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 2px;
+}
+
+.issue-row__decision {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3, 12px);
+  min-width: 0;
+}
+
+.issue-row__ask,
+.issue-row__doers,
+.issue-row__sub,
+.issue-row__meta {
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+  overflow-wrap: anywhere;
+}
+
+.issue-row__ask,
+.issue-row__meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* 轻重（#2603）：「要你决定：」用行首红点的红色加粗，后面的内容用正文色；末行项目名加粗、正文色；
+   阶段、时间、工人一行、接力说明保持 --ink-2、--fs-meta */
+.issue-row__ask,
+.issue-detail__line.issue-detail__ask {
+  color: var(--ink, #141312);
+}
+
+.issue-row__ask-label {
+  font-weight: var(--w-strong, 600);
+  color: var(--red, #be2a14);
+}
+
+.issue-row__project {
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #141312);
+}
+
+/* 末行各项之间用「·」隔开；项目名打头，编号右对齐 */
+.issue-row__meta > * + *::before {
+  content: '·';
+  margin: 0 6px;
+}
+
+.issue-row__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2, 8px);
+  min-width: 0;
+}
+
+.issue-row__action,
+.issue-row__num {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.issue-row__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  /* 可点区域门槛：宽和高都不小于 44（docs/design/rules.md「可点区域」） */
+  min-width: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  color: var(--ink-2, #4d4943);
+  font-size: var(--fs-meta, 15px);
+}
+
+/* 记号：进行中的 ✻ 转动；减弱动态时保持静态可见。和标题第一行对齐 */
+.issue-mark {
+  display: inline-block;
+  width: 1.2em;
+  flex: 0 0 auto;
+  padding-top: 10px;
+  text-align: center;
+  font-size: var(--fs-body, 17px);
+  line-height: 1.4;
+}
+
+.issue-mark--decide {
+  color: var(--red, #be2a14);
+}
+
+.issue-mark--working {
+  color: var(--ink, #141312);
+  animation: issue-spin 2.4s linear infinite;
+}
+
+.issue-mark--pr,
+.issue-mark--nobody {
+  color: var(--ink-2, #4d4943);
+}
+
+.issue-mark--closed {
+  color: var(--green, #1e7034);
+  animation: none;
+}
+
+@keyframes issue-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .issue-mark--working {
+    animation: none;
+  }
+}
+
+/* 详情：面板样子（白底、标题加圆形关闭键）。宽屏停靠在右侧，是浮起的白卡；窄屏全屏 */
+.issue-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3, 12px);
+  color: var(--ink, #141312);
+  background: var(--surface, #fff);
+  padding: var(--sp-5, 20px);
+  min-width: 0;
+}
+
+.issue-detail--dock {
+  position: sticky;
+  top: var(--sp-4, 16px);
+  flex: 0 1 480px;
+  min-width: 320px;
+  border-radius: var(--r-card, 24px);
+  box-shadow: var(--shadow-card);
+}
+
+.issue-detail--sheet {
+  position: fixed;
+  inset: 0;
+  /* 全屏：盖住外壳的顶栏（500）和底部导航，横幅（1000）仍在最上面 */
+  z-index: 900;
+  overflow-y: auto;
+  padding: var(--sp-4, 16px);
+  padding-top: calc(var(--sp-4, 16px) + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(var(--sp-4, 16px) + env(safe-area-inset-bottom, 0px));
+}
+
+.issue-detail__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+}
+
+.issue-detail__status {
+  font-weight: var(--w-strong, 600);
+  font-size: var(--fs-meta, 15px);
+}
+
+.issue-detail__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit, 44px);
+  height: var(--hit, 44px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  background: var(--fill, #f1f0ed);
+  color: var(--ink, #141312);
+  cursor: pointer;
+}
+
+.issue-detail__close:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 2px;
+}
+
+.issue-detail__title {
+  margin: 0;
+  font-size: var(--fs-title, 20px);
+  font-weight: var(--w-strong, 600);
+  line-height: var(--lh-title, 1.25);
+  overflow-wrap: anywhere;
+}
+
+.issue-detail__line {
+  margin: 0;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+  overflow-wrap: anywhere;
+}
+
+/* 明细是卡里的淡底块（rules.md「分区手段」第 3 条） */
+.issue-detail__facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px var(--sp-4, 16px);
+  margin: 0;
+  padding: var(--sp-3, 12px) var(--sp-4, 16px);
+  border-radius: var(--r-control, 16px);
+  background: var(--canvas, #f6f6f4);
+  font-size: var(--fs-meta, 15px);
+}
+
+.issue-detail__facts dt {
+  color: var(--ink-2, #4d4943);
+}
+
+.issue-detail__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.issue-detail__facts a {
+  margin-right: 12px;
+}
+
+.issue-detail__actions {
+  display: flex;
+  gap: var(--sp-2, 8px);
+}

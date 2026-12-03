@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/models.schema.json",
+  "title": "/api/models",
+  "description": "修改各项 AI 用途所使用的模型设置，或保存、清空自定义地址（直连，#1420）（仅本机可操作）。入参在 $defs.body（选模型）与 $defs.direct_body（自定义地址）。回包的形状同 GET /api/models。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "jobs",
+    "available",
+    "default"
+  ],
+  "properties": {
+    "jobs": {
+      "$ref": "../endpoints/models.schema.json#/properties/jobs",
+      "description": "各项用途当前生效的模型配置，每项是对象（label、note、model、available 等），形状同 GET /api/models 的 jobs"
+    },
+    "available": {
+      "$ref": "../endpoints/models.schema.json#/properties/available",
+      "description": "当前可用模型列表，形状同 GET /api/models 的 available"
+    },
+    "default": {
+      "type": "string",
+      "description": "默认回退模型标识"
+    },
+    "direct": {
+      "$ref": "../endpoints/models.schema.json#/properties/direct",
+      "description": "自定义地址的当前设置，形状同 GET /api/models 的 direct；不含密钥"
+    },
+    "direct_reverted": {
+      "$ref": "../endpoints/models.schema.json#/properties/direct_reverted",
+      "description": "只在清空地址的那次回包里出现：原来选了直连、现在退回默认模型的用途"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "job",
+        "model"
+      ],
+      "properties": {
+        "job": {
+          "type": "string",
+          "enum": [
+            "brief",
+            "replies",
+            "titles",
+            "summaries",
+            "tasks",
+            "tidy",
+            "fallback"
+          ],
+          "description": "要修改配置的用途项"
+        },
+        "model": {
+          "type": "string",
+          "description": "要选用的模型标识符"
+        }
+      }
+    },
+    "direct_body": {
+      "type": "object",
+      "required": ["direct"],
+      "properties": {
+        "direct": {
+          "type": "object",
+          "description": "自定义地址。url 留空（或只有空白）就删掉配置文件，选了直连的用途退回各自未设置时的默认模型。没有密钥字段：密钥只在终端里放",
+          "required": ["url"],
+          "properties": {
+            "url": {"type": "string", "description": "完整的 /chat/completions 地址：https 任何主机都行；http 只允许 127.0.0.1、localhost、::1；不能带用户名和密码"},
+            "model": {"type": "string", "description": "模型名，不含空格和冒号；url 非空时必填"},
+            "timeout": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 3600, "description": "超时（秒），可空，空时按 60 秒算"}
+          }
+        }
+      }
+    },
+    "request": {
+      "anyOf": [{"$ref": "#/$defs/body"}, {"$ref": "#/$defs/direct_body"}]
+    }
+  }
+}

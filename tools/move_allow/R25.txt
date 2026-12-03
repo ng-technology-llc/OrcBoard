@@ -1,0 +1,5 @@
+# base 05e9ea33c404de0a1a78397a861a66066ae8251a files transcripts.py
+Reader._trim_chat 限定名 utc_now 改为 common.timefmt.utc_now 全名引用
+recent_leads 限定名 utc_now 改为 common.timefmt.utc_now 全名引用
+answered_questions 限定名 utc_now 改为 common.timefmt.utc_now 全名引用
+=QUESTION 限定名 与 screen_dialog 顶级同名常量，transcripts.py 源码已原样迁入 domain/question_text.py

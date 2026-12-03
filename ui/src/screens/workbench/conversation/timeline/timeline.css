@@ -1,0 +1,447 @@
+/* 工作台对话时间线。颜色只用 tokens.css 里的变量；消息本身的样子归 parts/messages。 */
+
+/* 本块在工作台那一栏里占满剩余高度，是这一栏唯一伸缩的部分；挂点（section）由工作台根给，这里只说它怎么伸缩。
+   最小高度 240：标题加一条整条消息和下面的「工作中」那行。原先是 320，有待答题时 1440×900 那一栏
+   放不下答题卡、时间线和发送框三段，所以调小；答题卡块的限高按这个数留出时间线（cards/cards.css） */
+.wbk-block[data-block='conversation/timeline'] {
+  flex: 1 1 0;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 栏矮到连 240 的时间线加发送框都放不下（矮窗口、页头占得多）时，三段分不出来，
+   照原来的排法：时间线留 320，整栏滚，发送框跟在最后 */
+@container wb-conversation (max-height: 459.98px) {
+  .wbk-block[data-block='conversation/timeline'] {
+    min-height: 320px;
+  }
+}
+
+/* 这一栏里没有内容的挂点不占栏距，对话和发送框之间才没有缝 */
+.wbk-col-conversation > .wbk-block:empty {
+  display: none;
+}
+
+.wbt-root {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  /* 对话直接排在页面底上：不铺底色，不画框（#1935；rules.md「分区手段」第 2 条） */
+  background: transparent;
+  color: var(--ink);
+  /* 手机排法里有一个外层滚动容器包着这一块：展开「待你回答」时本块让到 0 高，Linux WebKit 上实测，有
+     渐隐伪元素时滚动锚定会把外层容器滚下去 142px，提醒条落到视口外（phone-reuse 003，#1523）。本块不做外层的锚点。
+     消息列表自己的滚动容器不受影响，它按自己的 overflow-anchor 走。 */
+  overflow-anchor: none;
+}
+
+/* 「聊天」标题只给读屏用，不画出来（#1371，变体 B1）。对话区顶上没有按钮行：「打开终端」只在页头右上角（#1523） */
+.wbt-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+}
+
+.wbt-body {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+}
+
+.wbt-root .message-list-container {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  background: transparent;
+}
+
+/* 顶边渐隐（#1523）：消息区已经往下滚、上面还有内容（Timeline 挂 data-scrolled）时，消息区顶上 40px（高过一行字，#1935）从页面底色 --canvas
+   渐隐到透明，深色模式照样过渡。用伪元素盖在消息区上面，不加边框线、不铺实色块（rules.md「分区手段」）。
+   不直接给消息区加 mask-image：WebKit 下那样会让手机排法里的「待你回答」提醒条算出视口比例为 0（phone-reuse 003）。
+   滚到最顶上时没有这个属性，伪元素不生成。 */
+.wbt-root[data-scrolled] .wbt-body::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+  background: linear-gradient(to bottom, var(--canvas), transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.wbt-loading {
+  margin: 0;
+  padding: var(--sp-4);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+}
+
+/* 历史折叠行 */
+.wbt-fold {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  min-height: var(--hit);
+  padding: 0 var(--sp-2);
+  font: inherit;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+/* 对话列：最宽 720 居中，窄了两边各留 16（样稿 A，rules.md「字」「间距」）。消息、折叠行、工作中那行都排在这一列里。
+   百分比内边距按外面一层的宽算，消息区和外面一层一样宽 */
+.wbt-root .message-list-container {
+  padding-inline: max(var(--sp-4), calc((100% - 720px) / 2));
+}
+
+/* 你的话靠右、领队的话靠左：整行按内容定宽，靠各自那一边。
+   你的话最宽占列的 80%（宽屏 72%）：比例落在行上（行的百分比按列宽算），气泡占满这一行 */
+.wbt-root .message-row.sender-user {
+  align-self: flex-end;
+  max-width: 80%;
+}
+
+.wbt-root .message-row.sender-user .message-bubble {
+  max-width: 100%;
+}
+
+@media (min-width: 1024px) {
+  .wbt-root .message-row.sender-user {
+    max-width: 72%;
+  }
+}
+
+/* 领队的话：不加气泡、不画头像，长话铺满这一列 */
+.wbt-root .message-row.sender-lead {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+/* 领队有提问时最后一条往来（.wbt-asking）不画红色左线：待答只由发送框上方的提醒条表示（#1648，方案 #1621 1.8） */
+
+/* 领队正在写的气泡（#2592）：「回复」停用、看不见但占位，换下成正式消息时底栏行高不变 */
+.wbt-root .message-row.wbt-streaming .message-actions {
+  visibility: hidden;
+}
+
+/* 没写完时底栏「时刻 · 正在写」淡入淡出（时刻和「正在写」在同一个 time 字段里，一起动） */
+@keyframes wbt-writing {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.wbt-root .message-row.wbt-writing .message-time {
+  animation: wbt-writing 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wbt-root .message-row.wbt-writing .message-time {
+    animation: none;
+  }
+}
+
+/* 发件箱里不确定的话：▲ 不确定是琥珀（出了问题、还没人在管），不是「未送达」的红（#1225） */
+.wbt-root .message-row.wbt-uncertain .message-status.status-failed {
+  color: var(--amber);
+}
+
+/* 每条都能点的小按钮至少 44 */
+.wbt-root .message-action-btn {
+  min-height: var(--hit);
+  min-width: var(--hit);
+  font-size: var(--fs-meta);
+}
+
+/* 领队消息上的「回复」：桌面上鼠标移上去或键盘到了才显出来；触屏常驻 */
+.wbt-root .message-row.sender-lead .message-action-btn {
+  opacity: 0;
+}
+
+.wbt-root .message-row.sender-lead:hover .message-action-btn,
+.wbt-root .message-row.sender-lead:focus-within .message-action-btn,
+.wbt-root .message-row.sender-lead .message-action-btn:focus {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .wbt-root .message-row.sender-lead .message-action-btn {
+    opacity: 1;
+  }
+}
+
+/* 已发消息里的引用：在正文上方，比正文小、比正文浅 */
+.wbt-you-part + .wbt-you-part {
+  margin-top: var(--sp-2);
+}
+
+.wbt-you-text {
+  margin: 0;
+  white-space: pre-wrap;
+  font-weight: var(--w-normal);
+}
+
+.wbt-quoted {
+  display: block;
+  width: 100%;
+  min-height: var(--hit);
+  margin: 0 0 var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  text-align: left;
+  font: inherit;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+  background: transparent;
+  border: 0;
+  border-left: 3px solid var(--rule-strong);
+  cursor: pointer;
+}
+
+.wbt-quoted-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.wbt-vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.wbt-image-tag {
+  display: inline-block;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  background: var(--sel);
+  border-radius: var(--radius);
+}
+
+/* 领队回复的整理视图 */
+.wbt-tag {
+  display: inline-block;
+  margin-bottom: var(--sp-1);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  color: var(--ink-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+}
+
+.wbt-root .wbt-conclusion {
+  font-size: 19px;
+  font-weight: var(--w-strong);
+}
+
+.wbt-points,
+.wbt-subpoints {
+  margin: var(--sp-2) 0 0;
+  padding-left: var(--sp-6);
+}
+
+.wbt-root .wbt-point .md,
+.wbt-root .wbt-fact .md {
+  font-size: 16px;
+}
+
+.wbt-root .wbt-inline,
+.wbt-root .wbt-inline p {
+  display: inline;
+  margin: 0;
+}
+
+.wbt-subpoint {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 20em;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}
+
+.wbt-facts {
+  margin: var(--sp-2) 0 0;
+}
+
+.wbt-fact {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.wbt-fact dt {
+  flex: 0 0 auto;
+  font-weight: var(--w-strong);
+  font-size: 16px;
+}
+
+.wbt-fact dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.wbt-root .wbt-pending {
+  margin-top: var(--sp-2);
+}
+
+.wbt-more {
+  display: block;
+  min-height: var(--hit);
+  padding: 0;
+  font: inherit;
+  font-size: var(--fs-meta);
+  color: var(--blue);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+/* 领队在工作：最末一行；转动的 ✻ 单独放在它前面，叠到同一行上 */
+.wbt-work-glyph {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  width: 1.4em;
+  height: 1.6em;
+  line-height: 1.6em;
+  text-align: center;
+  font-size: var(--fs-body);
+  color: var(--ink);
+  margin-bottom: calc(-1.6em - var(--sp-4));
+}
+
+.wbt-working {
+  flex: 0 0 auto;
+  margin: 0;
+  padding-left: 1.8em;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--ink);
+}
+
+/* 回到原消息时闪一下 */
+@keyframes wbt-flash {
+  from {
+    background: var(--sel);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.wbt-flash {
+  animation: wbt-flash 1.8s ease-out;
+}
+
+/* 上翻时来了新消息：浮在对话底边的白色胶囊，不画边（rules.md「部件」提醒条的样子） */
+.wbt-new-below {
+  position: absolute;
+  left: 50%;
+  bottom: var(--sp-3);
+  transform: translateX(-50%);
+  min-height: var(--hit);
+  padding: 0 var(--sp-4);
+  font: inherit;
+  font-size: var(--fs-meta);
+  color: var(--blue);
+  background: var(--surface);
+  border: 0;
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-bar);
+  cursor: pointer;
+}
+
+/* 已回答问题的原话 */
+.wbt-notes {
+  flex: 0 0 auto;
+}
+
+.wbt-notes-list {
+  margin: 0;
+  padding: 0 0 var(--sp-2) var(--sp-6);
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}
+
+.wbt-note-q {
+  font-weight: var(--w-strong);
+}
+
+.wbt-note-a {
+  color: var(--ink);
+}
+
+/* 值守程序提醒（#1647）：对话列里居中一行 15 灰的按钮，44 高；点了在下面展开原文，再点收起。
+   不画框、不铺底，和「以下为新消息」一样是居中的一行小字（样稿 A） */
+.wbt-watch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.wbt-watch-toggle {
+  min-height: 44px;
+  padding: 0 var(--sp-4, 16px);
+  max-width: 100%;
+  background: none;
+  border: 0;
+  border-radius: 22px;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-normal, 400);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.wbt-watch-toggle:hover {
+  color: var(--ink);
+}
+
+.wbt-watch-toggle:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.wbt-watch-text {
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

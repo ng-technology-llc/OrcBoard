@@ -1,0 +1,244 @@
+/* ui/src/screens/workbench/side/status/status-narrow.css：窄屏现状块专用规则（由 StatusSidebar 随 extras 按需下载，#2558） */
+
+.lp-side {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 480px;
+  color: var(--ink, #141312);
+  font-family: var(--sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  /* 中文不在词中间折行（#1494）：「领队回复 0 条」不会在「领」字后面断开；过长的一串字由 overflow-wrap 兜底 */
+  word-break: keep-all;
+}
+
+/* 1280 视口及以上：整页不滚动，只有各栏内部滚动 (B-workbench-9513) */
+@media (min-width: 1280px) {
+  .lp-side {
+    height: 100%;
+    max-height: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
+
+/* 右栏的各区之间留 48（rules.md「清单四层」：区和区之间 48）；区里面的段之间留 32，段由各区自己的 gap 给。
+   不给 .lp-side-main 设最小宽度：栏比它窄时它会冲出栏，压到右边相邻的栏上。 */
+.lp-side-main {
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  min-width: 0;
+}
+
+/* 区名和它下面的内容之间的距离由区的 gap（32）给，区名自己不再留下边距（#1494） */
+.lp-side .ls-reg-h h2 {
+  margin: 0;
+}
+
+/* 区里面的段（待办里的几组、进度里的计数和工人、需求和「接下来」）之间留 32 */
+.lp-side .lp-you-blk,
+.lp-side .lp-asks,
+.lp-side [data-lead-block="progress"] {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-width: 0;
+}
+
+/* 窄于 1280：默认显示摘要，打开时显示完整简报 (B-workbench-9512) */
+@media (max-width: 1279px) {
+  .lp-side-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+    padding: 8px 0;
+  }
+  .lp-side-full {
+    display: none;
+  }
+  .lp-side.full-open .lp-side-summary {
+    display: none;
+  }
+  .lp-side.full-open .lp-side-full {
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+    width: 100%;
+  }
+  .lp-full-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--rule, #E3E0D9);
+  }
+}
+
+/* 手机宽（599 及以下）：摘要的「新增异常」和「完整简报」并排一行。手机排法里现状块只分到几十像素高，
+   两行（约 120）放不下，会被块裁掉，「完整简报」压到对话头的「打开终端」上（#1193，B-workbench-517）。
+   更宽的排法不变。 */
+@media (max-width: 599px) {
+  .lp-side-summary {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+}
+
+/* 1280 及以上：没有摘要和全文头，两栏直接排在现状栏里 */
+@media (min-width: 1280px) {
+  .lp-side-summary {
+    display: none;
+  }
+  .lp-side-full {
+    display: contents;
+  }
+  .lp-full-header {
+    display: none;
+  }
+}
+
+/* 折叠入口的文字是正文（17 常规黑字），和段名分开：领队状况这一行不再是粗体（#1494） */
+.ls-fold-t {
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--ink, #141312);
+}
+
+/* 待答题的摘要按卡本体分行：标题、问句、选项各占一行（#1302，N-2）。按钮默认是一行横排，这里改成纵排靠左 */
+.lp-side .lp-you-ask {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+}
+
+/* 无人处理的异常：项本身的字是琥珀（#1494；记号和「无人处理」的意思不变） */
+.lp-side .lp-anom-title {
+  color: var(--amber, #855F00);
+}
+
+/* Folds */
+.lp-asks-folds,
+.lp-bench-folds {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fold-body {
+  padding: 8px 12px;
+  background: var(--wash, #F4F3EF);
+  border-radius: 6px;
+  margin-bottom: 8px;
+}
+
+/* Offline state */
+.lp-side.is-offline button:disabled,
+.lp-side.is-offline input:disabled,
+.lp-side.is-offline textarea:disabled,
+.lp-side.is-offline [role="button"][aria-disabled="true"],
+.lp-side.is-offline [role="switch"]:disabled {
+  pointer-events: none;
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* 右栏的折叠入口（rules.md「折叠入口」，#1494）：全部一个样子——整行可点、17 常规黑字、上边一条线、箭头在行尾。
+   「需求已完成」「领队状况」「其余 N 项」「其余 N 个」、工人各组、「有人处理的」都走这一套。
+   例外只有一种：要你注意的那一项，文字带它那一档的颜色（见下面 data-tone 的 .fold-label）。 */
+.lp-side .more-row,
+.lp-side .requests__fold,
+.lp-side .wk-group-btn,
+.lp-side .wk-more,
+.lp-side .lp-anoms-handled-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--rule, #E3E0D9);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink, #141312);
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lp-side .more-row:hover,
+.lp-side .requests__fold:hover,
+.lp-side .wk-group-btn:hover,
+.lp-side .wk-more:hover,
+.lp-side .lp-anoms-handled-btn:hover {
+  background: transparent;
+}
+
+.lp-side .more-row:hover .fold-label,
+.lp-side .requests__fold:hover .fold-label,
+.lp-side .wk-group-btn:hover .fold-label,
+.lp-side .wk-more:hover .fold-label,
+.lp-side .lp-anoms-handled-btn:hover .fold-label {
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong, #C9C5BC);
+}
+
+.lp-side .fold-label {
+  min-width: 0;
+}
+
+/* 箭头在行尾：▸ 收起、▾ 展开；比文字大一档（rules.md：22 再放大 1.4 倍），行高压到 1 免得撑高整行 */
+.lp-side .fold-arrow {
+  flex: none;
+  margin-left: auto;
+  font-size: calc(var(--fs-title, 22px) * 1.4);
+  line-height: 1;
+  color: var(--ink, #141312);
+}
+
+/* 要你注意的那一项的文字带档色（只给折叠入口的文字；箭头仍是黑的，行的颜色不变） */
+.lp-side .fold-label.tone-red { color: var(--red, #BE2A14); }
+.lp-side .fold-label.tone-amber { color: var(--amber, #855F00); }
+
+/* 状态词的档色（右栏的项里，状态词是唯一加粗的字；颜色照「状态五档」） */
+.lp-side .tone-red { color: var(--red, #BE2A14); }
+.lp-side .tone-amber { color: var(--amber, #855F00); }
+.lp-side .tone-blue { color: var(--blue, #1A5CB0); }
+.lp-side .tone-green { color: var(--green, #1E7034); }
+.lp-side .tone-doing { color: var(--ink, #141312); }
+.lp-side .tone-wait,
+.lp-side .tone-end { color: var(--ink-2, #4D4943); }
+
+/* 窄屏上「新动态」一行里的几段：不在中间断开（#1494，「领队回复 0 条」） */
+.lp-side .lp-nowrap {
+  white-space: nowrap;
+}
+
+/* 工人块在右栏里的计数行（「工人 1 个工作中，共 4 个」）是段名的样子：17 加粗，和「接下来」一样大（#1494） */
+.lp-side .wk-sum {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink, #141312);
+}
+
+.lp-side .wk-group {
+  margin-top: 0;
+}
+
+/* 接下来、待办这些段的标题：段名不带上下间距，间距由所在的区统一给（#1494） */
+.lp-side .ls-seg-h {
+  margin: 0;
+}

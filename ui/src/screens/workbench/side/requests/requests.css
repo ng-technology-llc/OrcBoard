@@ -1,0 +1,290 @@
+/* 你交代的事（点了就发）块。颜色只用 var(--…) 令牌，深色由全站令牌切换。 */
+
+.requests {
+  color: var(--ink, #141312);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* 清单四层（#1494）：区 22 加粗，段 17 加粗，字重只用 400 和 600 */
+.requests__title {
+  font-size: 22px;
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+
+.requests__section-title {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+/* 段和段之间留 32（rules.md「清单四层」） */
+.requests__section + .requests__section {
+  margin-top: 32px;
+}
+
+.requests__empty,
+.requests__error {
+  margin: 4px 0;
+}
+
+.requests__error {
+  color: var(--red, #b42318);
+}
+
+.requests__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.requests__item {
+  border-top: 1px solid var(--rule, #d9d4cc);
+  padding: 8px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.requests__item-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+
+.requests__item-title {
+  /* 标题占第一行，状态行在它下面，跟进再下一行，三者左边对齐。项的标题是常规字重（rules.md：项里唯一加粗的是状态词） */
+  order: -1;
+  flex: 1 0 100%;
+  font-weight: 400;
+}
+
+/* 状态词：15 加粗，颜色按「状态五档」（RequestItem 按词给 tone-* 类）。待你操作那一项的状态词是红的 */
+.requests__status {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-2, #4d4943);
+}
+
+.requests__item--mine .requests__status {
+  color: var(--red, #be2a14);
+}
+
+.requests__item-now,
+.requests__item-said {
+  margin: 2px 0;
+  font-size: 15px;
+}
+
+.requests__item-steps {
+  list-style: none;
+  margin: 2px 0;
+  padding: 0;
+  font-size: 14px;
+  color: var(--ink-soft, #5c5852);
+}
+
+/* 折叠入口：整宽、上方一条线、末尾 ▸（样式的完整定义在 status/status.css 的「右栏的折叠入口」，这里只保证 1440 与手机都不低于 44） */
+.requests__fold {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--rule, #d9d4cc);
+  padding: 10px 0;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 400;
+  color: var(--ink, #141312);
+  cursor: pointer;
+}
+
+.requests__section--fold > .requests__list {
+  padding-bottom: 4px;
+}
+
+.requests__followup {
+  margin-top: 6px;
+}
+
+/* 跟进：入口点击区不小于 44×44；入口收起 ▸、展开 ▾，不画下划线 */
+.requests__followup-btn {
+  display: flex;
+  align-items: center;
+  min-width: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  gap: var(--sp-1);
+  padding: 0 4px;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.requests__followup-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+}
+
+.requests__followup-box p {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}
+
+.requests__followup-box .compose-note {
+  padding: 0 8px 4px;
+  color: var(--ink-2);
+}
+
+.requests__followup-box .compose-note.is-failed,
+.requests__followup-box .requests__followup-error {
+  color: var(--red);
+}
+
+/* 输入外框：画在容器层，左边透明多行输入框，右下角贴着 44×44 圆形发送图标（不和输入框矩形重叠） */
+.requests__followup-field {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-1, 4px);
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--sp-1, 4px);
+  border: 1px solid var(--rule-strong, #C9C5BC);
+  border-radius: var(--r-control, 16px);
+  background: var(--surface, #FFFFFF);
+}
+
+.requests__followup-field:has(.compose-textarea:focus-visible) {
+  border-color: var(--ink, #141312);
+}
+
+.requests__followup-field:has(.compose-textarea:disabled) {
+  background: var(--wash, #F4F3EF);
+}
+
+/* 可打字框部件放在跟进外框里：不粘底、透明无边框 */
+.requests__followup-box .requests__followup-compose {
+  position: static;
+  flex: 1 1 auto;
+  align-items: flex-end;
+  min-width: 0;
+  width: auto;
+  padding: 0;
+  border-top: 0;
+  background: transparent;
+  z-index: auto;
+}
+
+/* 字号沿用可打字框的 16px（小于 16 的话 iOS 点进去会放大页面）；行高留在 normal：跟 body 的 1.6 走两行框太高，矮视口下底边被裁掉 */
+.requests__followup-compose .compose-textarea {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: normal;
+}
+
+.requests__followup-compose .compose-textarea:focus {
+  outline: none;
+  border-color: transparent;
+}
+
+.requests__followup-compose .compose-textarea:disabled {
+  background: transparent;
+}
+
+/* 圆形箭头发送按钮（同答题卡 ask.css 与主发送框 cmp-send）：字用 text-indent 移出屏幕留给读屏；
+   ::after 画圆底、::before 用 mask 画箭头，按钮自己透明底、字色 --ink（和外框底色保持对比度），44×44 整块可点 */
+.requests__followup .requests__followup-field .requests__followup-send {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit, 44px);
+  min-width: var(--hit, 44px);
+  height: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink, #141312);
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  white-space: nowrap;
+  text-indent: -10000px;
+  overflow: hidden;
+  cursor: pointer;
+  --send-bg: var(--ink, #141312);
+  --send-mark: var(--on-ink, #FFFFFF);
+}
+
+.requests__followup .requests__followup-field .requests__followup-send:hover {
+  background: transparent;
+}
+
+.requests__followup .requests__followup-field .requests__followup-send::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: calc(var(--hit, 44px) / 2);
+  background: var(--send-bg);
+}
+
+.requests__followup .requests__followup-field .requests__followup-send::before {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  background: var(--send-mark);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 18V4M5 10l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 18V4M5 10l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.requests__followup .requests__followup-field .requests__followup-send:hover:not(:disabled)::after {
+  opacity: 0.9;
+}
+
+.requests__followup .requests__followup-field .requests__followup-send:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 0;
+}
+
+.requests__followup .requests__followup-field .requests__followup-send:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  --send-bg: var(--fill-3, #E9E8E4);
+  --send-mark: var(--ink-3, #6B6760);
+}
+
+/* 手机（< 1024）：输入外框是淡灰块（--fill-2 底、圆角 16、无边框），按钮仍在框内右下角 */
+@media (max-width: 1023px) {
+  .requests__followup-field,
+  .requests__followup-field:has(.compose-textarea:disabled) {
+    border: 0;
+    border-radius: var(--r-control, 16px);
+    background: var(--fill-2, #EEEDEA);
+  }
+}
+
+@media (max-width: 767px) {
+  .requests__fold {
+    min-height: 44px;
+    padding: 10px 0;
+  }
+}

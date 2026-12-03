@@ -1,0 +1,4 @@
+{
+  "valid": [{"value": "# 交接\n\n随便写。"}, {"value": ""}],
+  "invalid": [{"path": "$", "value": null}]
+}

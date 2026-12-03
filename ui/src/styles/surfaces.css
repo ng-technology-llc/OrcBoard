@@ -1,0 +1,141 @@
+/* 公共部件的样子（#1631，界面重做；docs/design/rules.md「部件」「间距」「圆角和阴影」，取值全用 tokens.css 的令牌）：
+   圆形按钮 .circle-btn（ui/CircleButton.tsx）、卡片 .card、分组列表 .group / .group-title / .group-row、开关行 .switch-row。
+   各页用同一套，同一种东西在每页长得一样；页面自己的样式表不再另画这几样。 */
+
+/* ── 浮动圆按钮：44×44 白底浮起，只放 22 的图标。圆角写成边长的一半，计算值就是 22px ── */
+.circle-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--hit);
+  height: var(--hit);
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--hit) / 2);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  cursor: pointer;
+}
+.circle-btn svg { width: 22px; height: 22px; flex: none; }
+.circle-btn:disabled { color: var(--ink-3); cursor: default; }
+
+/* ── 卡片：白底 24 圆角，内边距 20，浮在页面底上 ── */
+.card {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--sp-5);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+/* ── 分组列表：白底 24 圆角容器，行与行之间不画线；可以直接是 <ul>。行的按下、选中底色裁在圆角里 ── */
+.group {
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+/* 组标题：17 加粗，在容器外上方，和行里的字对齐 */
+.group-title {
+  margin: 0 0 var(--sp-2);
+  padding: 0 var(--sp-4);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+/* 一行：整行可点（放在 <button> 或 <a> 上），上下 10、左右 16，最小高 44；
+   标题 17 常规，第二行 .group-row__sub 15 灰；行尾的值或箭头放 .group-row__end */
+.group-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--hit);
+  margin: 0;
+  padding: 10px var(--sp-4);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-normal);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.group-row:hover { text-decoration: none; }
+.group-row:active { background: var(--fill); }
+.group-row[aria-current="page"], .group-row[aria-selected="true"] { background: var(--fill-2); }
+/* 容器裁了圆角，焦点框画在行里面才不被裁掉 */
+.group-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.group-row__main { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.group-row__title { overflow-wrap: anywhere; }
+.group-row__sub {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.group-row__end { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--ink-2); }
+
+/* ── 开关行：分组列表里一行，左文字右开关，整行 44 高。
+   写成 <label class="switch-row"><span>文字</span><input type="checkbox" role="switch" class="switch"></label>，
+   点文字也能切，靠的是 label 本身，不另写点击 ── */
+.switch-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--hit);
+  padding: 0 var(--sp-4);
+  color: var(--ink);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  cursor: pointer;
+}
+.switch-row > :first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.switch-row:has(.switch:disabled) { color: var(--ink-2); cursor: default; }
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 48px;
+  height: 28px;
+  margin: 0;
+  border: 0;
+  border-radius: 14px;
+  background: var(--fill-3);
+  cursor: inherit;
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-seg);
+}
+.switch:checked { background: var(--ink); }
+.switch:checked::before { left: 22px; }
+.switch:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }

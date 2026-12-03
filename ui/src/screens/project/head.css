@@ -1,0 +1,66 @@
+.head { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.head p { margin: 0; max-width: var(--measure); }
+/* 项目名由顶栏写（顶栏写页名），页头不再用大字重复一遍；h1 保留给读屏和页面结构，只是看不见 */
+.head-name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* 第一行：左边状态句（状态词 · N 个问题待回答 ▲），右边「领队对话 ›」（#1655） */
+.head-top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
+.head-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-width: 0; font-size: var(--fs-body); line-height: var(--lh-body); }
+.head-subtitle { font-weight: 600; }
+.head-trouble { color: var(--amber); }
+.head-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.head-chat {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: var(--hit); padding: 0 16px;
+  border-radius: var(--r-pill); background: var(--surface); box-shadow: var(--shadow-float);
+  color: var(--ink); font-size: var(--fs-meta); font-weight: 600; text-decoration: none; white-space: nowrap;
+}
+.head-chat:hover { text-decoration: none; }
+.head-chat:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* 「项目信息 ▸」：整行可点 44 高，正文字，行尾 ▸／▾，不画上边线（规范「折叠入口」） */
+.head-info-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; max-width: var(--measure);
+  min-height: var(--hit); padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+[data-project-root] .head-info-toggle { font-size: var(--fs-body); }
+.head-info-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* 展开后的几行：白卡（规范「卡片」） */
+.head-info {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: var(--measure);
+  padding: 12px 20px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card);
+}
+.head-subtitle--you { color: var(--you-ink); }
+.head-subtitle--ink { color: var(--ink); }
+.head-note { font-size: 15px; color: var(--ink-2); }
+.head-github { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 15px; min-width: 0; }
+.head-repo { color: var(--ink); overflow-wrap: anywhere; display: inline-flex; align-items: center; min-height: var(--hit); }
+.head-fresh { color: var(--ink-2); }
+.head-fresh--stale { color: var(--amber); }
+.head-refresh { min-height: var(--hit); min-width: var(--hit); padding: 0 12px; background: none; border: 1px solid var(--rule-strong); color: var(--ink); font: inherit; cursor: pointer; }
+.head-refresh:disabled { color: var(--ink-2); cursor: not-allowed; }
+.head-error { color: var(--amber); }
+.head-lead { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 15px; min-width: 0; }
+.head-tag { font-weight: 700; }
+.head-mono { font-family: var(--mono); overflow-wrap: anywhere; }
+.head-state { font-weight: 700; }
+.head-state--you { color: var(--you-ink); }
+.head-state--warn { color: var(--amber); }
+.head-state--ink { color: var(--ink); }
+/* 「看板推断：可能在等你」是看板猜的，不是领队说的：灰色常规字（#1549） */
+.head-state--inferred { color: var(--ink-2); font-weight: var(--w-normal); }
+.head-model { color: var(--ink-2); }
+.head-asking a { color: var(--you-ink); display: inline-flex; align-items: center; min-height: var(--hit); }
+.head-watchdog { font-size: 15px; color: var(--ink-2); overflow-wrap: anywhere; }
+.head-watchdog--stopped { color: var(--amber); }
+.head-conflict { font-size: 15px; color: var(--amber); overflow-wrap: anywhere; }
+@media (max-width: 767px) { .head-name { font-size: 20px; } }
+.head-summary { font-size: 15px; color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* 项目页上所有按钮：字号不小于 15，点击区域不小于 44（各块没写的就由这里兜底） */
+[data-project-root] button,
+[data-project-root] [role='button'] {
+  font-size: 15px;
+  min-height: var(--hit);
+  min-width: var(--hit);
+}
+
+/* 项目页各板块的标题：下面的内容之前至少留 8 像素 */
+[data-project-root] :is(h1, h2, h3) { margin-bottom: 8px !important; }

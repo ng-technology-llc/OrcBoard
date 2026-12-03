@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board/_common.json",
+  "title": "board-common",
+  "description": "看板共用小定义（如完成日志条目等）",
+  "type": "object",
+  "$defs": {
+    "done_log_entry": {
+      "type": "object",
+      "required": [
+        "kind",
+        "number",
+        "title",
+        "at",
+        "url"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closes": {
+          "type": "array",
+          "description": "这个 PR 声明要关闭的工单号（domain/issues.py）",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/conclusion.schema.json",
+  "title": "/api/conclusion",
+  "description": "工单最新裁定与结论提取接口。server.py 产出，页面只读。入参校验在 $defs.query。",
+  "x-contract-version": 1,
+  "type": "object",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": ["found", "text", "url"],
+      "properties": {
+        "found": {
+          "type": "boolean",
+          "const": true,
+          "description": "是否找到裁定或结论"
+        },
+        "text": {
+          "type": "string",
+          "description": "裁定或结论正文（首个自然段）"
+        },
+        "author": {
+          "type": ["string", "null"],
+          "description": "发表结论的作者"
+        },
+        "at": {
+          "type": ["string", "null"],
+          "description": "发表时间"
+        },
+        "url": {
+          "type": ["string", "null"],
+          "description": "评论或工单链接"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["found", "comments"],
+      "properties": {
+        "found": {
+          "type": "boolean",
+          "const": false,
+          "description": "未找到裁定或结论"
+        },
+        "comments": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "检索的留言数量"
+        },
+        "url": {
+          "type": ["string", "null"],
+          "description": "工单链接"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "string",
+          "description": "错误说明（如 GitHub 读不到该工单）"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "found": {
+      "type": "boolean",
+      "description": "是否找到裁定结论"
+    },
+    "text": {
+      "type": "string",
+      "description": "裁定正文"
+    },
+    "author": {
+      "type": ["string", "null"],
+      "description": "作者"
+    },
+    "at": {
+      "type": ["string", "null"],
+      "description": "时间"
+    },
+    "url": {
+      "type": ["string", "null"],
+      "description": "链接"
+    },
+    "comments": {
+      "type": "integer",
+      "description": "评论数"
+    },
+    "error": {
+      "type": "string",
+      "description": "错误说明"
+    }
+  },
+  "$defs": {
+    "query": {
+      "title": "/api/conclusion 查询参数",
+      "type": "object",
+      "required": ["repo", "n"],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[\\w.-]+/[\\w.-]+$",
+          "description": "GitHub 仓库标识符，如 owner/repo"
+        },
+        "n": {
+          "type": "string",
+          "pattern": "^[0-9]{1,18}$",
+          "description": "工单编号（纯数字）"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "valid": [
+    {"value": "lead-orcboard"},
+    {"ref": "#/$defs/lead", "value": "lead-tea-ledger"},
+    {"ref": "#/$defs/old_lead", "value": "lead-orcboard-old2"},
+    {"ref": "#/$defs/worker", "value": "ab-x602"},
+    {"ref": "#/$defs/worker", "value": "x602b"},
+    {"ref": "#/$defs/worker", "value": "ab-r598-2"},
+    {"ref": "#/$defs/relay_window", "value": "ab-q602"}
+  ],
+  "invalid": [
+    {"ref": "#/$defs/lead", "path": "$", "value": "lead-orcboard-old"},
+    {"ref": "#/$defs/worker", "path": "$", "value": "AB-X602"},
+    {"ref": "#/$defs/worker", "path": "$", "value": "ab-x"},
+    {"ref": "#/$defs/relay_window", "path": "$", "value": "q602"},
+    {"path": "$", "value": "My Worker"}
+  ]
+}

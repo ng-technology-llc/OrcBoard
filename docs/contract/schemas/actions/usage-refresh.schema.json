@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/usage-refresh.schema.json",
+  "title": "/api/usage/refresh",
+  "description": "手动触发一次账号用量刷新；只读实例拒绝写入。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-ui": "pending",
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "started",
+    "usage"
+  ],
+  "properties": {
+    "started": {
+      "type": "boolean",
+      "description": "是否新发起了一趟刷新；正在运行或冷却期内为 false"
+    },
+    "usage": {
+      "$ref": "../endpoints/usage.schema.json",
+      "description": "当前用量快照（与 GET /api/usage 返回格式相同）"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "description": "空请求体",
+      "properties": {}
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

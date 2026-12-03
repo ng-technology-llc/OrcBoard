@@ -1,0 +1,55 @@
+/* 工作台发送框。颜色只用 tokens.css 里的变量；输入框和按钮的样子归 parts/compose，这里只排版。 */
+
+/* 发送框紧贴它上面的对话（挂点之间默认有栏距，这里收掉） */
+.wbk-block[data-block='conversation/compose'] {
+  margin-top: calc(-1 * var(--sp-6));
+}
+
+/* 栏够高（放得下时间线最小高和发送框，见 timeline.css）时，另有终端屏幕这类块把栏撑满，发送框贴在栏的底边；
+   栏矮时不贴，跟在内容最后随栏滚，免得盖住上面的现状和对话 */
+@container wb-conversation (min-height: 460px) {
+  .wbk-block[data-block='conversation/compose'] {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+  }
+}
+
+/*
+ * 发送框本身是胶囊发送框部件（parts/compose/capsule.css，#1638）：最宽 720 居中、56 高。
+ * 这里只管它上方的一行（引用片段、「整理稿」标签）。外层不画框、不铺底色，直接排在页面底上（消息列表是它上面另一块，滚动的消息不会盖到这里，#1935），
+ * 胶囊靠阴影浮在上面。
+ */
+.wbc-root {
+  margin: 0;
+  /* 底下多留一点：胶囊和提示行不贴着这一栏的底边。矮窗口（1440 压到 430 高）里，框被带进视野后
+     工作台根按滚过的位置重算高度（Workbench.tsx 的 useFitHeight），输入框离这一块底边越近，
+     最新一条消息被推得越高；留 16 时最新一条仍完整露在视口里（e2e/inputs.e2e.ts 的 G5） */
+  padding: var(--sp-2) 0 var(--sp-4);
+  background: transparent;
+  color: var(--ink);
+  box-sizing: border-box;
+}
+
+.wbc-above {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.wbc-above > .wbq-chip {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wbc-draft-tag {
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  line-height: 28px;
+  color: var(--ink-2);
+  background: var(--fill-2);
+  border-radius: var(--r-pill);
+}

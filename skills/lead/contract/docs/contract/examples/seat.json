@@ -1,0 +1,13 @@
+{
+  "valid": [
+    {"value": {"pane_id": "wP:pM4", "workspace_id": "wP", "agent_session": "00000000-0000-0000-0000-000000000000", "claimed_at": "2026-01-05T09:00:00.000000+00:00"}},
+    {"value": {"pane_id": "wP:pM4", "agent_session": {"value": "00000000"}}},
+    {"expect": "warn", "value": {"pane_id": "wP:pM4"}}
+  ],
+  "invalid": [
+    {"path": "$.pane_id", "value": {"agent_session": "s"}},
+    {"path": "$.pane_id", "value": {"pane_id": "", "agent_session": "s"}},
+    {"path": "$", "value": ["wP:pM4"]},
+    {"expect": "warn", "path": "$.agent_session", "value": {"pane_id": "wP:pM4", "agent_session": 5}}
+  ]
+}

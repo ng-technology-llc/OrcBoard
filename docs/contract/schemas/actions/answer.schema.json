@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/answer.schema.json",
+  "title": "/api/answer",
+  "description": "向领队回答一个或一组问题。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": true,
+  "type": "object",
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "回答已进发件箱（5 秒内可撤回，之后发出）"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "pane"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "description": "领队终端窗格标识符"
+        },
+        "ask_id": {
+          "type": "string",
+          "description": "单题回答的问题标识符"
+        },
+        "option": {
+          "type": "integer",
+          "description": "选择的选项编号（从 0 开始）"
+        },
+        "text": {
+          "type": "string",
+          "description": "自由输入的回答正文"
+        },
+        "replace": {
+          "type": "boolean",
+          "description": "是否覆盖已记录的旧回答"
+        },
+        "answers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "description": "批量回答的问题列表",
+          "items": {
+            "type": "object",
+            "required": [
+              "ask_id"
+            ],
+            "properties": {
+              "ask_id": {
+                "type": "string",
+                "description": "问题标识符"
+              },
+              "option": {
+                "type": "integer",
+                "description": "选项编号"
+              },
+              "text": {
+                "type": "string",
+                "description": "回答文本"
+              },
+              "replace": {
+                "type": "boolean",
+                "description": "是否覆盖旧回答"
+              }
+            }
+          }
+        },
+        "item_id": {
+          "type": "string",
+          "description": "条目编号（页面生成）；同一编号重复提交只算一次，断网重试不会多出一条"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

@@ -1,0 +1,265 @@
+/* ui/src/parts/messages/messages.css: 消息与对话列表样式 */
+
+.message-list-container {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-width: 100%;
+  height: 100%;
+  padding: var(--sp-4, 16px);
+  box-sizing: border-box;
+  gap: var(--sp-4, 16px);
+}
+
+/* 消息分界线：以下为新消息。新样子内容之间不画线（docs/design/rules.md「分区手段」），只留居中的蓝字和记号 */
+.new-messages-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2, 8px);
+  color: var(--blue, #1a5cb0);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  font-weight: var(--w-normal, 400);
+  margin: var(--sp-2, 8px) 0;
+  position: relative;
+  width: 100%;
+}
+
+.new-messages-mark {
+  font-size: var(--fs-meta, 15px);
+}
+
+/* 消息行：正文一块，下面一行时间、状态词、动作（样稿 A，#1640） */
+.message-row {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.message-row.sender-user {
+  align-items: flex-end;
+}
+
+.message-row.sender-lead,
+.message-row.sender-agent,
+.message-row.sender-system {
+  align-items: flex-start;
+}
+
+.message-bubble {
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+/* 领队的话：不加气泡、不铺底、不画边，正文直接排，铺满所在的列 */
+.message-row.sender-lead .message-bubble,
+.message-row.sender-agent .message-bubble {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--ink, #141312);
+}
+
+/* 自己的话：靠右的灰气泡，右下角是小角；不加边、不加影。最宽占列的 80%，宽屏 72% */
+.message-row.sender-user .message-bubble {
+  max-width: 80%;
+  background: var(--fill-3, #e9e8e4);
+  border: 0;
+  border-radius: 20px 20px 6px 20px;
+  padding: 10px var(--sp-4, 16px);
+  color: var(--ink, #141312);
+  box-shadow: none;
+}
+
+@media (min-width: 1024px) {
+  .message-row.sender-user .message-bubble {
+    max-width: 72%;
+  }
+}
+
+/* 消息题目（如：回答「题目」） */
+.message-title {
+  font-size: var(--fs-meta, 15px);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink-2, #4d4943);
+  margin-bottom: var(--sp-2, 8px);
+}
+
+/* 状态行 */
+.message-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2, 8px);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  margin-top: 6px;
+  color: var(--ink-2, #4d4943);
+}
+
+.message-row.sender-user .message-footer {
+  justify-content: flex-end;
+}
+
+.message-time {
+  color: var(--ink-2, #4d4943);
+}
+
+/* 状态词与记号 */
+.message-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 只有最后一条自己的话带颜色，更早的「已送达」是灰色、不加粗的对勾 */
+.message-status.status-delivered {
+  color: var(--green, #1e7034);
+  font-weight: var(--w-strong, 600);
+}
+
+.message-status.status-delivered-past {
+  color: var(--ink-2, #4d4943);
+  font-weight: var(--w-normal, 400);
+}
+
+/* 待送达是 ○ 待领队确认，灰（--ink-2）；未送达是 ▲ 无人处理，琥珀（--amber）。docs/design/status-legend.md:14,18,81 */
+.message-status.status-pending {
+  color: var(--ink-2, #4d4943);
+  font-weight: var(--w-strong, 600);
+}
+
+.message-status.status-failed {
+  color: var(--amber, #855f00);
+  font-weight: var(--w-strong, 600);
+}
+
+.message-status.status-sending {
+  color: var(--ink, #141312);
+  font-weight: var(--w-strong, 600);
+}
+
+@keyframes spin-glyph {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.glyph-spinning {
+  display: inline-block;
+  animation: spin-glyph 1.5s linear infinite;
+}
+
+/* 减少动态效果时 ✻ 不转，记号照样在（rules.md「可点、可读、反馈」：唯一的动画是 ✻ 转） */
+@media (prefers-reduced-motion: reduce) {
+  .glyph-spinning {
+    animation: none;
+  }
+}
+
+/* 动作操作（回复、重试、放回输入框……）：灰字操作，不带下划线（#1548） */
+.message-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+}
+
+.message-action-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--ink-2, #4d4943);
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  cursor: pointer;
+  text-decoration: none;
+  min-height: 24px;
+}
+
+.message-action-btn:hover {
+  color: var(--ink, #141312);
+}
+
+.message-action-btn:disabled {
+  color: var(--ink-3, #6b6760);
+  cursor: not-allowed;
+}
+
+/* Markdown 富文本内部样式 */
+.md {
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.md p {
+  margin: 0 0 var(--sp-2, 8px) 0;
+}
+
+.md p:last-child {
+  margin-bottom: 0;
+}
+
+.md a {
+  color: var(--blue, #1a5cb0);
+  text-decoration: underline;
+}
+
+.md code {
+  font-family: var(--mono, monospace);
+  font-size: 0.9em;
+  background: var(--sel, #e8e6e0);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.md pre {
+  font-family: var(--mono, monospace);
+  background: var(--wash, #f4f3ef);
+  padding: var(--sp-3, 12px);
+  border-radius: var(--radius, 8px);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.md pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.md ul,
+.md ol {
+  margin: var(--sp-2, 8px) 0;
+  padding-left: var(--sp-6, 24px);
+}
+
+.md blockquote {
+  margin: var(--sp-2, 8px) 0;
+  padding-left: var(--sp-3, 12px);
+  border-left: 3px solid var(--rule-strong, #c9c5bc);
+  color: var(--ink-2, #4d4943);
+}
+
+.md table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: var(--sp-2, 8px) 0;
+}
+
+.md th,
+.md td {
+  border: 1px solid var(--rule, #e3e0d9);
+  padding: var(--sp-2, 8px) var(--sp-3, 12px);
+  text-align: left;
+}

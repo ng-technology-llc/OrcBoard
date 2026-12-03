@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/hook-ask-close.schema.json",
+  "title": "/api/hook/ask-close",
+  "description": "答题钩子报告一道提问已经结束：终端先答、窗格没有了、看板已答完或钩子自己退出。编号不存在也算关闭。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": true,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "已关闭"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "id",
+        "by"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "提问编号（与 /api/hook/ask 的 id 相同）"
+        },
+        "by": {
+          "type": "string",
+          "enum": [
+            "board",
+            "terminal",
+            "gone"
+          ],
+          "description": "结束方式：board（看板上答完）、terminal（终端先答）、gone（窗格或会话已没有）"
+        },
+        "answers": {
+          "type": "object",
+          "description": "会话记录里的 toolUseResult.answers（题目原文 → 所选标签），可不带",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

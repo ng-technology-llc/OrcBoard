@@ -1,0 +1,11 @@
+#!/bin/sh
+cmd="$(basename "$0")"
+if [ -n "$ORCBOARD_FAKE_BIN_LOG" ]; then
+  if [ $# -gt 0 ]; then
+    printf '%s %s\n' "$cmd" "$*" >> "$ORCBOARD_FAKE_BIN_LOG"
+  else
+    printf '%s\n' "$cmd" >> "$ORCBOARD_FAKE_BIN_LOG"
+  fi
+fi
+echo "fake-bin: tests must not run the real $cmd; patch it" >&2
+exit 97

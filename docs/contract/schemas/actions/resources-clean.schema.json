@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/resources-clean.schema.json",
+  "title": "/api/resources/clean",
+  "description": "执行闲置资源清理删除（关窗格、删工作树、杀进程等，仅本机可操作）。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": true,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "results"
+  ],
+  "properties": {
+    "results": {
+      "type": "array",
+      "description": "各个资源的清理执行结果",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "error": {"type": ["string", "null"]},
+          "message": {"type": "string", "description": "这一项清理结果的说明"}
+        }
+      }
+    },
+    "log_path": {
+      "type": "string",
+      "description": "清理日志文件路径"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "ids"
+      ],
+      "properties": {
+        "ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "description": "待清理的资源项标识符列表",
+          "items": {
+            "type": "string",
+            "description": "资源项标识符"
+          }
+        },
+        "check_id": {
+          "type": "string",
+          "description": "检查轮次标识符"
+        },
+        "checked_at": {
+          "type": ["number", "string"],
+          "description": "检查时间戳"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

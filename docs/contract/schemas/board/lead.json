@@ -1,0 +1,1514 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board/lead.json",
+  "title": "board-lead",
+  "description": "看板领队块数据格式说明",
+  "type": "object",
+  "$defs": {
+    "lead": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "pane",
+        "name",
+        "named",
+        "worker",
+        "role",
+        "kind",
+        "model",
+        "model_since",
+        "title",
+        "brief",
+        "status",
+        "label",
+        "needs_you",
+        "decide",
+        "for_seconds",
+        "exact",
+        "alert",
+        "asked",
+        "tab_label",
+        "waiting_background",
+        "activity",
+        "open_asks",
+        "type",
+        "group",
+        "health"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "type": "boolean"
+        },
+        "worker": {
+          "type": "boolean"
+        },
+        "worker_issue": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "role": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "lead",
+                "worker",
+                "reviewer"
+              ]
+            },
+            "word": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "word"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_since": {
+          "type": "string",
+          "format": "date-time",
+          "description": "领队当前模型的生效起始时间（带时区的 ISO 8601 格式）"
+        },
+        "model_prev": {
+          "type": "string",
+          "description": "领队换模型时的旧模型名（#1179）：只在换过模型后出现，第一次见到时没有这个字段"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cross": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "needs_you": {
+          "type": "boolean"
+        },
+        "decide": {
+          "type": "boolean"
+        },
+        "for_seconds": {
+          "type": "number"
+        },
+        "exact": {
+          "type": "boolean"
+        },
+        "alert": {
+          "type": "boolean"
+        },
+        "asked": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "context_used": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tab_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "agents": {
+              "type": "integer"
+            },
+            "monitors": {
+              "type": "integer"
+            },
+            "shells": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "agents",
+            "monitors",
+            "shells"
+          ]
+        },
+        "waiting_background": {
+          "type": "integer"
+        },
+        "activity": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "tool": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "what": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tool_running": {
+              "type": "boolean"
+            },
+            "said": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "said_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "read_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "tool",
+            "what",
+            "tool_seconds",
+            "tool_running",
+            "said",
+            "said_seconds",
+            "read_seconds"
+          ]
+        },
+        "anomaly": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "anomaly_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_title": {
+          "type": "string"
+        },
+        "answered_notes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string"
+              },
+              "answer": {
+                "type": "string"
+              },
+              "at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "question",
+              "answer",
+              "at"
+            ]
+          }
+        },
+        "report": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "headline": {
+              "type": "string"
+            },
+            "waiting_on_owner": {
+              "type": "string"
+            },
+            "waiting_answered": {
+              "type": "boolean"
+            },
+            "asks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "question": {
+                    "type": "string"
+                  },
+                  "header": {
+                    "type": "string"
+                  },
+                  "quote": {
+                    "type": "string"
+                  },
+                  "recommend": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string"
+                  },
+                  "pro": {
+                    "type": "string"
+                  },
+                  "con": {
+                    "type": "string"
+                  },
+                  "default": {
+                    "type": "string"
+                  },
+                  "deadline": {
+                    "type": "string"
+                  },
+                  "cost": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "choice",
+                      "input",
+                      "task"
+                    ]
+                  },
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "label": {
+                              "type": "string"
+                            },
+                            "reply": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "label"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "recommended": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "from_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "carried": {
+                    "type": "boolean"
+                  },
+                  "ask_id": {
+                    "type": "string"
+                  },
+                  "card_key": {
+                    "type": "string"
+                  },
+                  "answered": {
+                    "type": "boolean"
+                  },
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "conversation",
+                      "file"
+                    ]
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "task_number": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "issue_number": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "cleared": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "reason": {
+                        "type": "string"
+                      },
+                      "at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reason",
+                      "at"
+                    ]
+                  },
+                  "awaiting_confirm": {
+                    "type": "boolean"
+                  },
+                  "confirm_status": {
+                    "type": "string"
+                  },
+                  "sent_answer": {
+                    "type": "string"
+                  },
+                  "sent_at": {
+                    "type": "string"
+                  },
+                  "reasked": {
+                    "type": "boolean"
+                  },
+                  "reasked_reason": {
+                    "type": "string",
+                    "enum": [
+                      "rewritten",
+                      "lead_spoke"
+                    ]
+                  },
+                  "previous_answer": {
+                    "type": "string"
+                  },
+                  "previous_answer_at": {
+                    "type": "string"
+                  },
+                  "dismissed": {
+                    "type": "boolean"
+                  },
+                  "dismissed_at": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "这道题的标题（lead_questions.py、domain/lead_asks.py）"
+                  },
+                  "q": {
+                    "type": "string",
+                    "description": "题号，来自 lead 的提问文件（lead_questions.py）"
+                  },
+                  "recommend_reason": {
+                    "type": "string",
+                    "description": "推荐这一项的理由（domain/lead_asks.py、domain/asks.py）"
+                  },
+                  "fingerprint": {
+                    "type": "string",
+                    "description": "题目内容的指纹，用来判断题有没有变（lead_questions.py）"
+                  },
+                  "explanation": {
+                    "type": "string",
+                    "description": "题目的补充说明（domain/lead_asks.py）"
+                  },
+                  "original_text": {
+                    "type": "string",
+                    "description": "自动整理时附上的 lead 原话（domain/asks.py）"
+                  },
+                  "first_asked_at": {
+                    "type": "string",
+                    "description": "这道题第一次被问的时刻（domain/asks.py、domain/lead_asks.py）"
+                  },
+                  "fallback": {
+                    "type": "string",
+                    "description": "自动整理这道题的方式说明（domain/asks.py）"
+                  }
+                },
+                "required": [
+                  "question"
+                ]
+              }
+            },
+            "done": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "next": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "covered_at": {
+              "type": "string"
+            },
+            "made_at": {
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "stale": {
+              "type": "boolean"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fallback": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ],
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ]
+            },
+            "meta": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cost": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "seconds": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "input_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "cached_input_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "fallback": {
+                  "type": [
+                    "object",
+                    "string",
+                    "null"
+                  ],
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ]
+                },
+                "prompt_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "calls": {
+                  "type": "array",
+                  "description": "这次摘要实际调过的模型，按调用顺序；每项是 [模型标识（字符串）, 费用（数字）]，主模型失败后换备用模型时有两项（infer.py meta[\"calls\"]）",
+                  "items": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "items": {
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    }
+                  }
+                }
+              },
+              "required": [
+                "model",
+                "cost",
+                "seconds",
+                "input_tokens",
+                "cached_input_tokens"
+              ]
+            },
+            "no_brief": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "headline",
+            "waiting_on_owner",
+            "waiting_answered",
+            "asks",
+            "done",
+            "next",
+            "covered_at",
+            "made_at",
+            "stale",
+            "model",
+            "fallback"
+          ]
+        },
+        "recently_cleared": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "reason",
+              "at"
+            ]
+          }
+        },
+        "last_exchange": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "you": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "at"
+              ]
+            },
+            "lead": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "at"
+              ]
+            }
+          },
+          "required": [
+            "you",
+            "lead"
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dialog": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "tool_id": {
+              "type": "string"
+            },
+            "question": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "label",
+                  "description"
+                ]
+              }
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "transcript",
+                "screen",
+                "hook"
+              ],
+              "description": "这道题从哪里来：会话记录（transcript）、终端屏幕（screen）、答题钩子（hook，#1380）。旧读法不认识时当没有来源"
+            },
+            "abandon_reason": {
+              "type": "string",
+              "description": "终端先答以后这张钩子题还留着（#1449）：原因「终端已先回答：…」，options 为空，只为把卡收起成一行，不计入待你回答；留满 120 秒就没有了"
+            },
+            "questions": {
+              "type": "array",
+              "description": "钩子题的全部题目（hook 时才有，原样），顶层 question、options 是第一道",
+              "items": {
+                "type": "object",
+                "required": [
+                  "question",
+                  "options"
+                ],
+                "properties": {
+                  "question": {
+                    "type": "string"
+                  },
+                  "header": {
+                    "type": "string"
+                  },
+                  "multiSelect": {
+                    "type": "boolean"
+                  },
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "label"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "preview": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "tool_id",
+            "question",
+            "options"
+          ]
+        },
+        "terminal_approval": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        },
+        "open_asks": {
+          "type": "integer"
+        },
+        "report_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "questions_file": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "present": {
+              "type": "boolean"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "updated_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "lead_pane": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mine": {
+              "type": "boolean"
+            },
+            "open": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "present",
+            "error",
+            "updated_at",
+            "lead_pane",
+            "mine",
+            "open"
+          ]
+        },
+        "waiting_owner": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "issue": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "issue"
+            ]
+          }
+        },
+        "report_status": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "running"
+              ]
+            },
+            "since": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "retry",
+                "model_changed",
+                "new_messages"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "since",
+            "model"
+          ]
+        },
+        "type": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "health": {
+          "type": "object",
+          "properties": {
+            "seat": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "gone",
+                    "taken",
+                    "missing",
+                    "unreadable",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "handoff": {
+              "type": "object",
+              "properties": {
+                "age_seconds": {
+                  "type": [
+                    "integer",
+                    "number",
+                    "null"
+                  ]
+                },
+                "behind": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "dispatched": {
+                      "type": "integer"
+                    },
+                    "merged": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "dispatched",
+                    "merged"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "age_seconds",
+                "behind",
+                "error"
+              ]
+            },
+            "relays": {
+              "type": "object",
+              "properties": {
+                "stopped": {
+                  "type": "integer"
+                },
+                "issues": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "woken": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "required": [
+                "stopped",
+                "issues",
+                "woken"
+              ]
+            },
+            "relay_stops": {
+              "type": "object",
+              "properties": {
+                "stopped": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "issue": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "detail": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "woken_at": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "checks": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "issue",
+                      "reason",
+                      "key"
+                    ]
+                  }
+                },
+                "held": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "issue": {
+                        "type": "integer"
+                      },
+                      "why": {
+                        "type": "string",
+                        "enum": [
+                          "approval",
+                          "checks",
+                          "worker",
+                          "queued",
+                          "after"
+                        ]
+                      },
+                      "after": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer"
+                        }
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "issue",
+                      "why"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "stopped",
+                "held"
+              ]
+            },
+            "watchdog": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "stopped",
+                    "reported",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "questions": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "previous",
+                    "missing",
+                    "unreadable",
+                    "unknown"
+                  ]
+                },
+                "older_than_chat": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "older_than_chat"
+              ]
+            },
+            "requests": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "previous",
+                    "missing",
+                    "unreadable",
+                    "unknown"
+                  ]
+                },
+                "older_than_chat": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "older_than_chat"
+              ]
+            },
+            "context_used": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "problems_since": {
+              "type": "object",
+              "description": "每条异常第一次出现的时刻，键是 problems 里的原文，值是 UTC 时间（domain/anomalies.py stamp_anomaly_since）；problems 为空时是空对象",
+              "properties": {},
+              "required": [],
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "notice": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "auto_notify": {
+              "type": "array",
+              "description": "看板自动通知领队的记录，只含当前仍存在的异常（web/views.py _with_auto_notices、auto_notify.py notices）；没有记录时为空数组",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "description": "异常的种类：watchdog（看守）、relays（接力）、requests（请领队销账）"
+                  },
+                  "state": {
+                    "type": "string",
+                    "description": "sent（已通知）、throttled（30 分钟内已通知过，未重复发送）、failed（未能送达）"
+                  },
+                  "at": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "通知时刻，秒级时间戳"
+                  }
+                },
+                "required": [
+                  "state"
+                ]
+              }
+            }
+          },
+          "required": [
+            "seat",
+            "handoff",
+            "relays",
+            "relay_stops",
+            "watchdog",
+            "questions",
+            "requests",
+            "context_used",
+            "problems",
+            "notice"
+          ]
+        },
+        "held": {
+          "$ref": "#/$defs/held"
+        },
+        "operate": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "said": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "said",
+            "at"
+          ]
+        },
+        "quota": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "reset_at": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "auto": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "waiting",
+                    "sent",
+                    "failed"
+                  ]
+                },
+                "at": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "state"
+              ]
+            }
+          },
+          "required": [
+            "reset_at"
+          ]
+        }
+      }
+    },
+    "held": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "发给这个领队的话的发件箱条目（发送链见 E.9）；没有就是 null",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "该项目发件箱里还没结束、或刚结束不久的条目，格式见 outbox-item.schema.json",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "project",
+              "pane",
+              "kind",
+              "status",
+              "status_at",
+              "attempts",
+              "text"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "条目编号（页面生成，同一编号重复提交只算一次）"
+              },
+              "send_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "发送编号（放行时生成，可为空）"
+              },
+              "project": {
+                "type": "string",
+                "description": "所属项目"
+              },
+              "pane": {
+                "type": "string",
+                "description": "目标窗格"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "answer",
+                  "chat",
+                  "dialog_key",
+                  "dialog_answer",
+                  "auto_notify",
+                  "resume"
+                ],
+                "description": "种类：answer（答案）、chat（对话）、dialog_key（对话框按键）、dialog_answer（钩子提问的答案）、auto_notify（自动通知）、resume（额度恢复提醒）"
+              },
+              "question_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "对应的题（种类为 answer 时才有，其余可为空）"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "withdraw_window",
+                  "held_for_idle",
+                  "sending",
+                  "pending_retry",
+                  "verifying",
+                  "uncertain",
+                  "undelivered",
+                  "withdrawn",
+                  "abandoned",
+                  "delivered"
+                ],
+                "description": "发送状态（共 10 种状态）：\n- withdraw_window（撤回窗口）：Owner 点了答案，5 秒内可撤回。题目算哪类、进不进待你操作：不算待你回答；在暂存条里显示；不进待你操作。\n- held_for_idle（等领队空闲）：领队在忙或已有存着的话，Owner 打的话进来；可改可撤；领队空闲满 3 秒放行。题目算哪类、进不进待你操作：对话，不涉及题；不进待你操作。\n- sending（发送中）：放行时先在库里提交发送编号和「发送中」再调 Herdr。题目算哪类、进不进待你操作：同撤回窗口。\n- pending_retry（待送达，确定没打字）：30 秒后自动再试，最多 3 次。题目算哪类、进不进待你操作：同撤回窗口。\n- verifying（核对中）：核对中（≤120 秒）。找到证据已送达，超时不确定。题目算哪类、进不进待你操作：同撤回窗口。\n- uncertain（不确定）：只有 Owner 能动。原位显示目标窗格屏幕最后 12 行。题目算哪类、进不进待你操作：不算待你回答、不算待领队确认；算一条待你操作，原因「这句话可能没送到」，带屏幕尾部和三个按钮；对话消息同样算。\n- undelivered（未送达）：终态。题目算哪类、进不进待你操作：答案：题目回到待你回答，卡上带「上次没送到的是：……」；对话：算一条待你操作，原因「这句话没送到」，可再发或不发。\n- withdrawn（已撤回）：终态。题目算哪类、进不进待你操作：答案：题目回到待你回答；对话：不计。\n- abandoned（已放弃）：终态。题目算哪类、进不进待你操作：答案：题目回到待你回答；对话：不计。\n- delivered（已送达）：终态。题目算哪类、进不进待你操作：答案：题目进「已回答待确认」，之后按 #692 的规则；对话：不计。"
+              },
+              "status_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "进入当前状态的时刻（带时区的 ISO 8601）"
+              },
+              "attempts": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3,
+                "description": "已试次数（待送达状态最多 3 次）"
+              },
+              "retry_of": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "重发来源：再发一次时记录原条目编号"
+              },
+              "proof": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "a",
+                  "b",
+                  "owner",
+                  null
+                ],
+                "description": "送达证据：a（本进程看到成功）、b（目标窗格对话记录出现一字不差整句）、owner（Owner 确认领队已收到）"
+              },
+              "screen_tail": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 12,
+                "description": "屏幕尾部（不确定时最多 12 行，只给 Owner 看，不算证据）"
+              },
+              "text": {
+                "type": "string",
+                "description": "发送文本或按键"
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "创建时刻（带时区的 ISO 8601）"
+              },
+              "window_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "撤回窗口的截止时刻（只有状态为 withdraw_window 时才有）"
+              },
+              "abandon_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "放弃的原因（只有状态为 abandoned 时才有，其余为空），同 outbox-item.schema.json：钩子题被终端先答时为「终端已先回答：<答案>」，领队取消这道题时为「领队已取消这道题」"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "items"
+      ]
+    }
+  }
+}

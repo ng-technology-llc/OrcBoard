@@ -1,0 +1,112 @@
+/* 项目页「待你处理」「未建工单的事项」和退回的多栏泳道：每栏一张卡片，栏里的事项是分组列表的行，
+   行与行之间不画线、不加框；只露上限条数，其余「其余 N 项 ▸」（规范「卡片」「清单四层」「折叠入口」，#1656） */
+.project-columns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4, 16px);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.project-columns .stage {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.project-columns .stage-h {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3, 12px);
+}
+
+.project-columns .stage.you .stage-h .heading {
+  color: var(--red, #BE2A14);
+}
+
+.project-columns .stage-h .heading {
+  font-size: var(--fs-title, 20px);
+  font-weight: var(--w-strong, 600);
+  line-height: var(--lh-title, 1.25);
+  color: var(--ink, #141312);
+  margin: 0;
+}
+
+.project-columns .stage-h .ct {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  line-height: 1;
+}
+
+.project-columns .stage-body {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--sp-2, 8px);
+}
+
+.project-columns .task {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  min-height: var(--hit, 44px);
+  box-sizing: border-box;
+  color: var(--ink, #141312);
+}
+
+.project-columns .stage.done .task {
+  color: var(--ink-2, #4D4943);
+}
+
+.project-columns .tl-t {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  word-break: break-word;
+}
+
+.project-columns .stage.you .tl-t {
+  font-weight: var(--w-strong, 600);
+}
+
+.project-columns .none {
+  padding: 10px 0;
+  font-size: var(--fs-body, 17px);
+  color: var(--ink-2, #4D4943);
+}
+
+/* 「其余 N 项」：折叠入口，整行可点 44 高，正文字常规字重，箭头由样式画在行尾 */
+.project-columns .stage-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  max-width: var(--measure, 720px);
+  min-height: var(--hit, 44px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink, #141312);
+  font: inherit;
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  font-weight: var(--w-normal, 400);
+  text-align: left;
+  cursor: pointer;
+}
+[data-project-root] .project-columns .stage-more { font-size: var(--fs-body, 17px); }
+.project-columns .stage-more::after { content: '▸' / ''; flex: none; font-size: calc(var(--fs-title, 20px) * 1.4); line-height: 1; }
+.project-columns .stage-more[aria-expanded='true']::after { content: '▾' / ''; }
+.project-columns .stage-more:hover { text-decoration: underline; text-decoration-color: var(--rule-strong); }
+.project-columns .stage-more:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+.project-columns.link-lost .task {
+  opacity: 0.7;
+  pointer-events: none;
+}

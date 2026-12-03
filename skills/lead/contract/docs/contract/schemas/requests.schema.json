@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/requests.schema.json",
+  "title": "requests.json",
+  "description": "Owner 交代领队的事。领队写，看板只读（lead_requests.py）。见 lead-board.md「requests.json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["version", "requests"],
+  "allOf": [{"required": ["lead", "updated_at"], "x-severity": "warn"}],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "updated_at": {"type": "string", "format": "date-time", "x-severity": "warn"},
+    "lead": {
+      "type": "object",
+      "x-severity": "warn",
+      "required": ["pane"],
+      "properties": {
+        "name": {"type": "string"},
+        "pane": {"type": "string", "pattern": "\\S", "description": "不能为空"}
+      }
+    },
+    "requests": {
+      "type": "array",
+      "x-unique-by": "id",
+      "items": {"$ref": "#/$defs/request"}
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S", "description": "不能为空"},
+    "issue": {"type": "integer", "minimum": 1},
+    "request": {
+      "type": "object",
+      "required": ["id", "said", "said_at", "state"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "said": {"$ref": "#/$defs/text"},
+        "said_at": {"allOf": [{"$ref": "#/$defs/text"}, {"format": "date-time", "x-severity": "warn"}]},
+        "origin": {"enum": ["owner", "lead"]},
+        "did": {"type": ["string", "null"]},
+        "result": {"type": ["string", "null"]},
+        "state": {"enum": ["done", "doing", "queued", "waiting_owner", "unplanned", "declined", "handed_off"]},
+        "handed_to": {"type": ["string", "null"]},
+        "issues": {"type": ["array", "null"], "items": {"$ref": "#/$defs/issue"}},
+        "waiting_on": {"type": ["object", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "updated_at": {"type": ["string", "null"], "x-severity": "warn"},
+        "title": {"type": ["string", "null"], "maxLength": 24, "x-severity": "warn"},
+        "now": {"type": ["string", "null"], "maxLength": 60, "x-severity": "warn"},
+        "next": {"type": ["string", "null"], "maxLength": 40, "x-severity": "warn"},
+        "taken_from": {
+          "type": ["object", "null"],
+          "x-severity": "warn",
+          "required": ["project", "id"],
+          "properties": {
+            "project": {"$ref": "#/$defs/text"},
+            "id": {"$ref": "#/$defs/text"}
+          }
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "queued"}}, "required": ["state"]},
+         "then": {"required": ["waiting_on"],
+                  "properties": {"waiting_on": {"type": "object", "required": ["issue"],
+                                                "properties": {"issue": {"$ref": "#/$defs/issue"}}}}}},
+        {"if": {"properties": {"state": {"const": "waiting_owner"}}, "required": ["state"]},
+         "then": {"required": ["waiting_on"],
+                  "properties": {"waiting_on": {"type": "object", "required": ["question"],
+                                                "properties": {"question": {"$ref": "#/$defs/text"}}}}}},
+        {"if": {"properties": {"state": {"enum": ["unplanned", "declined"]}}, "required": ["state"]},
+         "then": {"required": ["reason"], "properties": {"reason": {"$ref": "#/$defs/text"}}}},
+        {"if": {"properties": {"state": {"const": "handed_off"}}, "required": ["state"]},
+         "then": {"required": ["handed_to"], "properties": {"handed_to": {"$ref": "#/$defs/text"}}}}
+      ]
+    }
+  }
+}

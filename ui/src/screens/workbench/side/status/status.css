@@ -1,0 +1,196 @@
+/* ui/src/screens/workbench/side/status/status.css */
+
+/* 1280 视口及以上：整页不滚动，只有各栏内部滚动 (B-workbench-9513) */
+@media (min-width: 1280px) {
+  .wb-bench {
+    height: 100% !important;
+    max-height: 100% !important;
+    flex-wrap: nowrap !important;
+    overflow: hidden !important;
+  }
+  .lp-conv {
+    height: 100%;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+}
+
+/* 清单四层（rules.md）：区 22 加粗、段 17 加粗、项 17 常规、明细 15；右栏字重只用 400 和 600，字号只用 22 / 17 / 15 三档（#1494）。 */
+.ls-reg-h h2 {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0 0 16px 0;
+  color: var(--ink, #141312);
+}
+
+.ls-seg-h h3 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0 0 8px 0;
+  color: var(--ink, #141312);
+}
+
+.ls-t {
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--ink, #141312);
+}
+
+.ls-sub {
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--ink-2, #4D4943);
+}
+
+/* Tap targets */
+.lp-side button,
+.lp-side a,
+.lp-side input[type="checkbox"],
+.lp-side [role="button"],
+.more-row,
+.owner-req-fu-entry,
+.lp-goto-anoms,
+.lp-anom-ask-btn,
+.lp-you-ask,
+.lp-summary-new-anoms,
+.lp-summary-full-btn,
+.lp-full-close-btn {
+  min-width: 44px;
+  min-height: 44px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 8px 12px;
+  text-align: left;
+  font-family: inherit;
+  font-size: 17px;
+  color: inherit;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+.lp-side button:hover,
+.lp-side a:hover,
+.more-row:hover,
+.owner-req-fu-entry:hover,
+.lp-goto-anoms:hover,
+.lp-anom-ask-btn:hover,
+.lp-you-ask:hover,
+.lp-summary-full-btn:hover,
+.lp-full-close-btn:hover {
+  background-color: var(--sel, #E8E6E0);
+}
+
+.lp-side button:focus-visible,
+.lp-side a:focus-visible,
+.more-row:focus-visible,
+.owner-req-fu-entry:focus-visible,
+.lp-goto-anoms:focus-visible,
+.lp-anom-ask-btn:focus-visible,
+.lp-you-ask:focus-visible,
+.lp-summary-full-btn:focus-visible,
+.lp-full-close-btn:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: 2px;
+}
+
+/* Status marks */
+.status-mark {
+  display: inline-block;
+  margin-right: 6px;
+  font-weight: 600;
+}
+
+.status-mark.you,
+[data-tone="red"] {
+  color: var(--red, #BE2A14);
+}
+
+.status-mark[data-tone="amber"],
+.status-mark.amber {
+  color: var(--amber, #855F00);
+}
+
+.status-mark[data-tone="blue"],
+.status-mark.blue {
+  color: var(--blue, #1A5CB0);
+}
+
+.status-mark[data-tone="green"],
+.status-mark.green {
+  color: var(--green, #1E7034);
+}
+
+.status-mark[data-tone="ink"],
+.status-mark.ink {
+  color: var(--ink, #141312);
+}
+
+.status-mark[data-tone="gray"],
+.status-mark.gray {
+  color: var(--ink-2, #4D4943);
+}
+
+/* Lists styling */
+.ls-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 项和项之间一条细线，上下各 8（rules.md「清单四层」）：线本身由 li 画，所以 ul 不再留间距，线和右栏一样宽 */
+.ls-items {
+  gap: 0;
+}
+
+.ls-items > li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule, #E3E0D9);
+}
+
+.ls-items > li:last-child {
+  border-bottom: none;
+}
+
+/* Anomaly specific */
+/* 「转给领队」是次要按钮：和工作台「打开终端」同一个样子（44 高、1px 边框、透明底）。
+   用 .lp-side 前缀，压过上面 .lp-side button 的「无边框」（#1494：原先边框被它盖掉，看着像普通文字）。
+   #1643 右栏收进「工人和需求」面板以后，面板「工人」段里的这个按钮照同一个样子（不然又成了普通文字）。 */
+.lp-side .lp-anom-ask-btn,
+.lead-panel .lp-anom-ask-btn {
+  min-height: 44px;
+  padding: 0 12px;
+  margin-top: 4px;
+  border: 1px solid var(--rule-strong, #C9C5BC);
+  border-radius: var(--radius, 8px);
+  background: transparent;
+  color: var(--ink, #141312);
+  font-size: 17px;
+  font-weight: 400;
+}
+
+.more-row {
+  width: 100%;
+  justify-content: space-between;
+}
+
+/* 折叠入口整宽行，上方一条分隔线（B-home-128） */
+.lp-side .more-row,
+.more-row {
+  border-top: 1px solid var(--rule, #E3E0D9);
+}
+
+/* 空的段不画出来：「接下来」没有写下一步时整段不在 DOM 里（AsksSection 直接不渲染） */

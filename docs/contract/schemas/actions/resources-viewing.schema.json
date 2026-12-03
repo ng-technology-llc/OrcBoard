@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/resources-viewing.schema.json",
+  "title": "/api/resources/viewing",
+  "description": "通知后台用户正在查看资源面板，后台审计等待避免竞争。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "记录成功"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "description": "空请求体",
+      "properties": {}
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

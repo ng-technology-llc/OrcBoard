@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/hook-event.schema.json",
+  "title": "/api/hook/event",
+  "description": "实时推送钩子向看板转发 Claude Code 领队事件（#2224 / #2225）。只限本机且不接受 Origin；只改显示，不触发动作，回应一律为空对象 {}。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": true,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false,
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "hook_event_name"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "hook_event_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Claude Code 钩子事件名（如 UserPromptSubmit、PreToolUse、PostToolUse、PostToolUseFailure、Stop、StopFailure、MessageDisplay）"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Claude Code 会话编号"
+        },
+        "transcript_path": {
+          "type": "string",
+          "description": "会话记录文件路径"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "会话工作目录"
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "工具名称"
+        },
+        "tool_input": {
+          "type": "object",
+          "description": "工具输入参数对象（转发脚本已截短）",
+          "additionalProperties": true,
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "Bash 命令内容"
+            },
+            "description": {
+              "type": "string",
+              "description": "工具调用描述"
+            },
+            "file_path": {
+              "type": "string",
+              "description": "文件路径"
+            },
+            "notebook_path": {
+              "type": "string",
+              "description": "Notebook 路径"
+            },
+            "url": {
+              "type": "string",
+              "description": "请求网址"
+            },
+            "query": {
+              "type": "string",
+              "description": "搜索查询词"
+            }
+          }
+        },
+        "tool_use_id": {
+          "type": "string",
+          "description": "工具调用编号"
+        },
+        "turn_id": {
+          "type": "string",
+          "description": "MessageDisplay：所属回合编号（1–128 字）；同一回合的各段消息相同"
+        },
+        "message_id": {
+          "type": "string",
+          "description": "MessageDisplay：这段消息的编号（1–128 字）；看板按它分段拼字"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "MessageDisplay：这一批在该段消息里的序号，从 0 起连续"
+        },
+        "final": {
+          "type": "boolean",
+          "description": "MessageDisplay：是否为该段消息的最后一批"
+        },
+        "delta": {
+          "type": "string",
+          "description": "MessageDisplay：这一批新出的文字（整行；末批可能是半行或空串）"
+        },
+        "agent_id": {
+          "type": "string",
+          "description": "子代理编号；非空时看板忽略"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

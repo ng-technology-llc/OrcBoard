@@ -1,0 +1,198 @@
+/* 断线时外壳里所有颜色收回成灰，记号留着（B-shell-024）。旧变量名（--you、--done 等）在 :root 上已经算成了具体颜色，
+   要跟着各写一遍，否则 --red 变灰了、--you 还是红。 */
+[data-shell-root][data-disconnected="true"]{--red:var(--ink-2);--status-red:var(--ink-2);--you:var(--ink-2);--you-ink:var(--ink-2);
+  --blue:var(--ink-2);--glance-ink:var(--ink-2);--amber:var(--ink-2);--green:var(--ink-2);
+  --stuck-ink:var(--ink-2);--done:var(--ink-2);--done-ink:var(--ink-2);--ok:var(--ink-2)}
+
+/* 外壳的样式（#1369，P2）：Rail.tsx、TopBar.tsx、BottomNav.tsx 的取值都在这里。
+   例外只有运行时才知道的值：左栏宽度（railWidth）仍由组件写在行内，断线、激活、有无未读这些状态用类名切换。 */
+
+/* ---- 宽屏侧栏卡（Rail.tsx，#1633，样稿 A） ----
+   浮起的白卡：离视口上、左、下边 16，宽 264（railWidth 写在行内），24 圆角，卡片阴影，不画线。
+   卡右边不留外边距：主区（#main-content）紧贴卡的右边，它左右各 16 的内边距让内容从卡右边 +16 起（Shell.tsx）。
+   吸顶 16，页面滚动时卡不动；卡里只有领队一段自己滚。 */
+.rail{position:sticky;top:var(--sp-4);align-self:flex-start;flex-shrink:0;height:calc(100vh - 2 * var(--sp-4));
+  margin:var(--sp-4) 0 var(--sp-4) var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-4);box-sizing:border-box;overflow:hidden;z-index:100;
+  padding:var(--sp-4) var(--sp-3);background:var(--surface);border-radius:var(--r-card);box-shadow:var(--shadow-card)}
+/* 品牌名，下一行小字心跳 */
+.rail__brand{display:flex;flex-direction:column;gap:2px;padding:var(--sp-1) var(--sp-2);flex-shrink:0}
+.rail__title{font-size:var(--fs-body);line-height:1.3;font-weight:var(--w-strong);color:var(--ink)}
+.rail__heartbeat{min-width:0}
+/* 品牌和心跳下面、主导航上面的用量条（#2286；#2682 改成每个工具一行当前账号加一条进度条）：上下各留 8，左右和导航项对齐，行与行之间 6 */
+.rail__usage{box-sizing:border-box;display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:6px;flex-shrink:0;width:100%;min-width:0;min-height:var(--hit);padding:var(--sp-2) 10px;border:none;border-radius:var(--r-item);background:transparent;color:var(--ink);font:inherit;font-size:var(--fs-meta);line-height:var(--lh-meta);text-align:left;cursor:pointer}
+.rail__usage:hover{background:var(--fill-2)}
+.rail__usage:focus-visible,.rail__btn:focus-visible,.rail__pin:focus-visible,.bnav__btn:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+.usage-strip--drawer{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-top:2px;min-width:0}
+/* 每个有账号的工具一行：第一行「<工具名> · <当前账号名>」（单行超出截断），第二行进度条加「<窗口名> <剩余>」或 fullLineText */
+.usage-strip__row{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:var(--fs-meta);line-height:var(--lh-meta)}
+.usage-strip__head{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-weight:var(--w-normal)}
+.usage-strip__tool{font-weight:var(--w-strong);color:var(--ink)}
+.usage-strip__second{display:flex;align-items:center;gap:6px;min-width:0}
+/* 条的样式照 overlays/usage/usage.css:232-258 的取值（10 高、--r-pill 圆角、不画底槽、四档颜色） */
+.usage-strip__bar{display:block;flex:1 1 0;min-width:24px;height:10px}
+.usage-strip__fill{display:block;height:100%;border-radius:var(--r-pill)}
+.usage-strip__fill--green{background-color:var(--green)}
+.usage-strip__fill--amber{background-color:var(--amber)}
+.usage-strip__fill--red{background-color:var(--red)}
+.usage-strip__fill--gray{background-color:var(--ink-3)}
+.usage-strip__win{flex:0 0 auto;white-space:nowrap;color:var(--ink-2);font-weight:var(--w-normal);font-variant-numeric:tabular-nums}
+.usage-strip__full{display:block;min-width:0;color:var(--ink-2);font-weight:var(--w-normal);overflow-wrap:anywhere}
+.rail__list{display:flex;flex-direction:column;gap:2px}
+.rail__nav{flex-shrink:0}
+/* 导航项、领队行：44 高、14 圆角，默认无底；当前页 --fill-2 底、加粗 */
+.rail__btn{display:flex;align-items:center;gap:var(--sp-3);width:100%;min-height:var(--hit);padding:0 10px;box-sizing:border-box;
+  font-size:var(--fs-body);line-height:1.3;font-weight:var(--w-normal);background:transparent;color:var(--ink);border:none;
+  border-radius:var(--r-item);cursor:pointer;text-align:left}
+.rail__btn--active{font-weight:var(--w-strong);background:var(--fill-2)}
+.rail__icon{display:block;width:20px;height:20px;flex-shrink:0;color:var(--ink-2)}
+.rail__btn--active .rail__icon{color:var(--ink);stroke-width:2}
+.rail__label{flex:1;min-width:0}
+/* 「待你决定」的数：黑字（红只给「待你回答」的字和记号）；断线时收回灰 */
+.rail__badge{flex-shrink:0;font-size:var(--fs-meta);font-weight:var(--w-strong);color:var(--ink)}
+.rail__badge--muted{color:var(--ink-2)}
+/* 领队行：头像、名字、行尾「记号 数字」 */
+.rail__btn--lead{gap:10px}
+.rail__avatar{order:-1;display:flex;align-items:center;justify-content:center;flex-shrink:0;width:28px;height:28px;border-radius:50%;
+  background:var(--avatar);color:var(--ink);font-size:var(--fs-meta);font-weight:var(--w-strong);line-height:1}
+/* 深色暂停（#1628）：--avatar 只有浅色取值；旧的深色取值还在时头像底跟着选中底走，字才看得清 */
+:root[data-theme="dark"] .rail__avatar{background:var(--sel)}
+.rail__avatar::before{content:attr(data-initials)}
+/* 名字写全（#1772，样稿 DeskChat）：放不下就折行，没有断点的长名字也照样断开，不省略 */
+.rail__name{display:block;flex:1;min-width:0;overflow-wrap:anywhere;padding:var(--sp-1) 0}
+/* 中间段领队列表：放不下时在列表区里自己滚，绝不把最后一行压到底部按钮上（#1160）。
+   flex 项的自动最小尺寸是内容高，滚动容器本该例外为 0；显式写出来，不靠引擎记得这条例外。 */
+.rail__scroll{flex:1;min-height:0;overflow-y:auto}
+.rail__btn--section{margin-bottom:6px}
+.rail__section{margin:0 10px 6px;font-size:var(--fs-meta);font-weight:var(--w-strong);color:var(--ink-2)}
+.rail__section--gap{margin-top:var(--sp-3)}
+.rail__status{flex-shrink:0;font-size:var(--fs-meta);font-weight:var(--w-normal);color:var(--ink-2);white-space:nowrap}
+.rail__status--bold{font-weight:var(--w-strong)}
+.rail__status--red{color:var(--red)}
+.rail__status--blue{color:var(--blue)}
+.rail__status--amber{color:var(--amber)}
+/* 底部两个圆形图标按钮（.circle-btn 是 44×44，这里换成 --fill 底、不浮起）：存储清理、模型设置 */
+.rail__foot{display:flex;align-items:center;gap:var(--sp-2);padding:0 var(--sp-1);flex-shrink:0}
+.rail__foot-btn{position:relative;background:var(--fill);box-shadow:none}
+/* 可清理项数：按钮右上角的小数字（黑底白字 22 高，同底部导航的徽标；字号不小于 15） */
+.rail__count{position:absolute;top:-6px;right:-6px;box-sizing:border-box;min-width:22px;height:22px;padding:0 6px;border-radius:11px;
+  font-size:var(--fs-meta);line-height:22px;font-weight:var(--w-strong);text-align:center;background:var(--ink);color:var(--on-ink)}
+/* 领队行（#1939）：一行是网格，从左到右 头像、名字、钉子位（固定 28 宽）、「记号 数字」，两头各 10 的边。
+   名字按钮跨满整行并用 subgrid 借这几列（头像、名字、状态仍在按钮里）；钉子按钮是它的兄弟，落在第 5 列、叠在按钮上面。
+   钉子位一直占着，悬停显出钉子时名字列一点不动。 */
+.rail__lead-row{position:relative;display:grid;grid-template-columns:10px 28px 10px minmax(0,1fr) 28px auto 10px;align-items:stretch}
+.rail__lead-row > .rail__btn{grid-column:1 / -1;grid-row:1;display:grid;grid-template-columns:subgrid;gap:0;padding:0;width:auto;min-width:0}
+.rail__lead-row > .rail__btn > .rail__avatar{grid-column:2}
+.rail__lead-row > .rail__btn > .rail__name{grid-column:4}
+.rail__lead-row > .rail__btn > .rail__status{grid-column:6;padding-left:6px}
+/* 钉子：没置顶的藏着，悬停或键盘进到行里显空心钉；置顶的常显实心钉（颜色同名字） */
+.rail__pin{grid-column:5;grid-row:1;z-index:1;display:flex;align-items:center;justify-content:center;width:28px;min-height:var(--hit);padding:0;
+  color:var(--ink-2);background:transparent;border:none;border-radius:var(--r-item);cursor:pointer;
+  visibility:hidden;opacity:0;transition:opacity 120ms,visibility 0s 120ms}
+.rail__pin[aria-pressed="true"]{visibility:visible;opacity:1;color:var(--ink)}
+/* 显出来时 visibility 立刻生效（不跟着淡入等），方向键右才能马上把焦点移过去 */
+.rail__lead-row:hover .rail__pin,.rail__lead-row:focus-within .rail__pin,.rail__pin:focus-visible{visibility:visible;opacity:1;transition:opacity 120ms}
+.rail__pin:hover{color:var(--ink)}
+/* 钉子的空心、实心只靠填色的透明度（#1940）：形状一直填 currentColor，没置顶时透明；渐变由 Rail.tsx 用 Web Animations 起（行挪位时节点被移动，CSS 过渡会丢） */
+.rail__pin path{fill:currentColor;fill-opacity:0}
+.rail__pin[aria-pressed="true"] path{fill-opacity:1}
+@media (prefers-reduced-motion: reduce){.rail__pin{transition:none}}
+.rail__lead-row:hover .rail__pin:disabled,.rail__lead-row:focus-within .rail__pin:disabled{cursor:default;opacity:.5}
+/* 置顶的和其余的之间：留白隔开，不画线 */
+.rail__pin-rule{height:var(--sp-2)}
+.rail__hint{margin:4px 10px 0;font-size:var(--fs-meta);color:var(--red)}
+
+/* 顶部安全区（刘海）：窄屏由外壳根节点让出 --safe-top，页头在它下面；测试里覆盖 --safe-top 模拟刘海（#1635）。
+   普通浏览器窗口里竖屏的这个值是 0。独立窗口里 body 原来自己让顶部（tokens.css），窄屏改由这里让，只让一次，
+   否则 100dvh 的外壳再加 body 的上内边距，整页会比屏幕高、能被推动（同 #1588 的底部）。宽屏仍由 body 让。 */
+:root{--safe-top:env(safe-area-inset-top, 0px)}
+[data-shell-root]{min-height:100vh;background:var(--canvas);color:var(--ink);font-size:15px;overflow-x:clip;--shell-head-h:0px;--shell-nav-h:0px}
+[data-shell-root],.shell-main{display:flex;flex-direction:column}
+[data-shell-root],[data-shell-container],.shell-main{position:relative}
+[data-shell-container],.shell-main,#main-content{flex:1;min-height:0;box-sizing:border-box}
+[data-shell-container]{display:flex;width:100%}
+.shell-main{min-width:0}
+#main-content{padding:16px 16px 24px;outline:none}
+@media (min-width: 1920px){
+  [data-shell-container]{max-width:1920px;margin:0 auto}
+}
+@media (max-width: 1023px){
+  [data-shell-root]{min-height:0;height:100dvh;overflow-y:hidden;padding-top:var(--safe-top);box-sizing:border-box}
+  #main-content{overflow-y:auto;padding:calc(var(--shell-head-h) + 16px) 16px calc(var(--shell-nav-h) + 16px);scroll-padding:var(--shell-head-h) 0 var(--shell-nav-h)}
+}
+@media (display-mode: standalone) and (max-width: 1023px){
+  html body{padding-top:0}
+}
+
+/* 跳到主要内容（SkipLink）：平时藏在角落里，拿到焦点才露出来 */
+.skip-link{position:absolute;top:8px;left:16px;z-index:1000;text-decoration:none}
+.skip-link:hover{text-decoration:none}
+.skip-link:not(.skip-link--focused){width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0, 0, 0, 0);
+  white-space:nowrap;border:0}
+.skip-link--focused{padding:8px 16px;background:var(--ink);color:var(--paper);font-size:15px;font-weight:600;border-radius:4px}
+
+/* ---- 窄屏底部四入口导航（BottomNav.tsx）：浮起的玻璃胶囊（#1634，样稿 A；#2311 改玻璃） ---- */
+/* 固定在屏幕底部、四周透明，主区铺到屏幕底、内容从胶囊下面和两侧滑过。
+   胶囊本身 60 高；左右离屏边 51（窄于 390 时 16），底边离安全区 8。
+   屏幕最底一道 64 高渐隐（.bnav__fade）压在内容上、在导航下面；主区用 --shell-nav-h 留出高度。
+   安全区的值 --safe-bottom 由 tokens.css 给（独立窗口时是 Home 条高度，测试里覆盖它）。 */
+.bnav{position:fixed;left:51px;right:51px;bottom:calc(8px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));z-index:500;
+  height:60px;margin:0;display:flex;align-items:center;justify-content:space-around;padding:0 6px;box-sizing:border-box;
+  background:var(--glass-surface);-webkit-backdrop-filter:blur(20px) saturate(1.8);backdrop-filter:blur(20px) saturate(1.8);
+  border-radius:30px;box-shadow:var(--shadow-bar)}
+@media (max-width:389px){ .bnav{left:16px;right:16px} }
+.bnav__fade{position:absolute;left:0;right:0;bottom:0;height:64px;z-index:490;pointer-events:none;
+  background:linear-gradient(to top, var(--fade-canvas), rgba(246,246,244,0))}
+html:is(.kb-bench,.kb-up,.kb-card) .bnav__fade{display:none !important}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){
+  .bnav{background:var(--surface)}
+}
+/* 入口：60×48 的一块，只有图标；名字在 aria-label 里。当前页 --fill-2 底、图标加粗 */
+.bnav__btn{position:relative;flex:0 0 60px;width:60px;height:48px;min-height:44px;display:flex;align-items:center;justify-content:center;
+  padding:0;border:none;border-radius:24px;background:none;cursor:pointer;color:var(--ink-2)}
+.bnav__btn--active{color:var(--ink);background:var(--fill-2)}
+.bnav__btn--active .bnav__svg{stroke-width:2.4}
+/* 「更多」是实心的三个点：加粗就是点描一圈边，看起来更大更黑 */
+.bnav__btn--active .bnav__svg[fill="currentColor"]{stroke:currentColor;stroke-width:1}
+/* 图标的一块：徽标以它为基准定位 */
+.bnav__label{position:relative;display:flex;align-items:center;justify-content:center}
+.bnav__svg{display:block;width:24px;height:24px;flex-shrink:0;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* 右上角数字徽标：黑底白字 22 高，中心落在图标的右上角；为零时调用方不渲染节点（B-part-counts-9503） */
+.bnav__badge{position:absolute;top:0;left:100%;transform:translate(-50%,-50%);box-sizing:border-box;min-width:22px;height:22px;padding:0 6px;
+  border-radius:11px;font-size:15px;line-height:22px;font-weight:600;text-align:center;white-space:nowrap;
+  background:var(--ink);color:var(--on-ink)}
+.bnav__badge--muted{background:var(--ink-2)}
+
+/* ---- 横幅和提示条（#1636，界面重做；docs/design/rules.md「圆角和阴影」） ----
+   断线、页面出错、前端没编过（Heartbeat.tsx 的 HeartbeatBanner）和新版本提示条（UpdateNotice.tsx）
+   都是吸顶的浮条：离视口顶 8、左右离边 16，16 圆角，浮条阴影。文字和出现条件不变。
+   断线仍是反色（黑底白字）；页面出错是白底琥珀字（琥珀只给字，不做底色）。 */
+.shell-banner{position:sticky;top:var(--sp-2);z-index:1000;flex-shrink:0;box-sizing:border-box;
+  margin:var(--sp-2) var(--sp-4) 0;padding:var(--sp-3) var(--sp-4);border-radius:var(--r-control);
+  background:var(--surface);color:var(--ink);box-shadow:var(--shadow-bar);
+  font-size:var(--fs-meta);line-height:var(--lh-meta);font-weight:var(--w-strong);text-align:center;overflow-wrap:anywhere}
+.shell-banner--offline{background:var(--ink);color:var(--on-ink)}
+.shell-banner--error{color:var(--amber)}
+.shell-banner--publish{z-index:999;font-weight:var(--w-normal);text-align:left}
+.shell-banner__tail{margin-top:6px;color:var(--ink-2)}
+.shell-banner__tail summary{cursor:pointer}
+.shell-banner__tail pre{margin:4px 0 0;white-space:pre-wrap;font-family:var(--mono);font-size:var(--fs-meta)}
+
+/* 新版本提示条：在主区顶上，吸顶浮在内容之上；宽屏压在顶栏之上。
+   sticky 的 top 从滚动容器的内容框（扣除 padding-top）算起，而窄屏 #main-content 的 padding-top 已含 --shell-head-h，
+   因此这里保持 top:var(--sp-2) 即可让开玻璃页头；不再另加 --shell-head-h，避免算两遍导致未滚动时下移盖住首张卡 */
+.update-notice{position:sticky;top:var(--sp-2);z-index:600;display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;
+  box-sizing:border-box;margin:0 0 var(--sp-4);padding:0 var(--sp-2) 0 var(--sp-4);border-radius:var(--r-control);
+  background:var(--surface);color:var(--ink);box-shadow:var(--shadow-bar);font-size:var(--fs-meta);line-height:var(--lh-meta)}
+.update-notice__btn{min-height:var(--hit);min-width:var(--hit);padding:0 var(--sp-2);border:none;background:transparent;
+  color:var(--ink);font:inherit;font-weight:var(--w-strong);text-decoration:underline;cursor:pointer}
+
+/* 主区里的一张说明卡（.card 的样子在 styles/surfaces.css）：这一页没加载出来、这一页还在做、看板暂时没有数据。
+   卡在主区里水平居中 */
+.shell-note{max-width:480px;margin:var(--sp-6) auto;text-align:center}
+.shell-note--wide{max-width:640px;text-align:left}
+.shell-note p{margin:0}
+.shell-note p + p{margin-top:var(--sp-3)}
+.shell-note__title{font-size:var(--fs-body);line-height:var(--lh-body);font-weight:var(--w-strong);color:var(--ink)}
+.shell-note__meta{font-size:var(--fs-meta);line-height:var(--lh-meta);color:var(--ink-2)}
+.shell-note__btn{margin-top:var(--sp-4);min-width:88px;min-height:var(--hit);padding:0 var(--sp-5);border:none;
+  border-radius:var(--r-pill);background:var(--ink);color:var(--on-ink);font-size:var(--fs-meta);font-weight:var(--w-strong);cursor:pointer}

@@ -1,0 +1,372 @@
+/*
+ * CI 队列的版式（docs/design/ci-queue.md「颜色、字号、手机」；新样子 #1659：各区白卡 .card，见 styles/surfaces.css）
+ * 区 20 加粗 · 段 17 加粗带记号 · 项标题 17 常规 · 次行 15 常规；全页最小字号 15；
+ * 一行不超过 40 字；可点区域不小于 44；内容之间不画线。
+ */
+
+.ci-page {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink, #111);
+  font-size: var(--fs-body, 17px);
+}
+
+.ci-page .grouped-list__fold-arrow {
+  font-size: 15px;
+}
+
+/* 宽屏页头（#1955）：放在栏组最上一行（左栏第一块），底到第一块 12；右栏顶补一个页头高加 12，仍和 .ci-head 齐平（B-ci-127） */
+.ci-page .ci-page-head {
+  margin-bottom: 12px;
+}
+
+.ci-col > .ci-page-head {
+  margin-bottom: calc(12px - var(--sp-4, 16px));
+}
+
+.ci-page[data-cols="2"] .ci-col[data-col="1"] {
+  padding-top: calc(64px + 12px);
+}
+
+/* 一栏最宽 720 居中；≥1280 两栏：主栏 640–720、右栏 300–480，整组居中（不再三栏四栏，#1659） */
+.ci-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--sp-4, 16px);
+  align-items: start;
+  margin: 0 auto;
+}
+
+.ci-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4, 16px);
+  min-width: 0;
+}
+
+.ci-page[data-cols="1"] .ci-cols {
+  max-width: 720px;
+}
+
+.ci-page[data-cols="2"] .ci-cols {
+  grid-template-columns: minmax(640px, 720px) minmax(300px, 480px);
+  column-gap: var(--sp-4, 16px);
+  justify-content: center;
+}
+
+/* 页头：摘要一行，下面「N 分钟前更新」一行，超时提示、本轮读取进行多久各自另起一行 */
+.ci-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1, 4px);
+}
+
+.ci-head-summary {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 400;
+  max-width: 40em;
+}
+
+.ci-head-time {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink2, #555);
+  max-width: 40em;
+}
+
+.ci-head-line {
+  margin: 0;
+}
+
+.ci-head-time--bold {
+  font-weight: var(--w-strong, 600);
+}
+
+.ci-banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2, 8px);
+}
+
+/* 出错横幅：白底圆角块，不画色线（新规范「不画线」），琥珀只在记号上 */
+.ci-banner {
+  margin: 0;
+  padding: var(--sp-3, 12px) var(--sp-4, 16px);
+  border-radius: var(--r-control, 16px);
+  background: var(--surface, #fff);
+  box-shadow: var(--shadow-card, none);
+  color: var(--ink, #111);
+  font-size: 17px;
+}
+
+.ci-banner-mark {
+  color: var(--amber, #855F00);
+}
+
+.ci-region {
+  min-width: 0;
+}
+
+/* 区名：title 一档（20 加粗），卡里第一行 */
+.ci-region-title {
+  margin: 0 0 var(--sp-3, 12px);
+  font-size: var(--fs-title, 20px);
+  font-weight: var(--w-strong, 600);
+  line-height: var(--lh-title, 1.25);
+}
+
+.ci-region-title--display {
+  font-size: var(--fs-title, 20px);
+}
+
+/* 「N / M 台在线」不折行：标题太长时整段挪到下一行，不在字中间断开（#1542） */
+.ci-region-note {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink2, #555);
+  white-space: nowrap;
+}
+
+.ci-group-title {
+  margin: 0 0 var(--sp-1, 4px);
+  font-size: 17px;
+  font-weight: var(--w-strong, 600);
+}
+
+.ci-segment {
+  margin-top: var(--sp-6, 24px);
+}
+
+.ci-note {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink2, #555);
+  max-width: 40em;
+}
+
+.ci-amber,
+.ci-amber-note,
+.ci-tone-amber {
+  color: var(--amber, #855F00);
+}
+
+.ci-mark {
+  font-weight: 400;
+}
+
+.ci-items {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 一项：行与行之间不画线，靠上下留白分开 */
+.ci-job {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 44px;
+  padding: 8px 0;
+  color: inherit;
+  text-decoration: none;
+  max-width: 40em;
+}
+
+.ci-job--static {
+  cursor: default;
+}
+
+.ci-job:focus-visible {
+  outline: 2px solid var(--ink, #111);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.ci-job-title {
+  font-size: 17px;
+  font-weight: 400;
+}
+
+.ci-sub .ci-part,
+.ci-sep {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.ci-job-line,
+.ci-sub {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink2, #555);
+}
+
+.ci-job-line {
+  display: block;
+}
+
+.ci-job-status {
+  font-weight: 600;
+  color: var(--ink, #111);
+}
+
+.ci-job-workers {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink2, #555);
+}
+
+.ci-mono {
+  font-family: var(--mono, ui-monospace, Menlo, monospace);
+  font-weight: 400;
+}
+
+.ci-pools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4, 16px);
+}
+
+.ci-pool-line {
+  margin: 0;
+  padding: 4px 0;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.ci-tone-doing {
+  color: var(--doing-ink, var(--ink, #111));
+}
+
+.ci-tone-end {
+  color: var(--ink2, #555);
+}
+
+/* 最近完成在卡里：最后一段不留段距 */
+.ci-page .grouped-list__group:last-child {
+  margin-bottom: 0;
+}
+
+/* 页底：卡住的运行、跟踪的仓库，各是分组列表里的一行折叠入口 */
+.ci-footer {
+  display: flex;
+  flex-direction: column;
+}
+
+.ci-foot-repos {
+  margin: 0;
+}
+
+/* 折叠入口（rules.md「折叠入口」）：整行可点、高不小于 44、正文 17 常规黑字、行尾 ▸／▾，不画上边线 */
+.ci-fold-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3, 12px);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--hit, 44px);
+  margin: 0;
+  padding: 10px var(--sp-4, 16px);
+  border: 0;
+  background: transparent;
+  color: var(--ink, #111);
+  font: inherit;
+  font-size: var(--fs-body, 17px);
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ci-fold-row:active {
+  background: var(--fill, #f1f0ed);
+}
+
+.ci-fold-row:focus-visible {
+  outline: 2px solid var(--ink, #111);
+  outline-offset: -2px;
+}
+
+.ci-fold-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ci-fold-arrow {
+  flex: none;
+}
+
+.ci-fold-body {
+  padding: 0 var(--sp-4, 16px) var(--sp-3, 12px);
+}
+
+/*
+ * 一栏（#2358）：三块「队列 N」「机器」「最近完成 N」。
+ * 组标题 17 加粗在白块外上方，和块里的字同一条左线（卡内边距 20）；组标题到白块 8，组与组之间 24；
+ * 块里段名 17 加粗（.ci-group-title），段与段之间 24；「跟踪的仓库」和更新时间是最后一块的最后几行。
+ */
+.ci-page[data-cols="1"] .ci-col {
+  gap: var(--sp-6, 24px);
+}
+
+.ci-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2, 8px);
+  min-width: 0;
+}
+
+.ci-group-head-wrap {
+  padding: 0 var(--sp-5, 20px);
+}
+
+.ci-group-head {
+  margin: 0;
+  padding: 0 var(--sp-5, 20px);
+}
+
+.ci-group-head-wrap .ci-group-head {
+  padding: 0;
+}
+
+.ci-idle-note {
+  margin: 0;
+}
+
+.ci-block .ci-segment-block + .ci-segment-block {
+  margin-top: var(--sp-6, 24px);
+}
+
+.ci-pool-title {
+  margin: 0 0 var(--sp-1, 4px);
+}
+
+/* 折叠入口在块里：和块里的字同一条左线，按下的底色铺满块宽（卡内边距 20） */
+.ci-footer--in-block {
+  margin: var(--sp-2, 8px) calc(-1 * var(--sp-5, 20px)) 0;
+}
+
+.ci-footer--in-block .ci-fold-row,
+.ci-footer--in-block .ci-fold-body {
+  padding-left: var(--sp-5, 20px);
+  padding-right: var(--sp-5, 20px);
+}
+
+.ci-block > .ci-head-time {
+  margin-top: var(--sp-2, 8px);
+}
+
+.ci-page[data-offline] .ci-amber,
+.ci-page[data-offline] .ci-tone-amber,
+.ci-page[data-offline] .ci-amber-note,
+.ci-page[data-offline] .ci-banner-mark {
+  color: var(--ink2, #555);
+}
+
+@media (max-width: 767px) {
+  .ci-page {
+    padding: 0;
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/push-subscribe.schema.json",
+  "title": "/api/push/subscribe",
+  "description": "保存已放行设备的网页推送订阅。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "操作成功"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subscription"
+      ],
+      "properties": {
+        "subscription": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "endpoint",
+            "keys"
+          ],
+          "properties": {
+            "endpoint": {
+              "type": "string",
+              "description": "浏览器推送服务订阅地址"
+            },
+            "keys": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "p256dh",
+                "auth"
+              ],
+              "properties": {
+                "p256dh": {
+                  "type": "string",
+                  "description": "base64url 编码的客户端 P-256 公钥"
+                },
+                "auth": {
+                  "type": "string",
+                  "description": "base64url 编码的客户端认证密钥"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

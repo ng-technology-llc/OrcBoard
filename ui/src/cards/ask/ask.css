@@ -1,0 +1,718 @@
+/* 答题卡（#1637，设计规范 1.6、1.8、1.9）：白底 24 圆角的卡，浮在页面底上，不画色线；
+   卡头一行「● 待你回答」（红）和「已等待 N」；题目首页、待你决定 28 加粗，聊天页对话里 20；
+   领队建议是卡里的淡底块；选项是整行按钮，推荐项黑底白字；收成一行后同样是白卡；断线时红字收回成灰 */
+
+.ask-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-width: 720px;
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-5);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  box-sizing: border-box;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ask-card > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.ask-card:focus {
+  outline: none;
+}
+
+.ask-card:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.ask-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--sp-3);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.ask-head__word {
+  color: var(--red);
+  font-weight: var(--w-strong);
+}
+
+/* 记号画在字前，读屏只读「待你回答」 */
+.ask-head__word::before {
+  content: "● ";
+}
+
+.ask-card--offline .ask-head__word {
+  color: var(--ink-2);
+}
+
+.ask-head__time {
+  margin-left: auto;
+}
+
+/* 题目和下面一行项目名小字 */
+.ask-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-1);
+}
+
+.ask-title {
+  margin: 0;
+  font-size: var(--fs-display);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-display);
+  max-width: var(--measure-display);
+}
+
+.ask-card--title .ask-title {
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  max-width: none;
+}
+
+.ask-head__project {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+/* 项目名是进项目的唯一入口，可点区域不小于 44×44（B-shell-113/114/9509）；上下的留白用负边距抵掉，行距不变 */
+a.ask-head__project {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--hit);
+  min-height: var(--hit);
+  margin: -12px 0;
+  color: var(--ink-2);
+}
+
+.ask-note {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+/* 正文只露 4 行：按正文行高算的最大高度，超出的裁掉，下面给「展开全文」 */
+.ask-body-box[data-clamped="yes"] {
+  max-height: calc(var(--lh-body) * 4em);
+  overflow: hidden;
+}
+
+.ask-body__more {
+  align-self: flex-start;
+  margin: calc(-1 * var(--sp-2)) 0 0 calc(-1 * var(--sp-3));
+}
+
+/* 领队建议：卡里 --canvas 底 16 圆角的一块 */
+.ask-advice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: 14px 18px;
+  border-radius: var(--r-control);
+  background: var(--canvas);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.ask-advice__label {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.ask-options {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-2);
+}
+
+/* 选项：整行按钮，16 圆角，--fill 底；推荐项黑底白字，行尾「推荐」 */
+.ask-opt {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: var(--hit);
+  padding: 11px 18px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body);
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.ask-opt:hover:not(:disabled) {
+  background: var(--fill-3);
+}
+
+.ask-opt--rec {
+  padding-right: 72px;
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.ask-opt--rec:hover:not(:disabled) {
+  background: var(--ink);
+}
+
+.ask-opt:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.ask-opt:disabled,
+.ask-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ask-opt__desc {
+  display: block;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.ask-opt--rec .ask-opt__desc {
+  color: var(--on-ink);
+}
+
+.ask-opt__tag {
+  position: absolute;
+  top: 50%;
+  right: 18px;
+  transform: translateY(-50%);
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  color: var(--on-ink);
+}
+
+/* 文件题：编号行（字母在前加粗，名字在后，说明另起一行）；「自行填写」是最后一行 */
+.ask-opt__num {
+  margin-right: 0.5em;
+  font-weight: var(--w-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.ask-opt--write {
+  color: var(--ink-2);
+}
+
+.ask-head__tag {
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--fill-2);
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.ask-btn {
+  min-height: var(--hit);
+  padding: 0 var(--sp-3);
+  border: 0;
+  /* 16 圆角：44 高的按钮四角往里 6px 仍在按钮形状里，点得到（#1329 的三点命中） */
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* 次要动作：没有底，灰字 */
+.ask-btn--link {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.ask-btn--link:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+/* 卡底一行：左「i / N」和露在卡上的次要动作，右「查看对话 ›」和「⋯」 */
+.ask-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  margin: calc(-1 * var(--sp-1)) calc(-1 * var(--sp-3)) calc(-1 * var(--sp-2)) 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+/* 首页焦点区（#1649）把内边距挪到外层白卡上、卡自己 padding 0；卡底不再往右下伸，免得撑出卡（390 宽横向溢出） */
+.home-focus__card .ask-foot {
+  margin-right: 0;
+  margin-bottom: 0;
+}
+
+.ask-foot:empty {
+  display: none;
+}
+
+.ask-foot__pos {
+  margin-right: var(--sp-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.ask-foot__end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-left: auto;
+}
+
+.ask-foot__chat {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  padding: 0 var(--sp-2);
+  color: var(--blue);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ask-error {
+  color: var(--amber);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+
+.ask-offline {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+/* 恢复后卡顶那一行 */
+.ask-restore {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-3);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+/* 收起的一行：同样是白卡，内边距收小 */
+.ask-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--sp-3);
+  padding-top: var(--sp-3);
+  padding-bottom: var(--sp-3);
+}
+
+.ask-row__title {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600);
+  line-height: var(--lh-body, 1.6);
+}
+
+.ask-row__meta {
+  /* 每项左侧留出一个分隔位，「·」画在分隔位里。整个说明行向左挪出一个分隔位并裁掉左侧：
+     折行后排在行首的那一项，它的分隔位正好落在被裁掉的区域，「·」不会孤零零留在行首 */
+  --meta-gap: calc(var(--sp-2, 8px) * 2);
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  margin: 0 0 0 calc(-1 * var(--meta-gap));
+  clip-path: inset(0 0 0 calc(var(--meta-gap) - 4px));
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.5);
+  color: var(--ink-2, #4D4943);
+}
+
+.ask-row__meta > * {
+  position: relative;
+  padding-left: var(--meta-gap);
+}
+
+.ask-row__meta > * + *::before {
+  content: "·";
+  position: absolute;
+  left: 0;
+  width: var(--meta-gap);
+  text-align: center;
+}
+
+/* 窄屏放不下一行：说明项一项一行、不画「·」 */
+@media (max-width: 560px) {
+  .ask-row__meta {
+    flex-direction: column;
+    align-items: flex-start;
+    margin-left: 0;
+    clip-path: none;
+  }
+
+  .ask-row__meta > * {
+    padding-left: 0;
+  }
+
+  .ask-row__meta > * + *::before {
+    content: none;
+  }
+}
+
+.ask-row__state {
+  white-space: nowrap;
+}
+
+/* 按钮各自不折字；一行放不下（手机 390 上「重新回答」+「催领队确认（超过 30 分钟）」）就整个按钮换到下一行，不伸出卡片（#1881） */
+.ask-row__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  max-width: 100%;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* 自行填写：胶囊输入框（--fill 底），左「＋」菜单，右边 44 的圆形发送；字多了长高，圆角收成 26 */
+.ask-write {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ask-write__pill {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-1);
+  min-height: var(--hit);
+  padding: 0;
+  border-radius: 26px;
+  background: var(--fill);
+}
+
+.ask-write__pill:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 0;
+}
+
+.ask-card .compose-box.ask-write__box {
+  position: static;
+  flex: 1 1 auto;
+  flex-wrap: nowrap !important;
+  align-items: flex-end;
+  gap: var(--sp-1);
+  min-width: 0;
+  width: auto;
+  padding: 0;
+  border-top: 0;
+  background: transparent;
+}
+
+.ask-write__box .compose-textarea {
+  min-width: 0;
+  min-height: var(--hit);
+  padding: 10px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--fs-body);
+}
+
+.ask-write__box .compose-textarea:focus {
+  outline: none;
+}
+
+.ask-write__box .compose-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.ask-write__box .compose-textarea:disabled {
+  background: transparent;
+}
+
+/* 圆形发送：字留给读屏（「发送」「取消整理」），字号照常，用 text-indent 移出屏幕；画出来的是圆底加箭头，整理中箭头换成方块。
+   按钮本身是 44×44 的方块（整块都能点，四角也命中它），圆底画在 ::after、箭头画在 ::before。
+   按钮自己的底是透明的，字落在输入框的底上，所以字色用 --ink 和那块底对得上（箭头颜色另由 --send-mark 定） */
+.ask-write__box .compose-send-btn {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  width: var(--hit);
+  min-width: var(--hit);
+  height: var(--hit);
+  min-height: var(--hit);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  text-indent: -10000px;
+  overflow: hidden;
+  --send-bg: var(--ink);
+  --send-mark: var(--on-ink);
+}
+
+.ask-write__box .compose-send-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: calc(var(--hit) / 2);
+  background: var(--send-bg);
+}
+
+.ask-write__box .compose-send-btn::before {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  background: var(--send-mark);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 18V4M5 10l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 18V4M5 10l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.ask-write[data-phase="tidying"] .compose-send-btn::before {
+  inset: 15px;
+  -webkit-mask: none;
+  mask: none;
+  border-radius: 3px;
+}
+
+.ask-write__box .compose-send-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 0;
+}
+
+/* 框里没字、或者停用：发送键是灰的 */
+.ask-write__box:has(.compose-textarea:placeholder-shown) .compose-send-btn,
+.ask-write__box .compose-send-btn:disabled {
+  opacity: 1;
+  --send-bg: var(--fill-3);
+  --send-mark: var(--ink-3);
+}
+
+.ask-write[data-phase="tidying"] .compose-textarea {
+  opacity: 0.6;
+}
+
+.ask-write__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0;
+  padding: 0 var(--sp-4);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+/* 不确定、未送达卡：屏幕尾部等宽小字，自动换行，最多 12 行；放在卡里的淡底块上 */
+.ask-held__label {
+  margin-right: var(--sp-2);
+}
+
+.ask-tail {
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-control);
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 发送失败：琥珀色「▲ 未送达」与重试 */
+.ask-fail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.ask-fail .ask-error {
+  margin: 0;
+}
+
+.ask-mark {
+  margin-right: var(--sp-2);
+  color: var(--amber);
+  font-weight: var(--w-strong);
+  white-space: nowrap;
+}
+
+/* 题面（Markdown）、说明、好处坏处、出处（#1171）：正文 17 黑；说明、好处坏处 15 灰；出处是卡里的淡底块 */
+.ask-body {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ask-explain,
+.ask-source__text,
+.ask-source__extra {
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.ask-body ul,
+.ask-explain ul,
+.ask-source ul {
+  margin: 0 0 var(--sp-2);
+  padding-left: 1.2em;
+}
+.ask-body p,
+.ask-explain p,
+.ask-source p {
+  margin: 0 0 var(--sp-1);
+}
+.ask-body > :last-child,
+.ask-body p:last-child {
+  margin-bottom: 0;
+}
+.ask-pro,
+.ask-con,
+.ask-fallback {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.ask-pro__label,
+.ask-con__label {
+  margin-right: 0.5em;
+  font-weight: var(--w-strong);
+}
+.ask-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: 14px 18px;
+  border-radius: var(--r-control);
+  background: var(--canvas);
+}
+.ask-row__question {
+  display: block;
+  margin: 2px 0 0;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}
+
+/* ── 钩子题（对话框题，lead.dialog.source 为 hook）：每道题一段，样子照原生提问卡 ── */
+.ask-dq {
+  display: grid;
+  gap: var(--sp-5);
+}
+
+.ask-dq__item {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.ask-dq__header {
+  justify-self: start;
+  padding: 2px var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--fill-2);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+
+.ask-dq__question {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+}
+
+.ask-dq__options {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.ask-dq__opt.is-chosen {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+.ask-dq__preview {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-control);
+  background: var(--canvas);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-dq__text {
+  width: 100%;
+  min-height: var(--hit);
+  padding: 10px var(--sp-4);
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body);
+  box-sizing: border-box;
+}
+
+.ask-dq__text:focus {
+  outline: 2px solid var(--ink);
+  outline-offset: 0;
+}
+
+.ask-dq__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.ask-dq__left {
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+}
+
+/* 钩子题的「提交」是这张卡的主按钮：黑底白字 */
+.ask-dq__submit {
+  padding: 0 var(--sp-5);
+  background: var(--ink);
+  color: var(--on-ink);
+  font-weight: var(--w-strong);
+}

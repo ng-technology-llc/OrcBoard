@@ -1,0 +1,201 @@
+/* 详情侧栏：终端在前，概括折起，回复框在底下。颜色用 tokens.css 的变量。 */
+
+/* 面板（ui/Sheet）管位置、标题和关闭键：窄于 1024 底部面板，≥1024 右侧浮卡（#1663）。
+   这里只排面板里的内容：一列，块和块之间 16；滚动交给面板的 .sheet__body。 */
+
+.detail-sheet__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4, 16px);
+  min-width: 0;
+}
+
+/* 从「完整简报」打开时的「‹ 返回」：内容第一行、贴左，紧挨在标题行下面（抵掉面板内容区顶上的 8），44 高可点 */
+.detail-sheet__back {
+  align-self: flex-start;
+  margin-top: calc(-1 * var(--sp-2, 8px));
+  min-width: var(--hit, 44px);
+  min-height: var(--hit, 44px);
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.detail-sheet__missing {
+  color: var(--ink3, #555);
+}
+
+.detail-status__line {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.detail-status__step {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--ink2, #333);
+}
+
+/* 终端：整宽，内部纵向滚动 */
+.detail-term {
+  width: 100%;
+  min-width: 0;
+}
+
+.detail-term__head {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.detail-term--stale .detail-term__head {
+  color: var(--amber, #8a5a00);
+}
+
+.detail-term__text {
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: var(--fs-meta, 15px);
+  line-height: 1.45;
+  background: var(--chat-bg, #f6f6f6);
+  border-radius: var(--radius, 6px);
+}
+
+.detail-sheet__term-open,
+.detail-actions__btn,
+.detail-actions button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  font: inherit;
+  cursor: pointer;
+  /* 按钮自己的颜色和底色：`font: inherit` 不包含 color，不写就会用浏览器的默认按钮色，
+     深色底上落到浅色底+浅色字（或反过来），Linux 的 WebKit 上只有 1.8:1（#1205） */
+  color: var(--ink, #141312);
+  background: var(--paper, #ffffff);
+  border: 1px solid var(--rule-strong, #c9c5bc);
+  border-radius: var(--radius, 6px);
+}
+
+.detail-sheet__term-open:disabled,
+.detail-actions__btn:disabled,
+.detail-actions button:disabled {
+  color: var(--ink-2, #4d4943);
+  cursor: not-allowed;
+}
+
+/* 删除是危险操作：用红色的字和边（同 docs/design/rules.md「可点的操作」的四个角色色） */
+.detail-actions button.danger {
+  color: var(--red, #be2a14);
+  border-color: var(--red, #be2a14);
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.detail-actions__result {
+  margin: 0;
+  font-size: 15px;
+}
+
+.detail-actions__error,
+.detail-reply__error,
+.detail-summary__error {
+  margin: 6px 0 0;
+  font-size: 15px;
+  color: var(--red, #b00020);
+}
+
+.detail-summary__toggle {
+  min-width: var(--hit, 44px);
+  min-height: 44px;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  color: var(--ink2, #333);
+}
+
+.detail-summary__body {
+  margin-top: 6px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.detail-summary__meta {
+  margin: 6px 0 0;
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink3, #555);
+}
+
+.detail-summary__pending {
+  margin: 6px 0 0;
+  font-size: 15px;
+  color: var(--ink3, #555);
+}
+
+.detail-people {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.detail-people__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.detail-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/*
+ * 详情回复框：按钮文案带名字，名字可能很长，按钮不能把输入框吃光（#1241：手机宽度下输入框曾被压到只剩 55 像素宽）。
+ * 两条都不按视口分档：缺陷随侧栏宽度走，1440 上侧栏也只有 600，按视口分档必然漏掉侧栏和 601–767。
+ * 只落在 .detail-reply__box 作用域里，不动 parts/compose 的公共规则（答题卡、工作台发送框、跟进都在用）。
+ */
+
+/* 输入框：basis 让它在放得下时参与分宽度，min-width 是硬保证（basis 会被 flex-shrink 压回去，这个压不动） */
+.detail-reply__box .compose-textarea {
+  flex: 1 1 150px;
+  min-width: 150px;
+}
+
+/* 按钮：能被压窄，且在窄盒子里按字断行（overflow-wrap: anywhere 才能在 ASCII 串里断） */
+.detail-reply__box .compose-send-btn {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 手机宽度：回复框的输入框占满一行，发送按钮另起一行（#1189，D-10：输入框原先只有 180 宽、按钮 86 宽，挤在一行） */
+@media (max-width: 600px) {
+  .detail-reply__box .compose-textarea {
+    flex: 1 1 100%;
+  }
+}

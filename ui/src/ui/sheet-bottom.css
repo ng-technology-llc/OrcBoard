@@ -1,0 +1,59 @@
+/* 底部弹层与右侧浮卡专用样式（只在 ui/Sheet.tsx 加载的弹层使用，SideSheet.tsx 不引） */
+
+.sheet-scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim, rgba(20, 19, 18, .32));
+  z-index: 999;
+}
+
+/* 窄于 1024：从底部升起，顶到页头下方（手机页头 56 加顶部安全区） */
+.sheet[data-sheet-placement="bottom"] {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  background: var(--canvas, #F6F6F4);
+  border-radius: var(--r-sheet, 28px) var(--r-sheet, 28px) 0 0;
+  box-shadow: var(--shadow-sheet, 0 -8px 32px rgba(20, 19, 18, .12));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  transition: transform .2s ease;
+}
+
+/* ≥1024：右侧浮起的白卡，360–400 宽，离视口边 16；1024–1279（或调用方不要并排）盖在内容上 */
+.sheet[data-sheet-placement="float"] {
+  width: clamp(360px, 28vw, 400px);
+  background: var(--surface, #FFFFFF);
+  border-radius: var(--r-card, 24px);
+  box-shadow: var(--shadow-card, 0 1px 2px rgba(20, 19, 18, .05), 0 8px 28px rgba(20, 19, 18, .06));
+  position: fixed;
+  top: var(--sp-4, 16px);
+  right: var(--sp-4, 16px);
+  bottom: var(--sp-4, 16px);
+}
+
+.sheet__grab {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: var(--sp-2, 8px) 0 0;
+  touch-action: none;
+  cursor: grab;
+}
+
+.sheet__handle {
+  width: 36px;
+  height: 5px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--handle, #CFCDC8);
+}
+
+.sheet__head[data-sheet-drag] {
+  touch-action: none;
+}
+
+.sheet[data-sheet-placement="bottom"] .sheet__close {
+  background: var(--surface, #FFFFFF);
+  box-shadow: var(--shadow-float, 0 1px 2px rgba(20, 19, 18, .06), 0 4px 14px rgba(20, 19, 18, .08));
+}

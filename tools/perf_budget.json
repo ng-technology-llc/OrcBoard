@@ -1,0 +1,59 @@
+{
+  "_comment": "性能预算配置（#753）：量到的数超过 limit 就失败；比 limit 低 10% 以上提示可下调；调高 limit 必须附带 raised_because 说明原因及 PR 号；每项连量两次不同算失败；limit 为 null 打印待定。",
+  "items": [
+    {
+      "id": "board_bytes",
+      "description": "固定测试夹具下 /api/board 完整回应 JSON 报文原始字节数",
+      "unit": "bytes",
+      "baseline": 16482,
+      "limit": 18131,
+      "set_by": "#753",
+      "note": "测试夹具基线，上限为 baseline * 1.10 向上取整"
+    },
+    {
+      "id": "board_gzip_bytes",
+      "description": "固定测试夹具下 /api/board 完整回应 gzip -6 压缩后字节数",
+      "unit": "bytes",
+      "baseline": 1988,
+      "limit": 2187,
+      "set_by": "#753",
+      "note": "测试夹具基线，上限为 baseline * 1.10 向上取整"
+    },
+    {
+      "id": "poll_round_exec_calls",
+      "description": "Poller.tick 单轮外部命令入口（herdr/watcher/ci_queue/infer）调用总次数",
+      "unit": "calls",
+      "baseline": 6,
+      "limit": 6,
+      "set_by": "#753",
+      "note": "测试夹具基线，单轮确定性调用总数，不设余量"
+    },
+    {
+      "id": "watch_round_exec_calls",
+      "description": "Watch.collect 单轮外部命令入口调用总次数",
+      "unit": "calls",
+      "baseline": 5,
+      "limit": 5,
+      "set_by": "#753",
+      "note": "测试夹具基线，单轮确定性调用总数，不设余量"
+    },
+    {
+      "id": "poll_round_lock_acquires",
+      "description": "Poller.tick 单轮获取 poller.lock 互斥锁次数",
+      "unit": "locks",
+      "baseline": 12,
+      "limit": 12,
+      "set_by": "#785",
+      "note": "测试夹具基线，单轮确定性获取锁次数，不设余量"
+    },
+    {
+      "id": "verify_read_bytes",
+      "description": "一次「核对中」累计读的对话记录字节",
+      "unit": "bytes",
+      "baseline": null,
+      "limit": null,
+      "set_by": "R16",
+      "note": "R16 合入时填"
+    }
+  ]
+}

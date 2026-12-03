@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/task.schema.json",
+  "title": "/api/task",
+  "description": "标记工作区中交办事项的状态（完成、删除、撤回）。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "状态修改成功"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "ws",
+        "id",
+        "action"
+      ],
+      "properties": {
+        "ws": {
+          "type": "string",
+          "description": "工作区标识符"
+        },
+        "id": {
+          "type": "string",
+          "description": "事项标识符"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "done",
+            "delete",
+            "undo"
+          ],
+          "description": "事项操作类型"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

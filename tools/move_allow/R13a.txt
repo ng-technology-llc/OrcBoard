@@ -1,0 +1,12 @@
+# base 3109761a8d91830d5dbfc80510da3e924e0e100e files server.py
+=PAGE 接线 搬到 web/static.py 后路径改为上一级目录 Path(__file__).resolve().parent.parent / "index.html"
+=STATIC 接线 搬到 web/static.py 后路径改为上一级目录 Path(__file__).resolve().parent.parent / "static"
+Briefer.run 限定名 POLL_SECONDS 改为 jobs.timing.POLL_SECONDS 全名引用
+Briefer.brief_work 限定名 _count_llm_call 改为 jobs.llm_count._count_llm_call，save_tracker 改为 store.state.save_tracker 全名引用
+Inferrer.run 限定名 POLL_SECONDS 改为 jobs.timing.POLL_SECONDS 全名引用
+Inferrer.idle_work 限定名 _count_llm_call 改为 jobs.llm_count._count_llm_call，save_tracker 改为 store.state.save_tracker 全名引用
+Inferrer.update 限定名 _count_llm_call 改为 jobs.llm_count._count_llm_call，save_tracker 改为 store.state.save_tracker 全名引用
+Handler._host_ok 限定名 _forwarded、remote_device、_allowed_hosts 改为 web.access 全名引用
+Handler._handle_GET 限定名 _forwarded 改为 web.access._forwarded，PAGE、STATIC 改为 web.static 全名引用，_models_response 改为 web.models._models_response 全名引用
+Handler._compose_tidy 限定名 _tidy_board_names、_tidy_model_in_effect 改为 web.models 全名引用
+Handler._handle_POST 限定名 MODEL_JOBS、_models_response 改为 web.models 全名引用，save_tracker 改为 store.state.save_tracker 全名引用

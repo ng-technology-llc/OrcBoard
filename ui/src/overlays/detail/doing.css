@@ -1,0 +1,110 @@
+/* 「在做什么」（DoingPane）：一个窗格此刻在做的工具步骤，只读，不放输入框。面板「领队」段和工人详情侧栏共用（#1643，原 ≥2880 停靠栏）。 */
+
+.wk-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.wk-dock-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink, #141312);
+}
+
+.wk-dock-label,
+.wk-dock-note {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--ink-2, #4d4943);
+}
+
+.wk-dock-label.is-stale {
+  opacity: 0.7;
+}
+
+.wk-dock-text {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rule, #e3e0d9);
+  border-radius: 8px;
+  background: var(--wash, #f4f3ef);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 15px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+/* 「领队在做什么」：进行中的那条、最近完成的条目（#1418） */
+.wk-dock-running {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wk-dock-now,
+.wk-dock-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.wk-dock-now {
+  font-weight: 700;
+  color: var(--ink, #141312);
+}
+
+.wk-dock-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wk-dock-step {
+  color: var(--ink-2, #4d4943);
+}
+
+.wk-dock-step.is-failed {
+  color: var(--red, #be2a14);
+}
+
+.wk-dock-mark {
+  flex: none;
+}
+
+.wk-dock-tool {
+  flex: none;
+}
+
+.wk-dock-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+}
+
+.wk-dock-took {
+  flex: none;
+  margin-left: auto;
+}
+
+.wk-dock-text[data-testid='dock-running-output'] {
+  max-height: calc(8 * 1.45em + 16px);
+  overflow-y: hidden;
+}

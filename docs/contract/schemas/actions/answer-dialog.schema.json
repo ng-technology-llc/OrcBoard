@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/answer-dialog.schema.json",
+  "title": "/api/answer-dialog",
+  "description": "向终端发送交互对话框的选择按键；钩子题则交出答案或不答。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": true,
+  "type": "object",
+  "required": [
+    "ok"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "按键已发送"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "pane",
+        "tool_id"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "description": "窗格标识符：本机领队终端的窗格号，或远程 agent 的窗格号 <机器>/<远程窗格号>（如 host-a/w1:p2，#2618，只答屏幕对话框 screen:…）"
+        },
+        "tool_id": {
+          "type": "string",
+          "description": "对话框工具调用标识符（钩子题为 hook:<编号>）"
+        },
+        "option": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "所选选项下标（从 0 开始）；终端对话框用"
+        },
+        "answers": {
+          "type": "object",
+          "description": "钩子题的答案：题目原文 → 所选标签，每道题一项（题目原文必须是这道钩子题里的）",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "decline": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "skip"
+          ],
+          "description": "钩子题不答：chat（改用对话答复领队）或 skip（直接跳过）"
+        },
+        "item_id": {
+          "type": "string",
+          "description": "条目编号（页面生成），同一编号重复提交只算一次"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "option"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "answers"
+                ]
+              },
+              {
+                "required": [
+                  "decline"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "answers"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "option"
+                ]
+              },
+              {
+                "required": [
+                  "decline"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "decline"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "option"
+                ]
+              },
+              {
+                "required": [
+                  "answers"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

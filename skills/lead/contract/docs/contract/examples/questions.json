@@ -1,0 +1,37 @@
+{
+  "valid": [
+    {"value": {"version": 1, "updated_at": "2026-01-05T14:00:00+00:00", "lead": {"name": "lead-orcboard", "pane": "wP:pM4"},
+      "questions": [
+        {"id": "Q5", "title": "要不要取消借书签字这条规矩", "header": "借书规矩", "body": "题面", "reply": "choice",
+         "options": [{"key": "A", "label": "取消", "detail": "说明"}, {"key": "B", "label": "保留"}],
+         "recommended": "A", "reason": "理由", "asked_at": "2026-01-05T13:00:00+00:00", "status": "open", "answer": null, "answered_at": null},
+        {"id": "Q6", "title": "改好了回一句", "reply": "fixed", "options": [{"key": "A", "label": "改好了"}], "status": "answered",
+         "answer": "改好了", "answered_at": "2026-01-05T11:00:00Z", "asked_at": "2026-01-05T09:00:00Z"},
+        {"id": "Q7", "title": "你想叫它什么", "reply": "text", "options": [], "recommended": null, "status": "withdrawn",
+         "asked_at": "2026-01-05T10:00:00Z", "extra_field_ignored": true}
+      ]}},
+    {"expect": "warn", "value": {"version": 1, "questions": []}},
+    {"expect": "warn", "value": {"version": 1, "lead": {"pane": "wP:pM4"}, "updated_at": "2026-01-05 12:00",
+      "questions": [{"id": "Q1", "title": "t", "reply": "text", "status": "open", "asked_at": "2026-01-05T10:00:00Z"}]}}
+  ],
+  "invalid": [
+    {"path": "$.version", "value": {"version": 2, "questions": []}},
+    {"path": "$.version", "value": {"questions": []}},
+    {"path": "$.questions", "value": {"version": 1, "questions": {}}},
+    {"path": "$.questions[1].id", "value": {"version": 1, "questions": [
+      {"id": "Q1", "title": "t", "reply": "text", "status": "open"}, {"id": "Q1", "title": "u", "reply": "text", "status": "open"}]}},
+    {"path": "$.questions[0].status", "value": {"version": 1, "questions": [{"id": "Q1", "title": "t", "reply": "text", "status": "closed"}]}},
+    {"path": "$.questions[0].title", "value": {"version": 1, "questions": [{"id": "Q1", "title": "  ", "reply": "text", "status": "open"}]}},
+    {"path": "$.questions[0].header", "value": {"version": 1, "questions": [{"id": "Q1", "title": "t", "header": "这个题头标签超过了十二个字的上限", "reply": "text", "status": "open"}]}},
+    {"path": "$.questions[0].options", "value": {"version": 1, "questions": [{"id": "Q1", "title": "t", "reply": "choice", "status": "open",
+      "options": [{"key": "A", "label": "a"}]}]}},
+    {"path": "$.questions[0].options", "value": {"version": 1, "questions": [{"id": "Q1", "title": "t", "reply": "text", "status": "open",
+      "options": [{"key": "A", "label": "a"}]}]}},
+    {"path": "$.questions[0].recommended", "value": {"version": 1, "questions": [{"id": "Q1", "title": "t", "reply": "choice", "status": "open",
+      "options": [{"key": "A", "label": "a"}, {"key": "B", "label": "b"}], "recommended": "C"}]}},
+    {"path": "$.questions[0].options[1].key", "value": {"version": 1, "questions": [{"id": "Q1", "title": "t", "reply": "choice", "status": "open",
+      "options": [{"key": "A", "label": "a"}, {"key": "A", "label": "b"}]}]}},
+    {"path": "$.questions[0].body", "value": {"version": 1, "questions": [{"id": "Q1", "title": "t", "reply": "text", "status": "open", "body": 3}]}},
+    {"expect": "warn", "path": "$.lead.pane", "value": {"version": 1, "lead": {"name": "lead-x"}, "updated_at": "2026-01-05T12:00:00Z", "questions": []}}
+  ]
+}

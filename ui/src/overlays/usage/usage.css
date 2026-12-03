@@ -1,0 +1,297 @@
+/*
+ * 模型用量面板样式（#2355，样稿 #2381 usage-now.html 第 1 块）：只用 tokens.css 变量，字号不少于 15px。
+ * 外框是 ui/Sheet：面板底 --canvas，内容按组放进白块（--surface、圆角 24），组标题在白块外。
+ * 颜色档由 model/usage.ts 的 levelOf 给（剩 ≥50 绿、20–49 琥珀、1–19 红、0 与读数陈旧淡灰 --ink-3）；
+ * 当前账号的账号名和「当前账号」用 --blue。
+ */
+
+/* ≥1024：和模型设置一样居中浮起（models.css 的 .models-sheet 同一摆法），底色同底部面板，白块才分得出来 */
+.sheet.usage-sheet[data-sheet-placement='float'] {
+  /* 四边贴 0 加自动外边距居中，不用 transform：面板底部升起时有 transform 过渡，换宽度时会被拖着动 */
+  inset: 0;
+  margin: auto;
+  width: min(720px, calc(100vw - 32px));
+  height: fit-content;
+  max-height: calc(100vh - 64px);
+  background: var(--canvas);
+}
+
+.usage-sheet .sheet__body {
+  padding: var(--sp-2) var(--sp-4) var(--sp-7);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink);
+}
+
+/* 顶上一行：左读取时间、右「刷新」 */
+.usage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-3);
+  padding: 0 var(--sp-1);
+}
+
+.usage-bar__checked {
+  color: var(--ink-2);
+}
+
+.usage-bar__refresh {
+  flex: none;
+  min-width: var(--hit);
+  min-height: var(--hit);
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  font-weight: var(--w-strong);
+  cursor: pointer;
+}
+
+.usage-bar__refresh:hover:not(:disabled) {
+  background: var(--fill-3);
+}
+
+.usage-bar__refresh:disabled {
+  color: var(--ink-2);
+  cursor: default;
+}
+
+/* 一组：组标题在白块外、上方 */
+.usage-group {
+  margin-top: var(--sp-6);
+}
+
+.usage-bar + .usage-group,
+.usage-bar + [role='alert'] + .usage-group {
+  margin-top: var(--sp-3);
+}
+
+.usage-group__title {
+  margin: 0 0 var(--sp-2);
+  padding: 0 var(--sp-5);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+
+.usage-card {
+  min-width: 0;
+  padding: var(--sp-5);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+/* 总览：每项一行左名字、右「可用 N/M」，下一行灰字 */
+.usage-ov {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.usage-ov__line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.usage-ov__name,
+.usage-ov__count {
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+}
+
+.usage-ov__count {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-ov__count--zero {
+  color: var(--red);
+}
+
+.usage-ov__detail {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.usage-tool__error,
+.usage-tool__empty {
+  margin: 0;
+  max-width: var(--measure);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.usage-tool__error + .usage-tool__list,
+.usage-tool__error + .usage-tool__empty {
+  margin-top: var(--sp-4);
+}
+
+/* 账号之间、窗口之间留白，不画分隔线 */
+.usage-tool__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-7);
+}
+
+.usage-acct {
+  min-width: 0;
+}
+
+.usage-acct__name {
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.usage-acct--active .usage-acct__name,
+.usage-acct__badge {
+  color: var(--blue);
+}
+
+/* 账号名下面一行小字：当前账号 · 读数陈旧 · N 个窗口使用中 · M 分钟前读取 */
+.usage-acct__tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-2);
+  margin-top: 2px;
+  color: var(--ink-2);
+}
+
+.usage-acct__tags > * + *::before {
+  content: '·';
+  margin-right: var(--sp-2);
+}
+
+.usage-acct__badge,
+.usage-acct__stale {
+  font-weight: var(--w-strong);
+}
+
+/* 整号用满：整块淡灰，只两行；当前账号的账号名和「当前账号」仍是 --blue */
+.usage-acct--full .usage-acct__name {
+  font-weight: var(--w-normal);
+  color: var(--ink-3);
+}
+
+.usage-acct--full.usage-acct--active .usage-acct__name {
+  font-weight: var(--w-strong);
+  color: var(--blue);
+}
+
+.usage-acct__full {
+  color: var(--ink-3);
+}
+
+/* 窗口：标题和重置时间同一行，下面 10 高实心条（不画底槽，长度 = 剩余），条下「剩 N%」 */
+.usage-acct__windows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  margin-top: var(--sp-4);
+}
+
+.usage-win {
+  min-width: 0;
+}
+
+.usage-win__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  color: var(--ink-2);
+}
+
+.usage-win__name {
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+
+.usage-win__reset {
+  overflow-wrap: anywhere;
+}
+
+.usage-win__reset::before {
+  content: '·';
+  margin-right: 6px;
+}
+
+.usage-win__bar {
+  display: block;
+  height: 10px;
+  margin-top: 6px;
+}
+
+.usage-win__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+}
+
+.usage-win__fill--green {
+  background-color: var(--green);
+}
+
+.usage-win__fill--amber {
+  background-color: var(--amber);
+}
+
+.usage-win__fill--red {
+  background-color: var(--red);
+}
+
+.usage-win__fill--gray {
+  background-color: var(--ink-3);
+}
+
+.usage-win__pct {
+  display: block;
+  margin-top: var(--sp-1);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* 剩 0 的窗口那一段淡灰（agy 只满一类时也只灰这几段） */
+.usage-win--full .usage-win__title,
+.usage-win--full .usage-win__name,
+.usage-win--full .usage-win__pct {
+  font-weight: var(--w-normal);
+  color: var(--ink-3);
+}
+
+/* agy 某组被限流：这一组最后一个窗口下面一行「<组名> 额度已满，… 恢复」（#2427），离上面那段近、离下一组远 */
+.usage-acct__windows > .usage-win__limited {
+  margin: calc(var(--sp-1) - var(--sp-5)) 0 0;
+  max-width: var(--measure);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.usage-acct__note {
+  margin: var(--sp-2) 0 0;
+  max-width: var(--measure);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.usage-foot {
+  margin: var(--sp-6) var(--sp-5) 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Catch-Up"
+  short_description: "Show the board's cross-project catch-up brief in ten lines"
+  default_prompt: "Use $catch-up when the Owner asks what is happening or returns after an hour away."
+
+policy:
+  allow_implicit_invocation: true

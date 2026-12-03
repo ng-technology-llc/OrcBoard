@@ -1,0 +1,9 @@
+{
+  "_comment": "新页面性能预算上限（M14，#888）。每项上限 = min(新页面实测中位数 × 1.2, 旧页面 BASE 8a4b47e 实测中位数 × 1.1)，四舍五入到两位小数（向上）。量法、实测值和算法见 docs/stack-plan/perf-budget.md。",
+  "_unit": "firstScreenMs、typingLatencyMs、pollMainThreadMs 为毫秒；firstScreenBytes、pollBytes 为字节（gzip 线上字节）。",
+  "firstScreenMs": 88.56,
+  "firstScreenBytes": 427632,
+  "typingLatencyMs": 18.7,
+  "pollMainThreadMs": 7.75,
+  "pollBytes": 272910
+}

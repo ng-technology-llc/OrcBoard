@@ -1,0 +1,24 @@
+#!/bin/sh
+# gh 的外壳（issue #2752）。LEAD_PRIVACY=required 时先交给 ../gh_guard.py 判断，别的值原样转给真的 gh。
+here=${0%/*}
+real=
+set -f
+IFS=:
+for dir in $PATH; do
+  [ -n "$dir" ] && [ -f "$dir/gh" ] && [ -x "$dir/gh" ] || continue
+  # 外壳自己、经链接指回来的、别的技能副本里的外壳都不算真的 gh，否则会互相转个没完。
+  if [ "$dir/gh" -ef "$0" ] || [ -e "$dir/../gh_guard.py" ]; then continue; fi
+  real=$dir/gh
+  break
+done
+unset IFS
+if [ -z "$real" ]; then
+  echo "gh 外壳：PATH 里没有真的 gh" >&2
+  exit 127
+fi
+[ "${LEAD_PRIVACY-}" = required ] || exec "$real" "$@"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "gh 外壳：没有 python3，扫描跑不了，没有发出" >&2
+  exit 3
+fi
+exec python3 "$here/../gh_guard.py" gh "$real" "$@"

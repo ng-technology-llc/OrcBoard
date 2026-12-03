@@ -1,0 +1,15 @@
+{
+  "fields": [
+    "for_seconds",
+    "read_seconds",
+    "said_seconds",
+    "tool_seconds",
+    "closed_ago",
+    "inferred_seconds",
+    "age_seconds",
+    "issue_closed_ago",
+    "merged_ago",
+    "updated_seconds",
+    "seen_seconds"
+  ]
+}

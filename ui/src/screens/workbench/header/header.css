@@ -1,0 +1,546 @@
+/* 工作台页头与领队简报。颜色只用 tokens.css 里的变量（tokens.css 由 app/main.tsx 全局引入，这里不再 @import：
+   再引一次会把整份令牌又打进工作台的 CSS，首屏多算一份字节，#1627）。 */
+
+.wb-block {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-family: var(--sans);
+  color: var(--ink);
+}
+
+/* ── 页头 ── */
+.wb-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 16px;
+}
+
+.wb-head-main {
+  min-width: 0;
+}
+
+.wb-proj {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.wb-proj-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.wb-status-line {
+  margin: 2px 0 0;
+  color: var(--ink3);
+  font-size: var(--fs-body, 17px);
+  /* 单行现状：不跟 body 的 1.6 行高（#1368 起）走，一行高度保持在字号 1.5 倍以内（B-workbench-337） */
+  line-height: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-lead-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 6px;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.45);
+}
+
+.wb-lead-name {
+  font-weight: 600;
+}
+
+.wb-lead-state {
+  color: var(--ink2);
+}
+
+/* 领队模型是元数据：和其他元数据同样的次要色、常规字重（B-project-117） */
+.wb-lead-model {
+  color: var(--ink2);
+  font-weight: 400;
+}
+
+.wb-lead-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--ink3);
+}
+
+.wb-ctx {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-ctx-bar {
+  display: inline-block;
+  width: 56px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--rule);
+  overflow: hidden;
+}
+
+.wb-ctx-fill {
+  display: block;
+  height: 100%;
+  background: var(--ink3);
+}
+
+.wb-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.wb-term {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius, 4px);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* 触屏不显示「打开终端」 */
+@media (pointer: coarse) {
+  .wb-term {
+    display: none;
+  }
+}
+
+.wb-settings {
+  position: relative;
+}
+
+.wb-settings-menu {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 10;
+  min-width: 280px;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius, 4px);
+  background: var(--paper);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+
+.wb-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 4px 8px;
+  font-size: var(--fs-meta, 15px);
+}
+
+.wb-settings-label {
+  color: var(--ink3);
+}
+
+.wb-settings-since {
+  color: var(--ink3);
+}
+
+.wb-head-error {
+  margin: 0;
+  color: var(--amber);
+  font-size: var(--fs-meta, 15px);
+}
+
+/* ── 宽屏页头（≥1024，#1645，样稿 A）──
+   64 高；居中一组：40 圆头像，右边两行字（项目名 17 加粗、下一行 15 灰的状态），各自过长省略、不折行。
+   页头只占对话那一列的宽（最宽 720），一组字在这一列里居中。
+   「⋯」浮在工作台页头这一行的右上角，紧挨着工作台根放的「工人和需求」胶囊按钮（workbench.css 的 .wbk-header-aside，
+   两个按钮都离页头顶边 10，竖向和这一组字居中对齐）。 */
+.wb-head--wide {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: min(720px, 100%);
+  min-height: 64px;
+  box-sizing: border-box;
+}
+
+.wb-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 44px;
+  /* 平时两边各给右上角 44+12+44 让出位置；较窄的宽度按实际剩余宽度（--wbk-ident-room）缩到不压「⋯」 */
+  max-width: min(100% - 208px, var(--wbk-ident-room, 100% - 208px));
+}
+
+.wb-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--avatar);
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  line-height: 1;
+}
+
+.wb-avatar::before {
+  content: attr(data-initials);
+}
+
+.wb-who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.wb-head--wide .wb-proj {
+  overflow: hidden;
+  font-size: var(--fs-body);
+  font-weight: var(--w-strong);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-head--wide .wb-proj-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.wb-head--wide .wb-proj-link:focus-visible {
+  border-radius: var(--r-item, 14px);
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.wb-bench-state {
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-head-more {
+  position: absolute;
+  top: 10px;
+  /* 「工人和需求」按钮宽由 --wbk-aside-w 给，再隔 12 */
+  right: calc(var(--wbk-aside-w, 44px) + 12px);
+}
+
+/* ── 简报 ── */
+.wb-brief {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+
+.wb-brief-headline {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.wb-writing {
+  color: var(--ink3);
+  font-size: var(--fs-meta, 15px);
+  font-weight: 400;
+}
+
+.wb-brief-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: opacity 200ms ease;
+}
+
+.wb-brief-body.is-stale {
+  opacity: 0.55;
+}
+
+.wb-brief-none {
+  margin: 0;
+  color: var(--ink3);
+}
+
+.wb-brief-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--amber);
+  color: var(--amber);
+  font-size: var(--fs-meta, 15px);
+}
+
+.wb-brief-updating {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink2);
+}
+
+.wb-brief-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 0;
+  color: var(--ink3);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.45);
+}
+
+.wb-sep {
+  white-space: pre;
+}
+
+.wb-credit.is-fallback {
+  color: var(--amber);
+}
+
+.wb-credit-reason {
+  color: var(--ink3);
+}
+
+.wb-running {
+  color: var(--ink2);
+}
+
+.wb-decide {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-decide-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.wb-decide-list {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.wb-brief-none,
+.wb-recent {
+  align-self: flex-start;
+}
+
+.wb-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink2);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 简报正文的「展开」只在 1280–1919 宽出现（#1154） */
+.wb-brief-more {
+  display: none;
+}
+
+/* 1280–1919 宽（1440×900 等）：页头压矮，给对话区和答题卡腾高度（#1154）。
+   现状一句话已在页头里，简报正文默认收起，最近完成和底部一行并成一行，后面接「展开 ▸」。
+   1920 以上和窄于 1280 的排法不变。 */
+@media (min-width: 1280px) and (max-width: 1919px) {
+  .wb-block {
+    gap: 4px;
+  }
+
+  .wb-status-line {
+    margin-top: 0;
+  }
+
+  .wb-lead-line {
+    margin-top: 2px;
+  }
+
+  .wb-brief-more {
+    display: inline-flex;
+    align-items: baseline;
+  }
+
+  .wb-brief.is-collapsed {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 0 16px;
+    padding-top: 0;
+  }
+
+  /* 提示、更新中、出错这几行照常各占一行 */
+  .wb-brief.is-collapsed > :not(.wb-brief-body, .wb-brief-foot) {
+    flex-basis: 100%;
+  }
+
+  .wb-brief.is-collapsed .wb-brief-body {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 0 16px;
+  }
+
+  .wb-brief.is-collapsed .wb-brief-headline {
+    display: none;
+  }
+
+  /* 待你决定照常显示，占一整行 */
+  .wb-brief.is-collapsed .wb-decide {
+    flex-basis: 100%;
+  }
+
+  /* 有待答题时再压：页头只留标题行（项目名，领队那一行接在同一行右侧，放不下截掉），
+     下面一行是简报摘要（单行，放不下省略）、最近完成和「展开 ▸」；现状行、简报底部其余部分展开后才出现。
+     领队模型要一直看得见（B-project-117）；生成失败、更新中、重试失败的提示照常各占一行。
+     待你决定不在这里列：有待答题时答题卡就在下面。
+     1440×900 有待答题时页头不高于 140（#1154），平常 88 */
+  .wb-block.is-asking:not(.is-expanded) {
+    gap: 0;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-head-main {
+    display: flex;
+    align-items: center;
+    gap: 0 16px;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-proj {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-lead-line {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    min-width: 0;
+    margin-top: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-status-line,
+  .wb-block.is-asking:not(.is-expanded) .wb-decide,
+  .wb-block.is-asking:not(.is-expanded) .wb-brief-foot > :not(.wb-brief-more),
+  .wb-block.is-asking:not(.is-expanded) .wb-brief-more > .wb-sep {
+    display: none;
+  }
+
+  /* 摘要占第一列，放得下时按内容宽，放不下时让出「展开 ▸」的位置；提示行占满一行 */
+  .wb-block.is-asking:not(.is-expanded) .wb-brief {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) auto;
+    justify-content: start;
+    align-items: center;
+    gap: 0 16px;
+    border-top: 0;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-brief > :not(.wb-brief-body, .wb-brief-foot) {
+    grid-column: 1 / -1;
+  }
+
+  /* 提示行高度只留「重试」的 44，页头带一条提示也不高于 140 */
+  .wb-block.is-asking:not(.is-expanded) .wb-brief-notice {
+    display: flex;
+    align-items: center;
+    gap: 0 6px;
+    padding-block: 0;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-brief-body {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-brief-headline {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    color: var(--ink3);
+    font-size: var(--fs-body, 17px);
+    font-weight: 400;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .wb-block.is-asking:not(.is-expanded) .wb-recent {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+/* ── 思考中的动效 ── */
+.wb-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-thinking-mark {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink3);
+  animation: wb-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes wb-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 减少动态效果：更新指示保持静态 */
+@media (prefers-reduced-motion: reduce) {
+  .wb-thinking-mark {
+    animation: none;
+    opacity: 1;
+  }
+
+  .wb-brief-body {
+    transition: none;
+  }
+}
+
+/* ── 领队模型菜单的触发外层（菜单本身的样式在 model-menu.css，随 ModelMenu 按需加载） ── */
+.wb-model-picker {
+  position: relative;
+  display: inline-block;
+}

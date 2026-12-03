@@ -1,0 +1,41 @@
+/* 宽屏页头（#1949）：64 高，页面底上不铺底色、不画线、无阴影、不吸顶。<1024 部件不画，这里不写窄屏。 */
+.page-head {
+  position: relative;
+  box-sizing: border-box;
+  height: 64px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.page-head--center { align-items: center; text-align: center; padding: 0 56px; }
+.page-head--start { align-items: flex-start; text-align: start; padding: 0 56px 0 8px; }
+.page-head__title {
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+}
+.page-head__sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.page-head__end {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+}

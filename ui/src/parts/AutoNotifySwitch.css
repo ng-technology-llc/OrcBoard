@@ -1,0 +1,42 @@
+/* 「异常自动转交领队」共用部件样式（#2347）：工作台面板单独加载时也要生效，不依赖 leads.css */
+.leads-auto {
+  margin: 0;
+}
+
+.wb-settings-menu .leads-auto {
+  margin: 8px 0 16px 0;
+  font-size: var(--fs-meta, 15px);
+}
+
+.leads-auto__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--hit, 44px);
+  cursor: pointer;
+}
+
+.leads-auto__label input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+
+.leads-auto__label input[type='checkbox']:disabled {
+  cursor: not-allowed;
+}
+
+.leads-auto__off {
+  color: var(--ink-2, #4d4943);
+}
+
+.leads-auto__hint {
+  margin: 4px 0 0 0;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+}
+
+.leads-auto__hint--error {
+  color: var(--red, #be2a14);
+}

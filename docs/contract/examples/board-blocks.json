@@ -1,0 +1,142 @@
+{
+  "valid": [
+    {
+      "value": {
+        "top": {
+          "updated_seconds": 1.5,
+          "collected_seconds": 10.0,
+          "started_seconds": 300.0,
+          "error": null,
+          "error_type": null,
+          "can": [
+            "operate",
+            "answer",
+            "chat"
+          ]
+        },
+        "blocks": {
+          "proj-1:rows": {
+            "v": 1,
+            "project": "proj-1",
+            "section": "rows",
+            "items": [
+              {
+                "type": "item",
+                "id": "row-1",
+                "title": "修复缺陷",
+                "status": "working"
+              }
+            ]
+          },
+          "proj-1:asks": {
+            "v": 1,
+            "project": "proj-1",
+            "section": "asks",
+            "items": [
+              {
+                "key": "ask-1",
+                "reason": "需要确认接口参数",
+                "title": "确认参数"
+              }
+            ]
+          },
+          "proj-1:actions": {
+            "v": 1,
+            "project": "proj-1",
+            "section": "actions",
+            "items": [
+              {
+                "key": "act-1",
+                "reason": "这句话可能没送到",
+                "screen_tail": [
+                  "第一行终端输出",
+                  "第二行终端输出"
+                ],
+                "actions": [
+                  "resend",
+                  "received",
+                  "drop"
+                ]
+              },
+              {
+                "key": "act-2",
+                "reason": "这句话没送到",
+                "screen_tail": [
+                  "错误提示行"
+                ],
+                "actions": [
+                  "resend",
+                  "received",
+                  "drop"
+                ]
+              }
+            ]
+          },
+          "proj-1:anomalies": {
+            "v": 1,
+            "project": "proj-1",
+            "section": "anomalies",
+            "items": [
+              {
+                "key": "ano-1",
+                "reason": "领队长时间未响应",
+                "kind": "unresponsive"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "value": {
+        "top": {
+          "updated_seconds": 2.0,
+          "collected_seconds": null,
+          "started_seconds": 5.0,
+          "error": "采集未完成",
+          "error_type": "slow_start",
+          "can": []
+        },
+        "blocks": {}
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.top",
+      "value": {
+        "blocks": {}
+      }
+    },
+    {
+      "path": "$.top.can",
+      "value": {
+        "top": {
+          "updated_seconds": 1,
+          "collected_seconds": 1,
+          "started_seconds": 1,
+          "can": "not_an_array"
+        },
+        "blocks": {}
+      }
+    },
+    {
+      "path": "$.blocks.p1.section",
+      "value": {
+        "top": {
+          "updated_seconds": 1,
+          "collected_seconds": 1,
+          "started_seconds": 1,
+          "can": []
+        },
+        "blocks": {
+          "p1": {
+            "v": 1,
+            "project": "p1",
+            "section": "unknown_section"
+          }
+        }
+      }
+    }
+  ]
+}

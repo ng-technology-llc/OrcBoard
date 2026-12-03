@@ -1,0 +1,224 @@
+/**
+ * 清单四层样式
+ * 层级：区（22px，窄屏 20px，加粗） → 段（17px，加粗，前面是记号） → 项（17px，常规字重） → 明细（缩进 16px，左边细线，15px）
+ */
+
+.grouped-list {
+  display: block;
+  font-family: var(--sans, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif);
+  color: var(--ink, #141312);
+}
+
+/* 区与区之间 48px */
+.grouped-list + .grouped-list {
+  margin-top: var(--sp-8, 48px);
+}
+
+/* Layer 1: 区 */
+.grouped-list__section-title {
+  font-size: var(--fs-title, 22px);
+  font-weight: var(--w-strong, 600);
+  line-height: var(--lh-title, 1.4);
+  color: var(--ink, #141312);
+  margin: 0 0 var(--sp-4, 16px) 0;
+}
+
+@media (max-width: 767px) {
+  .grouped-list__section-title {
+    font-size: 20px;
+  }
+}
+
+/* Layer 2: 段 / 分组 */
+.grouped-list__group {
+  margin-bottom: var(--sp-7, 32px);
+}
+
+.grouped-list__group--joined {
+  margin-bottom: 0;
+}
+
+.grouped-list__group-header-wrap {
+  display: flex;
+  align-items: center;
+  min-height: var(--hit, 44px);
+}
+
+.grouped-list__group-header {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #141312);
+  min-height: var(--hit, 44px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  user-select: none;
+  font-family: inherit;
+}
+
+.grouped-list__group-header:focus-visible,
+.grouped-list__fold-row:focus-visible,
+.grouped-list__more-btn:focus-visible,
+.list-row__header:focus-visible {
+  outline: 2px solid var(--blue, #1a5cb0);
+  outline-offset: 2px;
+}
+
+.grouped-list__group-mark {
+  font-weight: var(--w-normal, 400);
+  margin-right: var(--sp-2, 8px);
+}
+
+.grouped-list__group-title {
+  font-weight: var(--w-strong, 600);
+}
+
+/* 收起的一行：记号 段名 N 项 ▸ */
+.grouped-list__fold-row {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #141312);
+  min-height: var(--hit, 44px);
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  user-select: none;
+  font-family: inherit;
+}
+
+.grouped-list__count-badge {
+  font-size: var(--fs-meta, 15px);
+  font-weight: var(--w-normal, 400);
+  color: var(--ink-2, #4d4943);
+  margin-left: var(--sp-2, 8px);
+  margin-right: var(--sp-2, 8px);
+}
+
+.grouped-list__fold-arrow {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4d4943);
+  user-select: none;
+}
+
+/* 超出部分按钮：其余 N 项 ▸ / 收起 ▾ */
+.grouped-list__more-btn {
+  font-size: var(--fs-meta, 15px);
+  font-weight: var(--w-normal, 400);
+  color: var(--ink-2, #4d4943);
+  min-height: var(--hit, 44px);
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: var(--sp-2, 8px) 0;
+  user-select: none;
+  font-family: inherit;
+}
+
+.grouped-list__more-btn:hover {
+  color: var(--ink, #141312);
+}
+
+/* Layer 3: 项 / 行 */
+.list-row {
+  border-bottom: 1px solid var(--rule, #e3e0d9);
+}
+
+.list-row__header {
+  min-height: var(--hit, 44px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-2, 8px) 0;
+  user-select: none;
+}
+
+.list-row--expandable .list-row__header {
+  cursor: pointer;
+}
+
+.list-row__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.list-row__title-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-1, 4px) var(--sp-2, 8px);
+}
+
+.list-row__indicator {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4d4943);
+  margin-right: var(--sp-1, 4px);
+  user-select: none;
+}
+
+.list-row__mark {
+  margin-right: var(--sp-1, 4px);
+}
+
+.list-row__title {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-normal, 400); /* 事项标题一律 17px 常规字重 */
+  color: var(--ink, #141312);
+  line-height: var(--lh-body, 1.6);
+}
+
+.list-row__status {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600); /* 项里唯一加粗的是状态词 */
+}
+
+.list-row__sub {
+  font-size: var(--fs-meta, 15px);
+  font-weight: var(--w-normal, 400); /* 第二行 15px 常规字重 */
+  line-height: var(--lh-meta, 1.5);
+  color: var(--ink-2, #4d4943);
+  margin-top: 2px;
+}
+
+.list-row__sub code,
+.list-row__sub .mono {
+  font-family: var(--mono, ui-monospace, Menlo, Consolas, monospace);
+  font-weight: var(--w-normal, 400); /* 工人名只用等宽字、不加粗 */
+}
+
+.list-row__action {
+  margin-left: var(--sp-3, 12px);
+  flex-shrink: 0;
+}
+
+/* Layer 4: 明细 */
+.list-row__details {
+  margin-left: var(--sp-4, 16px); /* 明细缩进 16px */
+  padding-left: var(--sp-3, 12px);
+  border-left: 1px solid var(--rule, #e3e0d9); /* 左边一条细线 */
+  font-size: var(--fs-meta, 15px); /* 15px */
+  font-weight: var(--w-normal, 400);
+  line-height: var(--lh-meta, 1.5);
+  color: var(--ink, #141312);
+  padding-top: var(--sp-1, 4px);
+  padding-bottom: var(--sp-2, 8px);
+}
+
+/* 空状态 */
+.grouped-list__empty {
+  padding: var(--sp-6, 24px) 0;
+  font-size: var(--fs-body, 17px);
+  color: var(--ink-2, #4d4943);
+}

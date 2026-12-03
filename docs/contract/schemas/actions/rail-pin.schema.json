@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/rail-pin.schema.json",
+  "title": "/api/rail-pin",
+  "description": "置顶或取消置顶左栏里的一位领队（#1503）：钉住的排在左栏和领队列表最上面，按钉的先后排；存在看板的状态文件里，手机和电脑共用。只读实例拒绝写入。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "rail_pins"
+  ],
+  "properties": {
+    "rail_pins": {
+      "type": "array",
+      "description": "置顶后的领队 ws 列表（即项目 id），按置顶的先后排",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "ws",
+        "pinned"
+      ],
+      "properties": {
+        "ws": {
+          "type": "string",
+          "minLength": 1,
+          "description": "要置顶或取消置顶的领队（项目 id，即工作区 id）。置顶时必须是看板上现有的项目；取消置顶不限"
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "true 为置顶，false 为取消置顶"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

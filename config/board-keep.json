@@ -1,0 +1,9 @@
+{
+  "说明": "看板自己的保留名单（#685）。闲置资源页定按钮和动手前都过 resources.protection_of：名字等于 names 里的一项，或路径等于、位于 paths 里某一项之下，就不给按钮、不动手。本机要保留的写在看板状态目录里的 board-keep.local.json（同样格式），两份合起来用。路径用 ~/ 写法，不写家目录。这份读不出（缺失、JSON 坏、路径不是 / 或 ~ 开头）时所有清理暂停。",
+  "version": 1,
+  "names": [],
+  "paths": [],
+  "delivered_projects": [
+    "orcboard"
+  ]
+}

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Recording command proxy for readonly instance (#714).
+
+Records every invocation to $ORCBOARD_REC_LOG as JSON.
+Validates commands against repository's readonly.py whitelist via python3 -I.
+Dispatches via:
+  1. ORCBOARD_REC_REAL_PATH: finds real command and execs if allowed.
+  2. ORCBOARD_REC_FIXTURES: returns fixture output if configured.
+  3. Otherwise: exits 97 with stderr 'rec-bin: refused'.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    if not argv:
+        sys.stderr.write("rec-bin: empty command\n")
+        sys.exit(97)
+
+    here = Path(__file__).resolve().parent
+    repo_root = here.parent.parent
+    readonly_script = repo_root / "readonly.py"
+
+    try:
+        check = subprocess.run(
+            [sys.executable, "-I", str(readonly_script), *argv],
+            capture_output=True,
+        )
+        allowed = (check.returncode == 0)
+    except Exception:
+        allowed = False
+
+    rec_log = os.environ.get("ORCBOARD_REC_LOG")
+    if rec_log:
+        record = {
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "argv": argv,
+            "cwd": os.getcwd(),
+            "allowed": allowed,
+        }
+        try:
+            with open(rec_log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    real_path = os.environ.get("ORCBOARD_REC_REAL_PATH")
+    if real_path and allowed:
+        cmd_name = Path(argv[0]).name
+        real_exe = shutil.which(cmd_name, path=real_path)
+        if real_exe:
+            os.execv(real_exe, argv)
+        else:
+            sys.stderr.write(f"rec-bin: command not found in real path: {cmd_name}\n")
+            sys.exit(1)
+
+    fixtures = os.environ.get("ORCBOARD_REC_FIXTURES")
+    if fixtures:
+        fixtures_dir = Path(fixtures)
+        key = "_".join(argv).replace("/", "_")
+        for cand in (fixtures_dir / key, fixtures_dir / f"{key}.stdout", fixtures_dir / f"{key}.json"):
+            if cand.is_file():
+                sys.stdout.write(cand.read_text(encoding="utf-8"))
+                sys.exit(0)
+        sys.exit(0)
+
+    sys.stderr.write("rec-bin: refused\n")
+    sys.exit(97)
+
+
+if __name__ == "__main__":
+    main()

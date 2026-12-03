@@ -1,0 +1,129 @@
+/* static/css/tokens.css: 设计规范的全部取值（docs/design/rules.md「设计规范」，#593 L1）。
+   #1627（界面重做 U02）按样稿 A 换成新取值，出处见 #1621 实施方案第 1.2–1.6 节：
+   颜色：黑、灰、浅灰（只给占位字和停用图标），加状态五档里的红、琥珀、蓝、绿（取值不变）；
+   底色五档：白卡 --surface、页面底 --canvas、三档填充 --fill / --fill-2 / --fill-3；两种线（只剩终端、代码块、表格内部和单独出现的输入框）。
+   状态五档的用法见 docs/design/status-legend.md。
+   字号四档，所有宽度一样：display 28（只给第一焦点）、title 20、body 17、meta 15；mono 同 meta。
+   间距 4 的倍数八档 4 / 8 / 12 / 16 / 20 / 24 / 32 / 48；圆角五档；阴影五种。页边、断点照旧。
+   下半段「旧变量名」把各画面已在用的名字指到这些取值上（--paper → --surface、--wash → --canvas、--sel → --fill-2，方案 1.3），
+   画面不用改名就换了颜色和字号；新代码直接用上半段的名字。 */
+:root{
+  /* ── 颜色：角色 + 五档底色 + 线。对比度（对 白卡 / 页面底 / 填充 / 选中 / 深填充）见方案 1.2 的表，最低 4.6:1 ── */
+  --surface:#FFFFFF;     /* 白卡：卡片、分组列表、侧栏卡、面板卡、圆按钮、胶囊发送框、浮动导航 */
+  --canvas:#F6F6F4;      /* 页面底；底部面板的底；卡里「领队建议」这类淡底块 */
+  --fill:#F1F0ED;        /* 白卡上的选项按钮、卡里的输入框、侧栏底部的图标按钮 */
+  --fill-2:#EEEDEA;      /* 当前页、选中行（导航项、侧栏领队行、清单选中项） */
+  --fill-3:#E9E8E4;      /* 自己发的消息气泡、页面底上的分段控件底、停用的发送键 */
+  --avatar:#E6E4DF;      /* 头像底 */
+  --handle:#CFCDC8;      /* 面板拖动条：装饰，不承载信息 */
+  --ink:#141312;         /* 黑：正文、标题、主按钮底、数字徽标底。18.6 / 17.2 / 16.3 / 15.9 / 15.1 */
+  --ink-2:#4D4943;       /* 灰：第二行、时间、状态行、未选中的图标。8.9 / 8.3 / 7.8 / 7.6 / 7.3 */
+  --ink-3:#6B6760;       /* 浅灰：只给输入框占位字和停用的图标，不承载要读的信息。5.6 / 5.2 / 4.9 / 4.8 / 4.6 */
+  --red:#BE2A14;         /* 红 ●：只给「待你回答」「待办」的字和记号。6.0 / 5.5 / 5.2 / 5.1 / 4.9 */
+  --amber:#855F00;       /* 琥珀 ▲：只给出问题、没人在管的字和记号。5.8 / 5.3 / 5.1 / 4.9 / 4.7 */
+  --blue:#1A5CB0;        /* 蓝 ◆：新的、值得看一眼的字和记号；正文里的链接。6.6 / 6.1 / 5.8 / 5.6 / 5.4 */
+  --green:#1E7034;       /* 绿 ✓：只给已完成、已送达的记号和状态词。6.1 / 5.7 / 5.4 / 5.2 / 5.0 */
+  --rule:#E3E0D9;        /* 线：只剩终端、代码块、表格内部；内容之间不画线 */
+  --rule-strong:#C9C5BC; /* 输入框在白卡外单独出现时的边 */
+  --on-ink:#FFFFFF;      /* 黑底上的字：主按钮、数字徽标、断线横幅 */
+  --scrim:rgba(20,19,18,.32);
+  --glass-canvas:rgba(246,246,244,.74);
+  --glass-surface:rgba(255,255,255,.72);
+  --glass-dock:rgba(255,255,255,.9);
+  --fade-canvas:rgba(246,246,244,.94);
+
+  /* ── 字：四档，所有宽度一样，最小 15px；字重只用 400、600 ── */
+  --fs-display:28px; --lh-display:1.28; /* 只给第一焦点的标题，一屏最多一处 */
+  --fs-title:20px;   --lh-title:1.25;   /* 页名、面板标题、聊天页对话里卡的题目 */
+  --fs-body:17px;    --lh-body:1.55;    /* 正文、消息、清单行标题、选项、分段标题 */
+  --fs-meta:15px;    --lh-meta:1.4;     /* 第二行、时间、状态行、分段控件；mono 同字号 */
+  --w-normal:400; --w-strong:600;
+  --ls-kicker:.06em;                    /* 栏目名的字距 */
+  --measure:40em;                       /* 正文块每行不超过 40 个汉字 */
+  --measure-display:24em;               /* display 每行不超过 24 个汉字 */
+
+  /* ── 间距：4 的倍数八档。同一块里 12，块与块 16，分段之间 24；卡片内边距 20 ── */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px; --sp-7:32px; --sp-8:48px;
+  --gutter:32px;         /* 页边：≥1280 是 32，768–1279 是 24，<768 是 16 */
+  --hit:44px;            /* 可点区域最小高度 */
+
+  /* ── 圆角 ── */
+  --r-item:14px;         /* 侧栏导航项、侧栏领队行 */
+  --r-control:16px;      /* 选项按钮、卡里的淡底块、清单行的选中底 */
+  --r-card:24px;         /* 卡片、分组列表、侧栏卡、面板卡 */
+  --r-sheet:28px;        /* 底部面板上边两角 */
+  --r-pill:999px;        /* 胶囊发送框、圆按钮、分段控件、浮动导航、提醒条 */
+  --radius:var(--r-control);
+
+  /* ── 阴影 ── */
+  --shadow-card:0 1px 2px rgba(20,19,18,.05), 0 8px 28px rgba(20,19,18,.06);  /* 卡片、侧栏卡、面板卡 */
+  --shadow-float:0 1px 2px rgba(20,19,18,.06), 0 4px 14px rgba(20,19,18,.08); /* 圆形浮动按钮 */
+  --shadow-bar:0 1px 2px rgba(20,19,18,.06), 0 8px 24px rgba(20,19,18,.10);   /* 浮动导航、胶囊发送框、提醒条 */
+  --shadow-sheet:0 -8px 32px rgba(20,19,18,.12);                               /* 底部面板 */
+  --shadow-seg:0 1px 3px rgba(20,19,18,.10);                                   /* 分段控件的选中段 */
+
+  /* ── 断点（第 5 节）。CSS 的 @media 里不能用变量，这几个值写在这里作为出处，各样式表的 @media 用同样的数 ── */
+  --bp-xl:1680px;        /* ≥1680：右栏内分两列 */
+  --bp-lg:1280px;        /* 1280–1679：左栏 + 中间 + 右栏 */
+  --bp-md:1024px;        /* 1024–1279：左栏 + 中间，没有右栏 */
+  --bp-sm:768px;         /* 768–1023：没有左栏，单列；<768 页边 16、浮层全屏 */
+
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+
+  /* ── 旧变量名：指到上面的取值（方案 1.3）。--paper 原来是页面底，现在是卡的底；页面底是 --canvas。进行中、评审和模型家族色不再有自己的颜色（规范 4.3）；
+     完成类的字和记号（--done、--done-ink、--ok）指到绿，停滞类的字（--stuck-ink）指到琥珀（#610 V0）；
+     --stuck 多用在左线和横幅，仍是黑；两个 -wash 是底色，仍是淡底 ── */
+  --paper:var(--surface); --wash:var(--canvas); --sel:var(--fill-2);
+  --paper2:var(--wash); --paper3:var(--sel); --chat-bg:var(--wash);
+  --ink2:var(--ink-2); --ink3:var(--ink-2); --ink4:var(--ink-2);
+  --rule2:var(--rule-strong);
+  --you:var(--red); --you-ink:var(--red); --you-wash:var(--wash);
+  --glance-ink:var(--blue);
+  --stuck:var(--ink); --stuck-ink:var(--amber); --stuck-wash:var(--wash);
+  --doing:var(--ink); --doing-ink:var(--ink); --doing-wash:var(--wash);
+  --done:var(--green); --done-ink:var(--green); --done-wash:var(--wash);
+  --review:var(--ink-2); --review-ink:var(--ink-2); --review-wash:var(--wash);
+  --live:var(--ink-2); --ok:var(--green); --x:var(--ink-2);
+  --mdl-claude-default:var(--ink-2); --mdl-claude-opus:var(--ink-2);
+  --mdl-claude-sonnet:var(--ink-2); --mdl-claude-fable:var(--ink-2); --mdl-claude-haiku:var(--ink-2);
+  --mdl-gemini-default:var(--ink-2); --mdl-gemini-high:var(--ink-2); --mdl-gemini-low:var(--ink-2);
+  --mdl-codex-default:var(--ink-2); --mdl-codex-deepseek:var(--ink-2);
+  --mdl-cursor-default:var(--ink-2);
+  --serif:var(--sans);
+  --s-display:var(--fs-display); --s-head:var(--fs-title); --s-body:var(--fs-body); --s-meta:var(--fs-meta);
+  --margin:var(--gutter);  /* 页边 */
+  --gap:var(--sp-6);       /* 并排的栏之间（docs/design/rules.md 旧变量名对照） */
+  --sec:var(--sp-7);       /* 大区之间 */
+  --lane-y:var(--sp-5);    /* 总览一行的上下留白 */
+  --gut:clamp(220px,18vw,380px);
+  color-scheme:light;
+}
+@media (max-width:1279px){ :root{ --gutter:24px; --gap:var(--sp-5); } }
+@media (max-width:767px){ :root{ --gutter:16px; } }
+
+/* 深色：同样的角色。对页面底 / 淡底 / 选中行底：灰 9.0 / 8.3 / 7.2；红 7.7 / 7.1 / 6.1；琥珀 6.97 / 6.39 / 5.54；
+   蓝 8.9 / 8.2 / 7.1；绿 8.42 / 7.73 / 6.70。琥珀的亮度和彩度都低于红，红仍是一屏里最跳的颜色。
+   灰比样稿 #ADA9A1 提亮、选中行底比样稿 #2B2B29 压暗，让灰字落在选中行上也有 7:1（#593 评审）。旧变量名跟着上面的 var() 自动换。
+   新外观这次只做浅色，深色暂停（#1628）：不再跟随系统深色，页面也不再设 data-theme="dark"。
+   下面这段取值原样留着，以后加深色从这里起；末尾一行把新名字（白卡、页面底、填充、浅灰）指回原来的深色值（#1627）。 */
+:root[data-theme="dark"]{
+  --paper:#131313; --wash:#1C1C1B; --sel:#282826;
+  --ink:#F1EFEA; --ink-2:#B8B4AC; --red:#FF8370; --amber:#C4974A; --blue:#86B6F7; --green:#62C27B;
+  --rule:#33322F; --rule-strong:#4A4945; --on-ink:#131313; --scrim:rgba(0,0,0,.55);
+  --surface:var(--paper); --canvas:var(--paper); --fill:var(--sel); --fill-2:var(--sel); --fill-3:var(--sel); --ink-3:var(--ink-2);
+  color-scheme:dark;
+}
+/* 页面贴满窗口：浏览器默认给 body 的 8px 外边距会让整页多出 8px 的纵向滚动，左栏也被推下来 */
+html,body{margin:0}
+/* 添加到主屏幕后以独立窗口打开：四个方向都让出刘海、圆角和 Home 条的安全区；普通窗口不加（B-shell-107、B-shell-108） */
+@media (display-mode: standalone){
+  /* 底部安全区的值：底部菜单（.bnav）和没有底部菜单的宽屏共用；测试里覆盖它来模拟 Home 条（#1588） */
+  :root{--safe-bottom:env(safe-area-inset-bottom,0px)}
+  body{padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) var(--safe-bottom) env(safe-area-inset-left,0px)}
+}
+/* 窄屏（<1024，与 useWidth 的 isNarrow 同档）有底部菜单：底部安全区只由 .bnav 让一次，它的高度和内边距已含安全区。
+   body 再让一次，整页就比屏幕高 34px、能往上推，页头和底部菜单一起上移（#1588）。宽屏没有底部菜单，仍由 body 让 */
+@media (display-mode: standalone) and (max-width: 1023px){
+  body{padding-bottom:0}
+}

@@ -1,0 +1,555 @@
+/*
+ * 存储清理对话框样式。颜色只用 tokens.css 的变量，浅深两色自动跟随。
+ * 区 22（窄屏 20）加粗；分组名 17 加粗；路径等宽、常规字重；最小字号 15；折行文字每行不超过 40 个字；可点区域不小于 44。
+ */
+
+/* 外框是 ui/Sheet.tsx 的面板（#1662）：≥1024 居中浮卡（白底、24 圆角、820 宽），窄于 1024 底部升起的全高面板。
+   头部（标题 20 加粗、右边圆形关闭）由 Sheet 画，和模型设置同一个样子；外框取值和 overlays/models/models.css 一样，改一处要改两处。 */
+.res-dialog {
+  font-family: var(--sans);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.sheet.res-dialog[data-sheet-placement='float'] {
+  /* 四边贴 0 加自动外边距居中，不用 transform：面板底部升起时有 transform 过渡，换宽度时会被拖着动 */
+  inset: 0;
+  margin: auto;
+  width: min(820px, calc(100vw - 32px));
+  height: min(760px, calc(100vh - 64px));
+}
+
+.sheet.res-dialog[data-sheet-placement='bottom'] {
+  top: env(safe-area-inset-top, 0px);
+}
+
+/* 面板正文不自己滚：中间 res-body 滚，底部操作条贴着面板底边 */
+.res-dialog .sheet__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.res-dialog [hidden] {
+  display: none !important;
+}
+
+:where(.res-dialog .sheet__body) button {
+  font: inherit;
+  color: var(--ink);
+}
+
+.res-badge {
+  padding: 0 var(--sp-2);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+}
+
+.res-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-2) var(--sp-5) var(--sp-4);
+}
+
+.res-empty {
+  margin: var(--sp-6) 0 0;
+  color: var(--ink-2);
+  font-size: var(--fs-body);
+}
+
+.res-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.res-status {
+  margin: 0;
+  flex: 1 1 18em;
+  max-width: 38em;
+  font-size: var(--fs-body);
+}
+
+.res-note {
+  margin: var(--sp-1) 0 0;
+  max-width: 38em;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+
+.res-check-row > .res-note {
+  flex: 1 1 100%;
+}
+
+.res-error {
+  color: var(--amber);
+}
+
+.res-offline {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+
+.res-unchecked {
+  margin-top: var(--sp-3);
+}
+
+.res-sec {
+  margin-top: var(--sp-8);
+}
+
+.res-sec:first-of-type {
+  margin-top: var(--sp-7);
+}
+
+.res-h {
+  margin: 0;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 700;
+}
+
+.res-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.res-btn {
+  min-width: var(--hit);
+  min-height: var(--hit);
+  padding: 0 var(--sp-4);
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.res-btn--main {
+  background: var(--ink);
+  color: var(--on-ink);
+  border-color: var(--ink);
+}
+
+.res-dialog .res-btn--main {
+  color: var(--on-ink);
+}
+
+.res-btn:disabled {
+  background: var(--wash);
+  color: var(--ink-2);
+  border-color: var(--rule);
+  cursor: default;
+}
+
+.res-dialog .res-btn:disabled {
+  color: var(--ink-2);
+}
+
+.res-btn:focus-visible,
+.res-ck:focus-visible,
+.res-grp-t:focus-visible,
+.res-more:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.res-bulk {
+  margin-top: var(--sp-3);
+}
+
+/* 一组条目放一个白块（白底 24 圆角），面板底是页面底；条目之间不画线，用 12 的间距分开（#2357，docs/design/rules.md「分区手段」第 4 条） */
+.res-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: var(--sp-2) 0 0;
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  border-radius: 24px;
+}
+
+.res-list[hidden] {
+  display: none;
+}
+
+/* ≥1024 面板本身是白卡：块用淡底，和白卡分得开 */
+.sheet.res-dialog[data-sheet-placement='float'] .res-list {
+  background: var(--canvas);
+}
+
+.res-item {
+  padding: 0;
+}
+
+.res-item__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+
+.res-main {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.res-main p {
+  max-width: 36em;
+}
+
+.res-path {
+  display: block;
+  font-family: var(--mono);
+  font-size: var(--fs-body);
+  font-weight: var(--w-normal);
+  overflow-wrap: anywhere;
+}
+
+/* 第一行：目录名和大小（#2357）。行高取 --lh-meta，两行加「详情」入口不超过 96 */
+.res-line1 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin: 0;
+  line-height: var(--lh-meta);
+}
+
+.res-line1 .res-path {
+  min-width: 0;
+}
+
+.res-size {
+  flex: 0 0 auto;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+/* 复选框的框对准第一行的中线 */
+.res-item__row > .res-ck,
+.res-item__row > .res-ck-gap {
+  margin-top: calc((var(--fs-body) * 1.4 - var(--hit)) / 2);
+}
+
+/* 这一条末尾的折叠入口「详情 ▸」：44 高、正文字，点开在原地展开 */
+.res-details {
+  display: block;
+  min-height: var(--hit);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.res-dialog .res-details {
+  color: var(--ink-2);
+}
+
+.res-details:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.res-details__body > :first-child {
+  margin-top: 0;
+}
+
+.res-fullpath {
+  font-family: var(--mono);
+}
+
+.res-why,
+.res-meta,
+.res-fail {
+  margin: var(--sp-1) 0 0;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  overflow-wrap: anywhere;
+}
+
+.res-fail {
+  color: var(--amber);
+}
+
+/* 「工作目录：」这类字段名不断开，只让后面的值折行（#1550） */
+.res-meta__k {
+  white-space: nowrap;
+}
+
+.res-item--done .res-line1 .res-path {
+  text-decoration: line-through;
+}
+
+.res-act {
+  flex: 0 1 auto;
+  max-width: 45%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  min-height: var(--hit);
+}
+
+.res-ck,
+.res-ck-gap {
+  flex: 0 0 var(--hit);
+  width: var(--hit);
+  height: var(--hit);
+}
+
+.res-ck {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.res-ck:disabled {
+  cursor: default;
+}
+
+.res-ck__box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 2px solid var(--ink-2);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  line-height: 1;
+}
+
+.res-ck[aria-checked='true'] .res-ck__box,
+.res-ck[aria-checked='mixed'] .res-ck__box {
+  border-color: var(--ink);
+}
+
+.res-ck:disabled .res-ck__box {
+  border-color: var(--rule-strong);
+  color: var(--ink-2);
+}
+
+.res-word {
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  white-space: nowrap;
+}
+
+.res-word--green {
+  color: var(--green);
+}
+
+.res-word--amber {
+  color: var(--amber);
+}
+
+.res-word--doing,
+.res-word--end {
+  color: var(--ink);
+}
+
+.res-t-ok {
+  color: var(--green);
+  font-weight: var(--w-strong);
+}
+
+.res-t-bad {
+  color: var(--amber);
+  font-weight: var(--w-strong);
+}
+
+.res-t-end {
+  color: var(--ink-2);
+  font-weight: var(--w-strong);
+}
+
+.res-grp {
+  margin-top: var(--sp-4);
+}
+
+.res-grp-h {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.res-grp-t {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--hit);
+  padding: var(--sp-1) 0;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  font-size: var(--fs-body);
+  font-weight: var(--w-strong);
+  cursor: pointer;
+}
+
+.res-grp-n,
+.res-grp-loss {
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  font-weight: var(--w-normal);
+}
+
+h3.res-grp-name {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--w-strong);
+}
+
+.res-keep-t {
+  width: 100%;
+}
+
+.res-more {
+  min-height: var(--hit);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.res-sublist {
+  margin: var(--sp-1) 0 0;
+  padding-left: var(--sp-6);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+.res-confirm {
+  margin: var(--sp-2) 0 0 calc(var(--hit) + var(--sp-2));
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--wash);
+  border-left: 3px solid var(--ink);
+}
+
+.res-confirm--bulk {
+  margin-left: 0;
+}
+
+.res-confirm__head {
+  margin: 0;
+  font-weight: var(--w-strong);
+  overflow-wrap: anywhere;
+}
+
+.res-confirm .res-btns {
+  margin-top: var(--sp-3);
+}
+
+/* 底栏不画上沿线，自己是一块浮在面板底上的白块（#2357；和 #2346 的浮动导航同一种白卡做法，没用玻璃） */
+.res-bar {
+  flex: 0 0 auto;
+  margin: 0 var(--sp-3) var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--surface);
+  border-radius: 24px;
+  box-shadow: var(--shadow-bar);
+}
+
+.res-bar__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-3);
+  margin: 0;
+  min-height: var(--hit);
+}
+
+.res-bar__t {
+  flex: 1 1 14em;
+  min-width: 0;
+  max-width: 38em;
+  font-size: var(--fs-body);
+  overflow-wrap: anywhere;
+}
+
+.res-bar .res-path {
+  display: inline;
+  font-size: var(--fs-meta);
+}
+
+@media (max-width: 767px) {
+  .res-act {
+    max-width: 50%;
+  }
+}
+
+/* #2026 状态行下面的「自动清理」块 */
+.res-auto {
+  margin-top: var(--sp-6);
+}
+
+.res-auto__round {
+  margin-top: var(--sp-2);
+}
+
+.res-auto__item .res-main {
+  min-width: 0;
+}
+
+.res-auto__head {
+  margin: 0;
+  font-size: var(--fs-body);
+  overflow-wrap: anywhere;
+}
+
+.res-auto__time {
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.res-auto__log {
+  margin-top: var(--sp-3);
+  overflow-wrap: anywhere;
+}
+
+/* #2026「等待自动清理 N 项 ▸」：区标题本身是折起、点开的按钮，字号字重随区标题 */
+.res-sec-t {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-height: var(--hit);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.res-sec-t:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/answer-dismiss.schema.json",
+  "title": "/api/answer-dismiss",
+  "description": "忽略或恢复一道题。对话里的题只在本地隐藏或恢复，不向领队发字。文件题（ask_id 以 file: 开头，来自 questions.json）：忽略时向领队发一句「不回答」，走发件箱，撤回窗口内 undo 可以收回这句话，收回了就不再发别的；那句已经发出（过了撤回窗口）以后 undo，会同样走发件箱向领队发一句「「题目」我还是要回答，先别按建议办（或：先别定），等我的回答。」（#1817）；这句还在它的撤回窗口内又收到忽略（undo 为 false），就收回这句，不再发「不回答」，题回到已忽略。回包的 told_lead 说这次有没有给领队发话，发了再带 text 和 window_until。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": true,
+  "type": "object",
+  "required": [
+    "ok",
+    "told_lead"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "操作成功"
+    },
+    "told_lead": {
+      "type": "boolean",
+      "description": "这次调用有没有往发件箱放一句给领队的话"
+    },
+    "text": {
+      "type": "string",
+      "description": "发给领队的那句话原文；told_lead 为 true 时才有"
+    },
+    "window_until": {
+      "type": "string",
+      "format": "date-time",
+      "description": "这句话撤回窗口的截止时刻；told_lead 为 true 时才有"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "pane",
+        "ask_id"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string",
+          "description": "领队终端窗格标识符"
+        },
+        "ask_id": {
+          "type": "string",
+          "description": "要忽略或恢复的问题标识符"
+        },
+        "undo": {
+          "type": "boolean",
+          "description": "是否恢复（true 为撤回忽略）"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

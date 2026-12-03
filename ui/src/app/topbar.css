@@ -1,0 +1,36 @@
+/* ---- 顶栏与窄屏页头（TopBar.tsx） ---- */
+.topbar{position:sticky;top:0;z-index:500;display:flex;align-items:center;justify-content:space-between;box-sizing:border-box}
+.topbar__title{margin:0;font-size:17px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 窄屏页头（样稿 A，#1635；#2311 改玻璃）：左右各一个 44 的圆按钮位，中间页名 20 加粗、下一行 15 灰心跳。
+   留在主区外、绝对定位浮在主区上面，内容从下面穿过；不画线、不加阴影，底色 --glass-canvas 加磨砂，下沿一道 14 高渐隐。
+   心跳句子长（断线、GitHub 读不到）时折行，页头跟着长高；Shell.tsx 用 ResizeObserver 量页头高写进 --shell-head-h。 */
+.topbar--narrow{position:absolute;display:grid;grid-template-columns:44px minmax(0, 1fr) 44px;column-gap:8px;align-items:center;
+  height:auto;min-height:56px;padding:4px 16px;background:var(--glass-canvas);
+  -webkit-backdrop-filter:blur(18px) saturate(1.6);backdrop-filter:blur(18px) saturate(1.6);border:none;box-shadow:none}
+.topbar--narrow::after{content:"";position:absolute;top:100%;height:14px;
+  background:linear-gradient(rgba(246,246,244,.62), rgba(246,246,244,0));pointer-events:none}
+.topbar--narrow,.topbar--narrow::after{left:0;right:0}
+.topbar__slot{display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}
+.topbar__center{display:flex;flex-direction:column;align-items:center;min-width:0;text-align:center}
+.topbar--narrow .topbar__title{max-width:100%;font-size:var(--fs-title);line-height:var(--lh-title);font-weight:600}
+.topbar__sub{max-width:100%;line-height:20px}
+.topbar__sub [data-testid="heartbeat-text"]{justify-content:center;column-gap:6px;row-gap:0}
+/* 「只读」「远程」标记上下各有 2 的内边距：行高收到 16，和心跳同一行 20 高，页头不因为它长高 */
+.topbar__sub [data-readonly-badge],.topbar__sub [data-remote-badge]{line-height:16px}
+/* 窄屏工作台的返回键：左边位置上的浮动圆按钮（.circle-btn 是 44×44 白底浮起，styles/surfaces.css；#1646 样稿 A） */
+.topbar__back{color:var(--ink);cursor:pointer}
+.topbar__back:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+
+/* 手机聊天页填的页头（#1646，样稿 A）：中间 36 圆头像、名字 17 加粗、下一行 15 灰的状态；头像和两行字这一组水平居中。
+   名字、状态过长时各自省略，不折行，页头不长高 */
+.topbar__bench{display:flex;align-items:center;justify-content:center;gap:10px;max-width:100%;min-width:0}
+.topbar__avatar{display:flex;align-items:center;justify-content:center;flex:none;width:36px;height:36px;border-radius:50%;
+  background:var(--avatar);color:var(--ink);font-size:var(--fs-meta);font-weight:var(--w-strong);line-height:1}
+.topbar__avatar::before{content:attr(data-initials)}
+.topbar__who{display:flex;flex-direction:column;min-width:0;text-align:left;line-height:1.25}
+.topbar--narrow .topbar__who .topbar__title{font-size:var(--fs-body);line-height:1.25;font-weight:var(--w-strong)}
+.topbar__state{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-meta);color:var(--ink-2)}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){
+  .topbar--narrow{background:var(--canvas)}
+}

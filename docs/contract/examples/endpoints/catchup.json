@@ -1,0 +1,63 @@
+{
+  "items": [
+    {
+      "project": "orcboard",
+      "key": "orcboard:R131:a1b2c3d4",
+      "section": "wait",
+      "title": "书架编号怎么排",
+      "step": 0,
+      "blocker": "卡在「等你选排法」",
+      "eta": null,
+      "why": "你 11-26 11:00 说：「书架编号从左往右排，别再跳着来」",
+      "changed": true,
+      "seen_at": null,
+      "ended_at": null,
+      "all": false,
+      "waiting_since": "2026-01-05T19:00:00+00:00",
+      "problem": false
+    },
+    {
+      "project": "orcboard",
+      "key": "orcboard:R130:b2c3d4e5",
+      "section": "doing",
+      "title": "借阅到期提醒",
+      "step": 3,
+      "blocker": "等审查",
+      "eta": null,
+      "why": "你 11-26 12:00 说：「借阅到期前三天提醒一次就够了」",
+      "changed": false,
+      "seen_at": "2026-01-05T20:00:00+00:00",
+      "ended_at": null,
+      "all": false,
+      "waiting_since": null,
+      "problem": false
+    },
+    {
+      "project": "orcboard",
+      "key": "orcboard:R133:c3d4e5f6",
+      "section": "done",
+      "title": "还书箱清理时间",
+      "step": 4,
+      "blocker": "已完成（11-26 14:48）",
+      "eta": null,
+      "why": "你 11-26 13:00 说：「还书箱每天几点清一次？」",
+      "changed": true,
+      "seen_at": null,
+      "ended_at": "2026-01-05T22:00:00+00:00",
+      "all": false,
+      "waiting_since": null,
+      "problem": false
+    }
+  ],
+  "text": "**需要关注**：1 件事等你决定，1 件已完成。\n\n- **待你决定** 书架编号怎么排　已等 3 小时\n  现状：等你选排法。\n- **进行中** 借阅到期提醒\n  进度：第 3/4 步，审查合入。下一步：等审查。\n- **已完成** 还书箱清理时间　完成于 11-26 14:48",
+  "keys": [
+    "orcboard:R131:a1b2c3d4",
+    "orcboard:R130:b2c3d4e5",
+    "orcboard:R133:c3d4e5f6"
+  ],
+  "more": 0,
+  "problems": [],
+  "last_shown_at": null,
+  "updated_at": "2026-01-05T23:00:00Z",
+  "sig": "c28bc9d8bba55c80"
+}

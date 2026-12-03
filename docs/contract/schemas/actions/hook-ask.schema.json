@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/hook-ask.schema.json",
+  "title": "/api/hook/ask",
+  "description": "答题钩子登记一道 Claude Code 原生提问（AskUserQuestion）。只登记现任领队的窗格，其他窗格回 track: false。同一 id 重复发是心跳，按全量字段覆盖登记；钩子每秒一次，10 秒没有心跳的提问不再出卡。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": true,
+  "x-cross-site-guarded": false,
+  "x-sends-text": false,
+  "type": "object",
+  "required": [
+    "track"
+  ],
+  "properties": {
+    "track": {
+      "type": "boolean",
+      "description": "是否登记（窗格是某个项目的现任领队）；false 时钩子立即退出"
+    },
+    "answers": {
+      "type": "object",
+      "description": "Owner 在看板上给的答案：题目原文 → 所选标签。交出一次后不再重复",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "decline": {
+      "type": "string",
+      "description": "Owner 在看板上选择不答时给领队的话。交出一次后不再重复"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": [
+        "id",
+        "pane",
+        "questions"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "提问编号（钩子生成）"
+        },
+        "pane": {
+          "type": "string",
+          "description": "窗格标识符（HERDR_PANE_ID）"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Claude Code 会话编号"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "会话工作目录"
+        },
+        "transcript_path": {
+          "type": "string",
+          "description": "会话记录文件路径"
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "提问原样，与钩子收到的 questions 逐字相同",
+          "items": {
+            "type": "object",
+            "required": [
+              "question",
+              "options"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "题目正文"
+              },
+              "header": {
+                "type": "string",
+                "description": "短标题"
+              },
+              "multiSelect": {
+                "type": "boolean",
+                "description": "是否多选"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "label"
+                  ],
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "description": "选项文字"
+                    },
+                    "description": {
+                      "type": "string",
+                      "description": "选项说明"
+                    },
+                    "preview": {
+                      "type": "string",
+                      "description": "选项预览"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "started_at": {
+          "type": "string",
+          "description": "提问开始时间（ISO 8601）"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

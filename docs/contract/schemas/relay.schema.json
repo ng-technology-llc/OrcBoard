@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/relay.schema.json",
+  "title": "relay-<N>.json",
+  "description": "一张单的接力记录，N 是单号。领队技能的接力进程写，看板只读（watcher.py、board.py）。见 lead-board.md「relay-<N>.json」。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["step", "pid"],
+  "properties": {
+    "step": {
+      "type": "string",
+      "allOf": [{"$ref": "#/$defs/known_step"}]
+    },
+    "pid": {"type": "integer", "minimum": 1},
+    "workers": {
+      "type": "object",
+      "x-severity": "warn",
+      "additionalProperties": {
+        "description": "角色 -> 工人名，或 {pane, name, ...}",
+        "type": ["string", "object"],
+        "properties": {
+          "pane": {"type": "string", "x-severity": "error"},
+          "name": {"type": "string", "x-severity": "error"}
+        }
+      }
+    },
+    "stage_times": {
+      "type": "object",
+      "x-severity": "warn",
+      "properties": {
+        "first_implement_dispatched_at": {"type": "string", "format": "date-time"},
+        "merged_at": {"type": "string", "format": "date-time"},
+        "wakes": {
+          "description": "每次叫醒领队一项，看板只读最后一项（#626）",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "woken_at": {"type": "string", "format": "date-time"},
+              "resumed_at": {"type": ["string", "null"], "format": "date-time"},
+              "reason": {"type": "string", "allOf": [{"$ref": "#/$defs/known_reason"}]}
+            }
+          }
+        }
+      }
+    },
+    "capacity_wait": {
+      "description": "接力在排队等全机工人上限空出位置（#626）。有这个键且不为空，看板就显示「排队中」",
+      "type": "object",
+      "x-severity": "warn",
+      "properties": {
+        "role": {"type": "string"},
+        "since": {"type": "string", "format": "date-time"},
+        "detail": {"type": "string"}
+      }
+    }
+  },
+  "allOf": [
+    {"required": ["workers"], "x-severity": "warn"},
+    {"required": ["stage_times"], "x-severity": "warn",
+     "properties": {"stage_times": {"type": "object", "required": ["first_implement_dispatched_at"]}}},
+    {"if": {"properties": {"step": {"const": "merged"}}, "required": ["step"]},
+     "then": {"x-severity": "warn", "properties": {"stage_times": {"type": "object", "required": ["merged_at"]}}}}
+  ],
+  "$defs": {
+    "known_reason": {
+      "x-severity": "warn",
+      "description": "看板认识的叫醒原因（#626）。不认识的照常提醒，消息里写「唤醒原因 <reason>」",
+      "enum": [
+        "awaiting-approval", "checks-failed", "checks-pending", "blocked", "error", "worker-error", "busy", "conflict",
+        "main-red", "main-red-waiting", "merge-failed", "review-failed", "sha-mismatch", "stalled", "timeout", "loop",
+        "exhausted", "no-start", "no-pr", "format-unrecognized", "github-rate-limit", "mergeable-unknown"
+      ]
+    },
+    "known_step": {
+      "x-severity": "warn",
+      "description": "看板不认识的 step 显示成「接力 · 在跑」",
+      "enum": [
+        "waiting_test_writer", "waiting_implementer", "waiting_fixer", "implementer_done", "waiting_review",
+        "reviewed", "merging", "waiting_main_red", "waiting_fix", "waiting_merge_main", "post_merge_check", "merged", "woken"
+      ]
+    }
+  }
+}

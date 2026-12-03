@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/push-key.schema.json",
+  "title": "/api/push/key",
+  "description": "获取本机网页推送 VAPID 公钥；密钥文件缺失或不可用时为 null。",
+  "x-contract-version": 1,
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "public_key"
+  ],
+  "properties": {
+    "public_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "base64url 编码的未压缩 P-256 公钥，不可用时为 null"
+    }
+  }
+}

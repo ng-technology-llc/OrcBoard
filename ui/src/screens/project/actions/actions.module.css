@@ -1,0 +1,153 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  outline: none;
+  font-family: inherit;
+  color: var(--ink, #141312);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.heading {
+  font-size: 17px;
+  font-weight: bold;
+  margin: 0;
+}
+
+.count {
+  font-size: 15px;
+  color: var(--ink-2, #666666);
+}
+
+.disabledReason {
+  font-size: 15px;
+  color: var(--ink-2, #666666);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--paper-hover, rgba(0, 0, 0, 0.02));
+  transition: background 0.15s ease;
+}
+
+.row:hover {
+  background: var(--paper-active, rgba(0, 0, 0, 0.04));
+}
+
+/* 当前打开着详情的那一行（地址里 detail=task:<编号>）：维持选中底色，关掉侧栏后仍看得见（B-shell-227） */
+.rowSelected,
+.rowSelected:hover {
+  background: var(--sel, #e8e6e0);
+}
+
+.itemContent {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 120px;
+}
+
+.itemTitle {
+  font-size: 17px;
+  font-weight: normal;
+  color: inherit;
+  word-break: break-word;
+}
+
+.itemSub {
+  font-size: 15px;
+  color: var(--ink-2, #666666);
+}
+
+/* 原位确认展开后（提示句 + 确认 + 取消）比手机屏宽：整组换到下一行并允许组内换行，按钮不再被挤出屏幕 */
+.actionsGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.btn {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 14px;
+  cursor: pointer;
+  color: inherit;
+  line-height: 1.2;
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.btnDanger {
+  /* 用设计 token 的 --red：深色下它提亮到 #FF8370，写死浅色的 #be2a14 在深色底上只有 3.1:1 */
+  color: var(--red, #be2a14);
+}
+
+.feedbackRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--paper-subtle, rgba(0, 0, 0, 0.03));
+}
+
+.feedbackMsg {
+  font-size: 15px;
+  color: var(--ink-2, #666666);
+}
+
+.btnUndo {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 14px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.btnUndo:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.errorWrapper {
+  margin-top: 4px;
+}

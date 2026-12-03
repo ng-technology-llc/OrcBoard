@@ -1,0 +1,217 @@
+/* 「工人和需求」面板的内容（#1642）。面板本身（底部升起、右侧浮卡、标题、关闭键）的样子在 ui/sheet.css，
+   分组列表、卡片在 styles/surfaces.css；这里只排面板里的几段，取值全用 tokens.css 的令牌。
+   新规范（方案 #1621 第 1 节）：内容之间不画线，靠留白分区；折叠入口整行 44 高、行尾 ▸／▾，不画上边线；
+   琥珀只给记号和「无人处理」这类状态词（#1548），标题是黑字。 */
+
+.lead-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  /* 中文不在词中间折行；过长的一串字由 overflow-wrap 兜底 */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.lead-panel__body,
+.lead-panel__segment {
+  min-width: 0;
+}
+
+/* 段里的各块之间 24（分段之间的留白） */
+.lead-panel__segment {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+/* 块里的几组之间 12 */
+.lead-panel .lp-you-blk,
+.lead-panel .lp-anoms,
+.lead-panel [data-lead-block="progress"],
+.lead-panel .requests {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+/* 区名 20 加粗（面板标题同一档），段名 17 加粗 */
+.lead-panel .ls-reg-h h2,
+.lead-panel .requests__title,
+.lead-panel .wk-dock-title {
+  margin: 0;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+.lead-panel .ls-seg-h,
+.lead-panel .ls-seg-h h3,
+.lead-panel .requests__section-title {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+.lead-panel .group-title {
+  padding: 0;
+}
+
+/* 项和项之间不画线，靠上下留白分开 */
+.lead-panel .ls-items > li,
+.lead-panel .requests__item {
+  border: 0;
+  padding: var(--sp-2) 0;
+}
+.lead-panel .requests__section + .requests__section {
+  margin-top: var(--sp-2);
+}
+
+/* 可点的东西不小于 44；焦点框画清楚 */
+.lead-panel button,
+.lead-panel a {
+  min-height: var(--hit);
+  min-width: var(--hit);
+  box-sizing: border-box;
+  font-family: inherit;
+}
+.lead-panel button:focus-visible,
+.lead-panel a:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* 待答题的摘要按卡本体分行：标题、问句、选项各占一行，整块是一个按钮 */
+.lead-panel .lp-you-ask {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  padding: var(--sp-2) 0;
+  border-radius: var(--r-control);
+}
+.lead-panel .lp-you-ask:hover {
+  background: transparent;
+}
+
+/* 折叠入口（新规范「折叠入口」）：整行可点 44 高、17 常规黑字、行尾 ▸／▾，不画上边线 */
+.lead-panel .more-row,
+.lead-panel .requests__fold,
+.lead-panel .requests__item-toggle,
+.lead-panel .wk-group-btn,
+.lead-panel .wk-more,
+.lead-panel .lp-anoms-handled-btn,
+.lead-panel .wb-brief-info-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: var(--hit);
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: var(--w-normal);
+  line-height: var(--lh-body);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.lead-panel .more-row:hover,
+.lead-panel .requests__fold:hover,
+.lead-panel .wk-group-btn:hover,
+.lead-panel .wk-more:hover,
+.lead-panel .lp-anoms-handled-btn:hover {
+  background: transparent;
+}
+.lead-panel .fold-label {
+  min-width: 0;
+}
+.lead-panel .fold-arrow {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-title);
+  line-height: 1;
+  color: var(--ink);
+}
+
+/* 进行中的一项收成一行：状态词和标题，行尾箭头；点开在原位列明细（卡里的淡底块）和「跟进」 */
+.lead-panel .requests__item-toggle {
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--sp-2);
+}
+.lead-panel .requests__item-toggle .requests__item-title {
+  flex: 1 1 0;
+  order: 0;
+}
+.lead-panel .requests__item-toggle .fold-arrow {
+  align-self: center;
+}
+.lead-panel .requests__item-detail {
+  margin-top: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-control);
+  background: var(--canvas);
+}
+.lead-panel .fold-body {
+  border-radius: var(--r-control);
+  background: var(--canvas);
+}
+
+/* 状态词的档色（项里唯一带颜色的字；照「状态五档」） */
+.lead-panel .tone-red { color: var(--red); }
+.lead-panel .tone-amber { color: var(--amber); }
+.lead-panel .tone-blue { color: var(--blue); }
+.lead-panel .tone-green { color: var(--green); }
+.lead-panel .tone-doing { color: var(--ink); }
+.lead-panel .tone-wait,
+.lead-panel .tone-end { color: var(--ink-2); }
+.lead-panel .fold-label.tone-amber { color: var(--amber); }
+
+/* 新动态一行：几段不在中间断开 */
+.lead-panel .lp-since-text {
+  margin: 0;
+}
+.lead-panel .lp-nowrap {
+  white-space: nowrap;
+}
+.lead-panel .lp-goto-anoms {
+  padding: 0 var(--sp-1);
+}
+
+/* 异常：标题黑字，只有记号和行尾的「无人处理」是琥珀（#1548） */
+.lead-panel .lp-anom-title {
+  color: var(--ink);
+}
+.lead-panel .lp-anom-word {
+  color: var(--amber);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  white-space: nowrap;
+}
+
+/* 工人的计数行是段名的样子 */
+.lead-panel .wk-sum {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+
+/* 断线：会失败的动作停用变灰 */
+.lead-panel.is-offline button:disabled,
+.lead-panel.is-offline input:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}

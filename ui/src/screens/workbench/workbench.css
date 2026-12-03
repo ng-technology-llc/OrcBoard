@@ -1,0 +1,502 @@
+/* 工作台根的排法。颜色只用 tokens.css 里的变量；各块自己的样式在各块目录里。 */
+
+.wbk-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+  min-width: 0;
+  /* 整屏等高：宽屏没有外壳顶栏（#1936），主区上下页边 16+24 以外全给工作台；窄屏的外壳顶栏 56 加页边 16+72 给底部导航，见下面窄屏那段，整页不滚 */
+  height: calc(100dvh - 40px);
+  min-height: 320px;
+  color: var(--ink);
+}
+
+@media (max-width: 1023px) {
+  .wbk-root {
+    height: calc(100dvh - 144px);
+  }
+
+  /* 手机排法（#1148）：照常规手机应用，对话列表是唯一的纵向滚动区，发话框固定在它下面。
+     页头收窄（docs/design/lead-desk.md「1024 以下页头只剩顶栏的项目名，现状那一行照样在」）：
+     项目名已在外壳顶栏，简报正文和「展开」走现状块自己的「完整简报」，领队那一行也在那里；
+     页头只留一行：左边是领队写的现状一句，右边是「设置 ▾」（自动通知开关、领队的模型）。
+     页头不能整块藏掉，功能也不能跟着一起没（#1175 评审）：触屏上「打开终端」本来就不显示，
+     「设置 ▾」要够得着；页头整块藏掉时手机上既看不见现状一句，也点不到设置。
+     改之前页头在 390 宽要 460 高，这一栏只剩 163，整栏自己成了一个滚动区，
+     一滚就把刚发出去的那条裁到栏外（B-workbench-605，探针量到露出比例 0.50）。 */
+  .wbk-header .wb-proj,
+  .wbk-header .wb-lead-line,
+  .wbk-header .wb-brief {
+    display: none;
+  }
+
+  .wbk-header .wb-block {
+    gap: 0;
+  }
+
+  .wbk-header .wb-head {
+    align-items: center;
+    gap: 0 8px;
+  }
+
+  .wbk-header .wb-status-line {
+    margin-top: 0;
+  }
+
+  /* 这一栏自己不再滚：手机上纵向就只有对话列表在滚（B-workbench-605 的「外层页面不滚」） */
+  .wbk-col-conversation {
+    overflow: hidden;
+  }
+
+  /* 放不下时终端块让出高度、块内滚，对话列表和发话框不被挤出屏幕。
+     答题卡块不在这里压：它的 120 最小高（cards/cards.css）保住提醒条所在的那一段 */
+  .wbk-col-conversation > .wbk-block[data-block='terminal'] {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
+.wbk-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.wbk-header-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 页头右边的「工人和需求」胶囊按钮（44 高、白底浮起）；有无人处理的异常时字后面写琥珀「▲ N」 */
+.wbk-panel-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: var(--sp-2);
+  height: var(--hit);
+  padding: 0 var(--sp-4);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--w-normal);
+  line-height: var(--lh-meta);
+  white-space: nowrap;
+  box-shadow: var(--shadow-float);
+  cursor: pointer;
+}
+
+.wbk-panel-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.wbk-panel-btn[aria-expanded='true'] {
+  background: var(--fill-3);
+}
+
+.wbk-panel-btn__alert {
+  margin: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-meta);
+  color: var(--amber);
+  white-space: nowrap;
+}
+
+.wbk-body {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 24px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 面板外层只为接焦点事件，不占排法：≥1280 并排时面板本身是 .wbk-body 横排里的一项 */
+.wbk-panel {
+  display: contents;
+}
+
+/* ≥1280 并排：面板和对话一样高（就是工作台主体的高度），不再按整个视口算高、也不另加页边（栏距由 .wbk-body 的 gap 给） */
+.wbk-panel > .sheet[data-sheet-placement='side'] {
+  position: relative;
+  top: auto;
+  align-self: stretch;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+}
+
+@media (min-width: 1024px) {
+  /*
+   * 只有对话一栏：撑满面板左边剩下的地方（面板关着时就是整个主体），滚动条落在主区右边（#1935）。
+   * 栏本身不限宽；720 居中由里面做：消息列表用内边距（timeline.css），其余块自己限宽居中（下一条；#1643，方案 #1621 2.2）
+   */
+  .wbk-body > .wbk-col-conversation {
+    flex: 1 1 auto;
+    max-width: none;
+    margin: 0;
+  }
+
+  /* 栏里除时间线以外的块（终端块、答题卡、引用行、发送框等）：最宽 720，在栏里居中 */
+  .wbk-col-conversation > .wbk-block:not([data-block='conversation/timeline']) {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 720px;
+    margin-inline: auto;
+  }
+
+  /* 面板和对话并排时，对话列让出位置，但不窄于 560 */
+  .wbk-body[data-panel='side'] > .wbk-col-conversation {
+    min-width: 560px;
+  }
+
+  /*
+   * 页头和对话列左边缘对齐（B-workbench-635）：页头左边缘照对话列算，往右一直用到圆按钮前面。
+   * 面板并排时，对话列在「主体减去面板和间距」那块里居中、最宽 720，页头左边缘照同一个算式；
+   * 页头不止 720 宽、伸到面板上方：项目名、领队一行、简报摘要照旧排得开，不比原来高（#1154 的高度上限）。
+   * 面板没并排（关着，或 1024–1279 盖在对话上）时，对话列在整个主体里居中，页头左边缘同样照它，宽度在 720 以内再给右上角的圆按钮让出 60。
+   * 圆按钮浮在这一行右上角。
+   */
+  .wbk-header {
+    position: relative;
+    gap: 24px;
+  }
+
+  .wbk-header-main {
+    flex: 0 1 auto;
+    width: min(720px, 100% - max(0px, (100% - 720px) / 2) - 60px);
+    margin-left: max(0px, (100% - 720px) / 2);
+  }
+
+  /* 面板宽度和 ui/sheet.css 并排面板同一个；24 是主体里对话列和面板之间的间距，60 给圆按钮（44 加间距） */
+  .wbk-header[data-panel='side'] > .wbk-header-main {
+    --wbk-side-room: calc(clamp(360px, 28vw, 400px) + 24px);
+    flex: none;
+    margin-left: max(0px, (100% - var(--wbk-side-room) - 720px) / 2);
+    width: calc(100% - max(0px, (100% - var(--wbk-side-room) - 720px) / 2) - 60px);
+  }
+
+  /* 页头 64 高，圆按钮 44：离顶边 10 就竖向居中（和页头「⋯」同一个高度，#1645） */
+  .wbk-header-aside {
+    position: absolute;
+    top: 10px;
+    right: 0;
+  }
+}
+
+.wbk-col {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.wbk-col-conversation {
+  flex: 2 1 0;
+  max-width: 760px;
+}
+
+/*
+ * 对话栏一列三段，放得下时整栏不滚：上是答题卡块（自己限高、放不下块内滚），中是时间线（这一栏唯一伸缩的部分，
+ * 自己滚），下是发送框。时间线的最小高度在 timeline.css，答题卡块的限高在 cards/cards.css。
+ * 矮窗口里连时间线的最小高度都放不下时，整栏才滚（.wbk-col 的 overflow-y），发送框贴在这一栏底边（compose.css）。
+ */
+
+/* 发送框按这一栏的高度决定贴不贴底（compose.css 的 @container）；栏的大小由外面的排法定，不看内容 */
+.wbk-col.wbk-col-conversation {
+  container: wb-conversation / size;
+}
+
+/*
+ * 领队在等按键、有答题卡、这一栏里真的没有发送框时，答题卡优先：时间线最小高降到 120，答题卡拿「这一栏 − 其余块实际高度 − 120」。
+ * 终端里有选项时发送框还在，要能看全刚发的话，不算这种情况。
+ * 别的时候时间线最小 240（timeline.css）：标题加一条整条消息和「工作中」那行，发完话最后一条要整条看得见。
+ */
+.wbk-col-conversation:has(.wb-cards[data-blocked='yes'] .lp-reminder):not(:has([data-testid='wb-compose'])) .wbk-block[data-block='conversation/timeline'] {
+  min-height: 120px;
+}
+
+.wbk-col-conversation:has(.wb-cards[data-blocked='yes'] .lp-reminder):not(:has([data-testid='wb-compose'])) .wbt-body {
+  min-height: 0;
+}
+
+/*
+ * 画面上的先后（#1197）：现状摘要在上，接着是对话（时间线、终端、未送达、引用），
+ * 然后是输入框上方那条固定提醒条（docs/design/lead-desk.md :117），最后是发送框。
+ * 整张卡本身按题的时刻排在对话时间线里（:115），不单独占一段（D-4a）。
+ */
+.wbk-col-conversation > .wbk-block {
+  order: 1;
+}
+
+.wbk-col-conversation > .wbk-block[data-block='side/status'] {
+  order: 0;
+}
+
+.wbk-col-conversation > .wbk-block[data-block='cards'] {
+  order: 2;
+}
+
+.wbk-col-conversation > .wbk-block[data-block='conversation/compose'] {
+  order: 3;
+}
+
+/*
+ * 有卡时（≥1024，#1197）：卡在时间线里（:115），提醒条在输入框上方（:117）。
+ * 点提醒条展开那一段时，卡片在这一栏里就地展开、对话让出高度，不把对话滚走（:117）：
+ * 时间线让到下限 120、终端块和未送达块让出高度块内滚，展开的卡拿剩下的高度。
+ */
+@media (min-width: 1024px) {
+  /* 只有展开卡时才需要让：卡本来就在对话里滚，不展开时这一栏的排法和没有卡时一样 */
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='terminal'] {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .wbk-col-conversation > .wbk-block[data-block='cards']:has(.lp-reminder-expanded:not([hidden])) {
+    flex: 0 0 auto;
+  }
+
+  /* 展开卡时：对话整段让出高度（时间线下限 240 这时可以让），
+     展开的卡整个留在这一栏里、不被发送框盖住 */
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='conversation/timeline'] {
+    flex: 0 1 0;
+    min-height: 0;
+  }
+
+  /* 块让到 0 时，块里的 .wbt-body 也要跟着让：它自己的最小高 160（timeline.css）会伸出块外、
+     落到展开的卡下面，两层字叠在一起（#2082） */
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) .wbt-body {
+    min-height: 0;
+  }
+
+  /* 未送达块在 1024 以上也放得下收缩：整栏超高时它自己滚，不把栏底挤出去、被发送框（sticky）盖住
+     （#1197 复审：提醒条在输入框上方，未送达块底边会压进发送框的band，held/layout.e2e.ts 3440x1440 叠字）。
+     最少留 120：压到 0 高，held.e2e 等用例按「可见」判会失败（#1197） */
+  .wbk-col-conversation > .wbk-block[data-block='conversation/held'] {
+    flex: 0 1 auto;
+    min-height: 120px;
+    overflow-y: auto;
+  }
+
+  /* 展开卡时：未送达块让到 0，展开的卡拿剩下的高度（不被发送框盖住，#1197 裁定） */
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='conversation/held'] {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
+/*
+ * 窄屏（手机排法）：提醒条是发送框正上方的固定条（compose.css 的「输入框上方」）。答题卡块挪到时间线之下、发送框之上，
+ * 提醒条在答题卡块的底边，块内 sticky 贴底，答题卡内容再长也不被推出视口。现状块放不下时自己滚，不挤发送框。
+ */
+@media (max-width: 1023px) {
+  .wbk-col-conversation > .wbk-block[data-block='side/status'] {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  /* 贴底留 1px：块的高度带小数，bottom: 0 时条的底边在 webkit 上会被块裁掉约 0.1px（CI 的 B-workbench-736c 量到 0.998） */
+  .wb-cards > .lp-reminder {
+    position: sticky;
+    bottom: 1px;
+  }
+
+  /* 提醒条按钮的可点高是 44（cards.css 的 min-height），条的内容高要能放下它，不然底边被裁 */
+  .wb-cards > .lp-reminder > .lp-reminder-bar {
+    height: 46px;
+  }
+
+  /* 静止时要看得见提醒条：答题卡块在有提醒条时只留提醒条那一段（46），卡片内容在块里滚；
+     未送达块也让出高度、块内滚，免得把发送框顶得盖住提醒条 */
+  .wbk-col-conversation > .wbk-block[data-block='cards']:has(.lp-reminder) {
+    flex: 0 0 auto;
+    min-height: 46px;
+    max-height: 46px;
+  }
+
+  .wbk-col-conversation > .wbk-block[data-block='conversation/held'] {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  /* 展开以后：现状块、终端块、未送达块隐藏（连同它们的栏距一起让出）；对话列表让到很矮，答题卡块拿剩下的高度。
+     提醒条的面板和条分开（display: contents），条自己 sticky 贴在答题卡块底边；展开的卡片在答题卡块里滚，发送框不动 */
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='side/status'],
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='terminal'],
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='conversation/held'] {
+    display: none;
+  }
+
+  .wbk-col-conversation > .wbk-block[data-block='cards']:has(.lp-reminder-expanded:not([hidden])) {
+    flex: 5 1 0;
+    max-height: none;
+  }
+
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) > .wbk-block[data-block='conversation/timeline'] {
+    flex: 0 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* 展开时时间线里那张卡的摘要和底部的提醒条说的是同一道题，只留提醒条 */
+  .wbk-col-conversation:has(.lp-reminder-expanded:not([hidden])) .message-slot .lp-timeline-summary {
+    display: none;
+  }
+
+  .wb-cards:has(.lp-reminder-expanded:not([hidden])) > .lp-reminder {
+    display: contents;
+  }
+
+  .wb-cards:has(.lp-reminder-expanded:not([hidden])) > .lp-reminder > .lp-reminder-bar {
+    position: sticky;
+    bottom: 1px;
+  }
+
+  /* 窄屏的「待你回答」提醒条已经在发送框上方、点开就是那道题，浮动的「↓ 待你回答」跳转按钮只会盖住它，窄屏不显示 */
+  .wb-cards > .lp-jump {
+    display: none;
+  }
+}
+
+.wbk-block {
+  min-width: 0;
+}
+
+/* 窄屏底部切换（只在窄于 1024 的块式工作台里有，1024 起收进面板的分段控件，#1643）：贴在底部，三个入口等宽，可点区域不小于 44 */
+.wbk-switch {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  border-top: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.wbk-switch-btn {
+  flex: 1 1 0;
+  min-height: 44px;
+  font: inherit;
+  font-size: 15px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.wbk-switch-btn[aria-selected='true'] {
+  font-weight: 600;
+}
+
+@media (min-width: 1920px) {
+  .wbk-body {
+    gap: 32px;
+  }
+}
+
+/* 外壳外面浏览器默认的 8 像素页边会把整页顶出一屏：工作台在页上时去掉 */
+body:has(.wbk-root) {
+  margin: 0;
+}
+
+/*
+ * 矮视口（高 ≤ 700，手机上软键盘弹起后剩下的那一截高度）：整屏等高排不下，改成整页滚
+ * （#1252，诊断 S41a-diag-V4 第 10 节候选二）。工作台根不再钉住一屏（Workbench.tsx 的 useFitHeight
+ * 在这一档不再写内联高度），对话栏给一个下限（与时间线的最小高度一致），底部切换条跟着内容排在最后、
+ * 不再贴底盖住输入框。三处要一起改：只改根与栏、切换条仍 sticky 时框底仍被压掉一截；
+ * 只给主区留出切换条高度，栏仍是 0 高。
+ *
+ * 只管窄于 1280 的排法：1280 起没有底部切换条，诊断第 7 节量到 1280/1440/1920 在这一档本来就排得下
+ * （栏 55–222），把这一栏也解放成整页滚反而会让对话栏的 240 下限比它的内容矮、框落在栏的裁剪框外。
+ * 高度 > 700 的排法一律不动。
+ */
+@media (max-height: 700px) and (max-width: 1279px) {
+  .wbk-root {
+    height: auto;
+    min-height: 0;
+  }
+
+  .wbk-col-conversation {
+    min-height: 240px;
+  }
+
+  .wbk-switch {
+    position: static;
+  }
+
+  /* 收起时照 #1148 的窄屏设计只露提醒条：这一档 1024–1279 也过矮，卡片内容按 445 排时提醒条被排在块内很下面、
+     看不见也点不到（诊断第 4 节：1024–1279 一点没改，框 3 落在块的裁剪框外）。提醒条块内贴底，卡片内容在块里滚 */
+  .wbk-col-conversation > .wbk-block[data-block='cards']:has(.lp-reminder) {
+    flex: 0 0 auto;
+    min-height: 46px;
+    max-height: 46px;
+  }
+
+  .wb-cards > .lp-reminder {
+    position: sticky;
+    bottom: 1px;
+  }
+
+  .wb-cards > .lp-reminder > .lp-reminder-bar {
+    height: 46px;
+  }
+
+  /* 展开以后提醒条不再贴底压在题目上（窄屏那条 sticky 会把最后 46 像素盖在卡片内容上，
+     卡片里的「自行填写」正好落在那一块，中心点命中的是提醒条的按钮）；展开时它是内容流里的最后一段 */
+  .wb-cards:has(.lp-reminder-expanded:not([hidden])) > .lp-reminder > .lp-reminder-bar {
+    position: static;
+  }
+
+  /* 展开以后（框 3）：块要按内容长，不能还是提醒条那一行的 46。
+     原先展开态只覆盖了 max-height，min-height 与 max-height 一起把块钉在 46，展开后块仍是 46、卡片内容在块内滚。
+     这一档整页在滚（根 height: auto），块按内容取高，答题卡的「自行填写」不被块裁掉 */
+  .wbk-col-conversation > .wbk-block[data-block='cards']:has(.lp-reminder-expanded:not([hidden])) {
+    flex: 0 0 auto;
+    min-height: 240px;
+    max-height: none;
+  }
+
+  /* 卡片里的输入框获得焦点（用户正在答题）：收起态那块 46 的提醒条会压在框上，这时候块按内容长、
+     提醒条回到内容流末尾，由整页（或栏）滚动把框带进视野。与 held.css 里「编辑中」的处理同一个道理 */
+  .wbk-col-conversation > .wbk-block[data-block='cards']:has(.wb-cards textarea:focus) {
+    flex: 0 0 auto;
+    min-height: 240px;
+    max-height: none;
+  }
+
+  .wb-cards:has(textarea:focus) > .lp-reminder {
+    position: static;
+  }
+
+  .wb-cards:has(textarea:focus) > .lp-reminder > .lp-reminder-bar {
+    position: static;
+  }
+
+  /* 矮视口里提醒条就在发送框上方一行，浮动的「↓ 待你回答」跳转按钮只会盖住它（≤700 的 1024–1279 同样） */
+  .wb-cards > .lp-jump {
+    display: none;
+  }
+
+  /* 待送达块（框 8）：给它一个下限，编辑框不被时间线与发送框挤成 0 高 */
+  .wbk-col-conversation > .wbk-block[data-block='conversation/held'] {
+    flex: 0 0 auto;
+    min-height: 240px;
+  }
+}

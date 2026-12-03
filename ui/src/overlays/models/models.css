@@ -1,0 +1,37 @@
+/* 模型设置浮层的外框（#1662）：外框是 ui/Sheet.tsx 的面板，≥1024 居中浮卡（白底、24 圆角、820 宽），
+   窄于 1024 底部升起的全高面板。头部由 Sheet 画，和存储清理同一个样子；
+   外框取值和 overlays/resources/resources.css 的 .res-dialog 一样，改一处要改两处。 */
+
+.sheet.models-sheet[data-sheet-placement='float'] {
+  /* 四边贴 0 加自动外边距居中，不用 transform：面板底部升起时有 transform 过渡，换宽度时会被拖着动 */
+  inset: 0;
+  margin: auto;
+  width: min(820px, calc(100vw - 32px));
+  height: fit-content;
+  max-height: calc(100vh - 64px);
+}
+
+.sheet.models-sheet[data-sheet-placement='bottom'] {
+  top: env(safe-area-inset-top, 0px);
+}
+
+/* 内容照旧写死浅色取值（白底黑字，和换外框前一样），外框也钉在浅色取值上：
+   深色主题下 tokens 会把底色换深，黑字就读不出来了。深色暂停（方案 1.7），以后加深色时把内容换成令牌、去掉这段。 */
+.sheet.models-sheet {
+  --surface: #FFFFFF;
+  --canvas: #F6F6F4;
+  --fill: #F1F0ED;
+  --handle: #CFCDC8;
+  --ink: #141312;
+  color: var(--ink);
+}
+
+/* 每项一行（#2356）：选择器是透明的原生 select，它自己的焦点框画不出来；键盘获焦时把全站同样的 2px 黑框画在这一行上 */
+.models-job-line {
+  border-radius: 8px;
+}
+
+.models-job-line:has(select:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}

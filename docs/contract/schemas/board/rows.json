@@ -1,0 +1,891 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/board/rows.json",
+  "title": "board-rows",
+  "description": "看板工人、工单行与状态枚举数据格式说明",
+  "type": "object",
+  "$defs": {
+    "agent": {
+      "type": "object",
+      "required": [
+        "pane",
+        "name",
+        "named",
+        "worker",
+        "kind",
+        "model",
+        "title",
+        "brief",
+        "status",
+        "label",
+        "needs_you",
+        "decide",
+        "for_seconds",
+        "exact",
+        "alert",
+        "asked",
+        "detail",
+        "tab_label",
+        "waiting_background",
+        "activity",
+        "type",
+        "group"
+      ],
+      "properties": {
+        "pane": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "type": "boolean"
+        },
+        "worker": {
+          "type": "boolean"
+        },
+        "worker_issue": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "role": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "lead",
+                "worker",
+                "reviewer"
+              ]
+            },
+            "word": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": []
+        },
+        "kind": {
+          "type": "string"
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cross": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "blocked",
+            "done",
+            "working",
+            "idle",
+            "unknown"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "needs_you": {
+          "type": "boolean"
+        },
+        "decide": {
+          "type": "boolean"
+        },
+        "for_seconds": {
+          "type": "number"
+        },
+        "exact": {
+          "type": "boolean"
+        },
+        "alert": {
+          "type": "boolean"
+        },
+        "asked": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "context_used": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tab_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "agents": {
+              "type": "integer"
+            },
+            "monitors": {
+              "type": "integer"
+            },
+            "shells": {
+              "type": "integer"
+            }
+          },
+          "required": []
+        },
+        "waiting_background": {
+          "type": "integer"
+        },
+        "activity": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "tool": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "what": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_seconds": {
+              "type": [
+                "integer",
+                "number",
+                "null"
+              ]
+            },
+            "tool_running": {
+              "type": "boolean"
+            },
+            "said": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "said_seconds": {
+              "type": [
+                "integer",
+                "number",
+                "null"
+              ]
+            },
+            "read_seconds": {
+              "type": [
+                "integer",
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": []
+        },
+        "anomaly": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "bad",
+            "warn",
+            null
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "anomaly_kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "quota",
+            "command_failed",
+            "no_progress",
+            "lead_missed",
+            "context_low",
+            "stopped",
+            "rate_limit",
+            "waiting_background",
+            "waiting_command",
+            "repeat",
+            "no_tool_call",
+            "ci_failed",
+            "unattended",
+            "run_failed",
+            null
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "agent"
+        },
+        "group": {
+          "type": "string"
+        },
+        "inferred_wait": {
+          "type": "boolean"
+        },
+        "outside": {
+          "type": "boolean"
+        },
+        "quota": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "reset_at"
+          ],
+          "properties": {
+            "reset_at": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "auto": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "waiting",
+                    "sent",
+                    "failed"
+                  ]
+                },
+                "at": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "anomaly_since": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "type": "string",
+          "description": "#2615 远程 agent 所在机器在 Herdr 里的名字（board.machines 的 label）；本机行没有这个键"
+        },
+        "remote": {
+          "type": "boolean",
+          "description": "#2615 远程 agent 的行才有，恒为 true；本机行没有这个键"
+        },
+        "machine_offline": {
+          "type": "boolean",
+          "description": "#2615 所在机器最近一次没查通（state 不是 online）：行是最后一次连上时的样子"
+        },
+        "machine_last_ok_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "#2615 所在机器最近一次查通的时刻，UTC、带 Z，与 board.machines 里同一台的 last_ok_at 相同"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "#2615 按名字前缀归到的本机工作区号；未归属（只在 board.machines[*].agents 里）为 null"
+        },
+        "remote_workspace": {
+          "type": "string",
+          "description": "#2615 远程那边的工作区号，写成 <机器>/<远程工作区号>，供排查"
+        },
+        "dialog": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "#2618 远程 agent 卡在屏幕选项上（状态 blocked、可见屏上有单选对话框）时才有：后台 machines 线程每圈读一次它的可见屏，用本机领队读屏同一个 screen_dialog.parse 解析；答题经 /api/answer-dialog，pane 用这一行的 pane、tool_id 用这里的 tool_id。本机行和没卡住的远程行没有这个键",
+          "required": [
+            "tool_id",
+            "question",
+            "options"
+          ],
+          "properties": {
+            "tool_id": {
+              "type": "string",
+              "description": "screen:<16 位十六进制>，同本机领队屏幕对话框"
+            },
+            "header": {
+              "type": "string"
+            },
+            "question": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "label",
+                  "description"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "title",
+        "status",
+        "needs_you",
+        "decide",
+        "for_seconds",
+        "exact",
+        "alert",
+        "detail",
+        "group",
+        "label",
+        "repo",
+        "stage",
+        "agents",
+        "links",
+        "chain",
+        "prs",
+        "updated_seconds"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "item"
+        },
+        "id": {
+          "type": "string"
+        },
+        "number": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "corrected": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "title_src": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "need",
+            "working",
+            "idle",
+            "queued",
+            "done"
+          ]
+        },
+        "needs_you": {
+          "type": "boolean"
+        },
+        "shelved": {
+          "type": "boolean"
+        },
+        "waiting_on": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "name",
+            "pane"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "pane": {
+              "type": "string"
+            }
+          }
+        },
+        "decide": {
+          "type": "boolean"
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "已关闭",
+            "已合并",
+            "已完成",
+            "待你决定",
+            "评审中",
+            "实现中",
+            "CI 未通过",
+            "CI 运行中",
+            "待合并",
+            "PR 已开",
+            "排队中",
+            "未开始",
+            "协调中",
+            "待查看",
+            "空闲",
+            "搁置"
+          ]
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "synthetic": {
+          "type": "boolean"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "url"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "chain": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cross": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "name",
+                  "pane",
+                  "status"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "pane": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "blocked",
+                      "done",
+                      "working",
+                      "idle",
+                      "unknown"
+                    ]
+                  },
+                  "asked": {
+                    "type": "boolean"
+                  },
+                  "role": {
+                    "type": [
+                      "object",
+                      "string",
+                      "null"
+                    ],
+                    "required": [],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "lead",
+                          "worker",
+                          "reviewer"
+                        ]
+                      },
+                      "word": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "harness": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "cross": {
+                    "type": "boolean"
+                  },
+                  "waiting_background": {
+                    "type": "integer"
+                  },
+                  "quota": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "required": [
+                      "reset_at"
+                    ],
+                    "properties": {
+                      "reset_at": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "auto": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "required": [
+                          "state"
+                        ],
+                        "properties": {
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "waiting",
+                              "sent",
+                              "failed"
+                            ]
+                          },
+                          "at": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "repo": {
+          "type": "string"
+        },
+        "issue_state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "OPEN",
+            "CLOSED",
+            null
+          ]
+        },
+        "issue_closed_ago": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "prs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "number",
+              "state",
+              "ci",
+              "url",
+              "merged_ago"
+            ],
+            "properties": {
+              "number": {
+                "type": "integer"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "OPEN",
+                  "MERGED"
+                ]
+              },
+              "ci": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "pass",
+                  "fail",
+                  "pending",
+                  null
+                ]
+              },
+              "url": {
+                "type": "string"
+              },
+              "merged_ago": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "for_seconds": {
+          "type": "number"
+        },
+        "exact": {
+          "type": "boolean"
+        },
+        "alert": {
+          "type": "boolean"
+        },
+        "anomaly": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "anomaly_kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "quota",
+            "command_failed",
+            "no_progress",
+            "lead_missed",
+            "context_low",
+            "stopped",
+            "rate_limit",
+            "waiting_background",
+            "waiting_command",
+            "repeat",
+            "no_tool_call",
+            "ci_failed",
+            "unattended",
+            "run_failed",
+            null
+          ]
+        },
+        "anomaly_since": {
+          "type": "string"
+        },
+        "level": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "bad",
+            "warn",
+            null
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "updated_seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "waits_for_owner": {
+          "type": "boolean"
+        },
+        "unticketed": {
+          "type": "boolean"
+        },
+        "outside": {
+          "type": "boolean"
+        },
+        "group": {
+          "type": "string"
+        },
+        "quota": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "reset_at"
+          ],
+          "properties": {
+            "reset_at": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "auto": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "waiting",
+                    "sent",
+                    "failed"
+                  ]
+                },
+                "at": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

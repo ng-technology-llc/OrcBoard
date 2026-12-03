@@ -1,0 +1,645 @@
+/* 待你决定页面样式（ui/src/screens/inbox/inbox.css）
+ * 遵循 docs/design/inbox.md、docs/design/rules.md；排法照样稿 A（#1621 方案 2.4、#1651）：
+ * 窄于 1024 一栏，焦点卡在上、卡下白底分组列表「其余 N 个问题」；≥1024 左列清单（320–380）加右列详情（最宽 720）。
+ */
+
+.ib-page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  padding: var(--sp-4, 16px) var(--gutter, 24px);
+  color: var(--ink, #141312);
+}
+
+/* 窄于 1024：外壳已经留了 16 的上边和左右页边，这页不再另加（rules.md「间距」，同首页 #1649） */
+@media (max-width: 1023px) {
+  .ib-page {
+    padding-top: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  /* 点名一项或点清单行时滚到组标题，停在页头底下 16，和一打开时的距离一样（#2454） */
+  .ib-page > [data-inbox-group-title] {
+    scroll-margin-top: var(--sp-4, 16px);
+  }
+}
+
+.ib-head {
+  margin-bottom: var(--sp-6, 24px);
+}
+
+/* 宽屏页头（#1952，样稿 A）：页头在左栏（清单栏）上方，宽度和清单栏一样（页面根是和两栏同样的网格，
+   页头占第一列），左右内边距 8；两栏的容器 display:contents，清单栏和详情栏都落在页头下面那一行，顶齐平。
+   外壳主区已经留了 16 的上边距，所以这一页宽屏不再加上边距 */
+.ib-page[data-inbox-layout="2-col"] {
+  display: grid;
+  grid-template-columns: minmax(320px, 380px) minmax(0, 720px);
+  grid-template-areas:
+    "head ."
+    "list detail";
+  column-gap: var(--sp-6, 24px);
+  align-items: start;
+  justify-content: start;
+  padding-top: 0;
+}
+
+.ib-page[data-inbox-layout="2-col"] > .ib-head {
+  grid-area: head;
+  min-width: 0;
+  padding: 0 8px;
+  margin-bottom: var(--sp-3, 12px);
+}
+
+.ib-sub {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  margin: 0;
+  line-height: var(--lh-meta, 1.5);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+/* 焦点卡片区域：外层只留间距，不画框、不铺底（P7）。 */
+.ib-focus {
+  margin-bottom: var(--sp-4, 16px);
+  max-width: 100%;
+  box-sizing: border-box;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+/* 焦点卡是一张白卡（24 圆角、内边距 20、--shadow-card），不画红色左线；题目是全屏唯一的 28px 大字。
+   和首页焦点卡同一外框（#1649）；答题卡整体的新样子归 #1637，这里只管外框和题目字号 */
+.ib-focus__card {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 720px;
+  padding: var(--sp-5, 20px);
+  border-radius: var(--r-card, 24px);
+  background: var(--surface, #FFFFFF);
+  box-shadow: var(--shadow-card);
+}
+
+/* 卡里的答题卡、待你操作卡不再是一张卡：底、阴影都交给外层白卡（#1760） */
+.ib-focus__card .ask-card,
+.ib-focus__card .action-card {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border-left: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ib-focus__card .ask-title {
+  font-size: var(--fs-display, 28px);
+  line-height: var(--lh-display, 1.28);
+  font-weight: var(--w-strong, 600);
+  max-width: var(--measure-display, 24em);
+}
+
+/* 清单（#1651）：白底分组列表（surfaces.css 的 .group / .group-row），行与行之间不画线。
+   每行标题最多两行，第二行「● 项目 · 已等待多久」15 灰；记号带颜色，状态词只在 aria-label 里 */
+.ib-rest {
+  margin-bottom: var(--sp-6, 24px);
+  min-width: 0;
+}
+
+/* 段标题「其余 N 个问题」：17 加粗，在列表外上方（.group-title），卡和它之间 24 */
+.ib-rest-h {
+  margin-top: var(--sp-6, 24px);
+}
+
+/* 窄屏焦点卡上方的组标题「待你决定 N」（#2349） */
+.ib-focus-h {
+  margin-top: 0;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+/* 宽屏清单（样稿 A）：容器内边距 8，行是 16 圆角的块，选中行 --fill-2 底、标题加粗 */
+.ib-columns--2 .ib-list-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 窄屏清单与末尾折叠共享一个白块（#2349）：外层 .ib-list-group.group 画白底、24 圆角、阴影，内层去掉重复白块和隔距 */
+.ib-columns--1 .ib-list-group {
+  margin-bottom: var(--sp-6, 24px);
+}
+
+.ib-columns--1 .ib-list-group:empty {
+  display: none;
+}
+
+.ib-columns--1 .ib-rest {
+  margin-bottom: 0;
+}
+
+/* 卡底已经有 16 下边距，这里补 8 让「其余 N 个问题」和焦点卡间隔 24，段标题留在白块外上方 */
+.ib-columns--1 .ib-rest-h {
+  margin-top: var(--sp-2, 8px);
+}
+
+.ib-columns--1 .ib-rest-list {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.ib-columns--2 .ib-rest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-2, 8px);
+}
+
+.ib-columns--2 .ib-rest-row {
+  border-radius: var(--r-control, 16px);
+  padding: 10px 14px;
+}
+
+.ib-rest-item {
+  margin: 0;
+  padding: 0;
+}
+
+.ib-rest-row {
+  align-items: center;
+  font: inherit;
+}
+
+/* 点过「已处理」的行（#2089）：行本身照旧能点开，行尾是「撤销」，至少 44 高好点 */
+.ib-rest-item--handled {
+  display: flex;
+  align-items: center;
+}
+
+.ib-rest-item--handled .ib-rest-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ib-rest-item--handled .ib-what {
+  color: var(--ink-2, #4D4943);
+}
+
+.ib-rest-undo {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--sp-3, 12px);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  cursor: pointer;
+}
+
+.ib-rest-undo:hover {
+  color: var(--ink, #141312);
+}
+
+.ib-rest-row .ib-what {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
+.ib-rest-row[aria-current="true"] {
+  background: var(--fill-2, #EEEDEA);
+}
+
+.ib-rest-row[aria-current="true"] .ib-what {
+  font-weight: var(--w-strong, 600);
+}
+
+.ib-rest-body {
+  gap: 3px;
+}
+
+/* 行尾的「›」：说明这一行点开会换到那一项 */
+.ib-rest-go {
+  font-size: var(--fs-title, 20px);
+  line-height: 1;
+}
+
+/* 状态记号（● 待你回答、● 待办、▲ 送达异常）：颜色同左栏，词在 aria-label 里 */
+.ib-st {
+  font-weight: var(--w-strong, 600);
+}
+
+.ib-st--red {
+  color: var(--red, #BE2A14);
+}
+
+.ib-st--amber {
+  color: var(--amber, #855F00);
+}
+
+/* 悬停只换底色；键盘聚焦另给焦点框（.group-row:focus-visible 画在行里），不能只靠底色 */
+.ib-rest-row:hover {
+  background: var(--fill, #F1F0ED);
+}
+
+.ib-rest-row[aria-current="true"]:hover {
+  background: var(--fill-2, #EEEDEA);
+}
+
+.ib-what {
+  font-size: var(--fs-body, 17px);
+  color: var(--ink, #141312);
+  line-height: var(--lh-body, 1.6);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.ib-rest-meta {
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4D4943);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+/* 折叠入口（#1652）：整行可点、至少 44 高，正文 17 加粗，后面是 15 灰的数和 ▸／▾；不画上边线。
+   和「已回答」「不回答」两行（parts/list 的 .grouped-list__fold-row）长得一样 */
+.ib-fold {
+  min-width: 0;
+}
+
+.ib-fold-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--hit, 44px);
+  margin: 0;
+  padding: 0 var(--sp-4, 16px);
+  border: 0;
+  background: transparent;
+  color: var(--ink, #141312);
+  font: inherit;
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ib-fold-row:focus-visible {
+  outline: 2px solid var(--ink, #141312);
+  outline-offset: -2px;
+}
+
+.ib-fold-mark {
+  margin-right: var(--sp-2, 8px);
+}
+
+.ib-fold-title {
+  font-weight: var(--w-strong, 600);
+}
+
+.ib-fold-count {
+  margin: 0 var(--sp-2, 8px);
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+}
+
+.ib-fold-arrow {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+}
+
+/* 没有数的入口（领队简报、领队最近一条）：▸ 和段名之间也空 8 */
+.ib-fold-title + .ib-fold-arrow {
+  margin-left: var(--sp-2, 8px);
+}
+
+/* 清单末尾的几行折起：已回答、不回答（AnsweredSection）、待查看、搁置，一行接一行，和清单隔 24 */
+.ib-tail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-bottom: var(--sp-6, 24px);
+}
+
+.ib-tail .grouped-list__group {
+  margin-bottom: 0;
+}
+
+.ib-tail .grouped-list__fold-row,
+.ib-tail .grouped-list__group-header {
+  box-sizing: border-box;
+  padding: 0 var(--sp-4, 16px);
+}
+
+.ib-tail .grouped-list__items {
+  padding: 0 var(--sp-4, 16px);
+}
+
+/* 窄屏白块内的末尾折起：整块 0 下边距（由外层 .ib-list-group 留 24），▸/▾ 靠右，行间不画线，待查看列表不套第二层白块 */
+.ib-columns--1 .ib-tail {
+  margin-bottom: 0;
+}
+
+.ib-columns--1 .ib-tail .ib-fold-arrow,
+.ib-columns--1 .ib-tail .grouped-list__fold-arrow {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.ib-columns--1 .ib-tail .list-row {
+  border-bottom: 0;
+}
+
+.ib-columns--1 .ib-tail .ib-glance-list {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  margin-bottom: 0;
+}
+
+/* 手机没有「其余」那块时末尾几行并成焦点卡的最后几行（#2395，同首页 #2348）：排在卡里「领队最近一条」下面，
+   和卡里的字对齐（卡自己有 20 内边距，行不再缩进 16），沿用上面窄屏末尾行的样子 */
+.ib-tail--in-card {
+  margin-top: 0;
+}
+
+.ib-tail--in-card .ib-fold-row,
+.ib-tail--in-card .grouped-list__fold-row,
+.ib-tail--in-card .grouped-list__group-header,
+.ib-tail--in-card .grouped-list__items,
+.ib-tail--in-card .ib-glance-sub,
+.ib-tail--in-card .ib-shelf {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* 待查看：记号、段名和数是蓝色（B-part-counts-143），行不是；展开后是白底分组列表里的普通行，
+   行不铺底、不画圆角，第一行项目名（一行，过长省略）、第二行领队的话（最多两行）（#1544） */
+.ib-glance .ib-fold-mark,
+.ib-glance .ib-fold-title,
+.ib-glance-count {
+  color: var(--glance-ink, var(--blue, #1A5CB0));
+}
+
+.ib-glance-count {
+  font-weight: var(--w-strong, 600);
+}
+
+.ib-glance-sub {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  margin: 0 0 var(--sp-2, 8px) 0;
+  padding: 0 var(--sp-4, 16px);
+}
+
+.ib-glance-list {
+  margin-bottom: var(--sp-3, 12px);
+}
+
+.ib-glance-row {
+  cursor: pointer;
+}
+
+.ib-glance-main {
+  gap: 3px;
+}
+
+.ib-glance-proj {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-body, 17px);
+  line-height: 1.4;
+  color: var(--ink, #141312);
+}
+
+.ib-glance-what {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4D4943);
+  overflow-wrap: anywhere;
+}
+
+/* 待查看区域内不得有任何红色 */
+.ib-glance,
+.ib-glance * {
+  --red: var(--ink, #141312);
+}
+
+/* 搁置展开后的那句说明：B-inbox-028 不标红 */
+.ib-shelf {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  margin: 0 0 var(--sp-2, 8px) 0;
+  padding: 0 var(--sp-4, 16px);
+  line-height: var(--lh-meta, 1.5);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+/* 卡里的两个折叠入口（#1652）：「领队简报 ▸」「领队最近一条 ▸」，和卡里的字对齐；展开后是卡里的淡底块 */
+.ib-card-folds {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: var(--sp-3, 12px);
+}
+
+.ib-card-folds .ib-fold-row {
+  padding: 0;
+}
+
+.ib-card-folds .ib-fold-body {
+  box-sizing: border-box;
+  min-width: 0;
+  margin-bottom: var(--sp-2, 8px);
+  padding: var(--sp-3, 12px) var(--sp-4, 16px);
+  border-radius: var(--r-control, 16px);
+  background: var(--canvas, #F6F6F4);
+}
+
+/* 没送到的话那张卡自己没有「查看对话 ›」，补在卡底（同答题卡卡底的写法） */
+.ib-chat-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-end;
+  min-height: var(--hit, 44px);
+  padding: 0 var(--sp-2, 8px);
+  color: var(--blue, #1A5CB0);
+  font-size: var(--fs-meta, 15px);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* 领队最近一条：B-inbox-013 */
+.ib-source {
+  box-sizing: border-box;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.ib-source-who {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  margin: 0 0 var(--sp-2, 8px) 0;
+  overflow-wrap: anywhere;
+}
+
+/* B-inbox-022: 32 字符的领队名在窄屏整段写出，不截断（长到一行放不下就换行） */
+.ib-source-lead {
+  font-family: var(--mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-overflow: clip;
+}
+
+.ib-source-body {
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.6);
+  color: var(--ink, #141312);
+  margin-bottom: var(--sp-2, 8px);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.ib-source-empty {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+  margin: 0;
+}
+
+.ib-source-fold summary {
+  cursor: pointer;
+  color: var(--blue, #1A5CB0);
+  font-size: var(--fs-meta, 15px);
+  min-height: var(--hit, 44px);
+  display: inline-flex;
+  align-items: center;
+}
+
+.ib-source-fold[open] .ib-fold-closed {
+  display: none;
+}
+
+.ib-source-fold:not([open]) .ib-fold-open {
+  display: none;
+}
+
+/* 「打开完整对话」按钮：原先没设字号，用浏览器默认按钮字号（13.33px），改成和正文一样。
+   颜色也自己定：不给颜色时用的是浏览器对原生按钮的默认配色，那套配色随内核和系统变（#1160）。
+   按设计规范的文字操作：--ink-2，悬停 --ink，不铺底、不画框。 */
+.ib-source-open {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2, #4D4943);
+  font: inherit;
+  font-size: var(--fs-body, 17px);
+  cursor: pointer;
+}
+
+.ib-source-open:hover,
+.ib-source-open:focus-visible {
+  color: var(--ink, #141312);
+}
+
+.ib-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: var(--sp-2, 8px) var(--sp-4, 16px);
+  background: transparent;
+  border: 1px solid var(--rule-strong, #C9C5BC);
+  border-radius: var(--radius, 8px);
+  color: var(--ink, #141312);
+  font-size: var(--fs-body, 17px);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.ib-go:hover,
+.ib-go:focus-visible {
+  background: var(--sel, #E8E6E0);
+  outline: none;
+}
+
+/* 通用交互目标高度保底：B-inbox-023、B-inbox-024 */
+.ib-page button,
+.ib-page a,
+.ib-page [data-inbox-pick],
+.ib-page [role="button"] {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+/* 排法（#1651）：一栏和两栏是同一棵树。
+   两栏：左列清单 320–380、右列详情最宽 720，栏距 24；再宽也只有这两栏。
+   一栏：两列都 display:contents 拆成一串，顺序是焦点卡、其余清单，最后是几行折起（已回答、不回答、待查看、搁置） */
+.ib-columns {
+  width: 100%;
+  min-width: 0;
+}
+
+.ib-columns--2 {
+  display: contents;
+}
+
+.ib-columns--2 > .ib-col-list {
+  grid-area: list;
+}
+
+.ib-columns--2 > .ib-col-detail {
+  grid-area: detail;
+}
+
+.ib-columns--2 > .ib-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ib-columns--1 {
+  display: flex;
+  flex-direction: column;
+}
+
+.ib-columns--1 > .ib-col {
+  display: contents;
+}
+
+.ib-card-brief {
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  color: var(--ink, #141312);
+  overflow-wrap: break-word;
+}
+
+
+/* 键盘弹起时页面要留得出滚动的余量，焦点的答题卡才能被带进键盘上方（#1567） */
+html.kb-bench .ib-page {
+  padding-bottom: var(--vv-h, 100vh);
+}
+
+/* 焦点卡排在页面最上面（#1651）：可视区域平移以后卡底离附件栏还空一截，滚动位置已经是 0、往回滚不动。
+   剩下的空白由 keepAboveKeyboard 写进宿主（.ib-focus）上的 --kb-drop，用文档流 margin-top 让整块焦点区一起下移（#1704、#2528） */
+html.kb-bench .ib-page .ib-focus {
+  margin-top: var(--kb-drop, 0px);
+}

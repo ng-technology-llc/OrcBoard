@@ -1,0 +1,1262 @@
+/**
+ * 首页样式表
+ * 
+ * 规范：依据 docs/design/home.md、ux-design-v3.md。
+ * - 最小字号 15px，大标题 26-34px；
+ * - 全屏仅待办标签为红字，其余均无红字；
+ * - 正文对比度 >= 7:1，其余对比度 >= 4.5:1；
+ * - 点击热区 >= 44x44px；
+ * - 无横向滚动条。
+ */
+
+.home-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100%;
+  padding: 24px 32px 64px;
+  box-sizing: border-box;
+  /* 页面底是 --canvas，内容放在白卡和白底分组列表里浮在上面（rules.md「分区手段」） */
+  background-color: var(--canvas, #F6F6F4);
+  color: var(--ink, #111111);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* 窄于 1024：外壳已经留了 16 的页边，首页不再另加左右边，卡离屏边 16（rules.md「间距」） */
+@media (max-width: 1023px) {
+  .home-page {
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+/* 宽屏（≥1024）：页头顶离窗口顶 16 = 外壳主区上内边距，首页自己不再另加上边距；页头到第一块 20（#1951） */
+@media (min-width: 1024px) {
+  .home-page {
+    padding-top: 0;
+  }
+}
+
+.home-page-head {
+  margin-bottom: 20px;
+}
+
+/* 容器与分栏（#1650）：窄于 1280 一栏，卡下 16 是那组可点的行；≥1280 主列（最宽 720）加右列（320–384），
+   不再分三栏、四栏；≥1920 两列整组居中，两边留白（rules.md「断点」） */
+.home-container {
+  display: flex;
+  gap: var(--sp-7, 32px);
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.home-main {
+  flex: 999 1 480px;
+  max-width: 720px;
+  min-width: 0;
+}
+
+.home-aside {
+  flex: 1 1 320px;
+  min-width: 320px;
+  max-width: 384px;
+}
+
+/* 两栏档先保主栏（B-home-127）：外壳侧栏卡 16 + 264 + 外壳主区页边 2×16（#1633）+ 栏距 32 + 次栏 296
+   在 1280 正好占满，主栏 640（本页不另留页边）。1380 起页边回到 32、次栏回到 320，主栏仍不低于 640。 */
+.home-layout--two .home-main {
+  min-width: 640px;
+}
+
+.home-layout--two.home-page {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.home-layout--two .home-aside {
+  min-width: 296px;
+}
+
+@media (min-width: 1380px) {
+  .home-layout--two .home-aside {
+    min-width: 320px;
+  }
+  .home-layout--two.home-page {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+}
+
+/* 两栏时右列第一块顶和主栏页头下第一块顶齐平：让出页头 64 + 页头到第一块 20（样稿 A 的 padding-top:84px） */
+.home-layout--two .home-aside {
+  padding-top: 84px;
+  box-sizing: border-box;
+}
+
+.home-layout--two .home-container {
+  justify-content: center;
+  max-width: calc(720px + var(--sp-7, 32px) + 384px);
+  margin: 0 auto;
+}
+
+.home-layout--single .home-container {
+  flex-direction: column;
+  gap: var(--sp-4, 16px);
+}
+
+.home-layout--single .home-main,
+.home-layout--single .home-aside {
+  flex: none;
+  min-width: 0;
+  max-width: 720px;
+  width: 100%;
+}
+
+/* 右列：「上次查看之后」和下面那组行之间留 24 */
+.home-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6, 24px);
+}
+
+/* 卡下那组可点的行（HomeRows）：白底分组列表，行与行之间不画线；一行都没有时不画空卡 */
+.home-rows:empty {
+  display: none;
+}
+
+.home-row {
+  list-style: none;
+}
+
+.home-row__btn {
+  font-size: var(--fs-body, 17px);
+  line-height: 1.4;
+  font-weight: var(--w-normal, 400);
+  color: var(--ink, #141312);
+  text-align: left;
+  cursor: pointer;
+}
+
+.home-row__label {
+  overflow-wrap: anywhere;
+}
+
+/* 行尾 ▸／▾ 照折叠入口的大小：20 再放大 1.4 倍（rules.md「折叠入口」，#1546）。
+   放大用 transform，字号仍是 20：全屏唯一的 28 大字留给第一焦点的标题 */
+.home-row__arrow,
+.home-fold-arrow {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-title, 20px);
+  line-height: 1;
+  color: var(--ink-2, #4D4943);
+  transform: scale(1.4);
+  transform-origin: right center;
+}
+
+/* 展开后的内容在这一行下面；底下留 24，末尾折起的一行和下一行分开（#1546） */
+.home-row__body {
+  padding: 0 var(--sp-4, 16px) var(--sp-6, 24px);
+}
+
+/* 存储清理那一行：点了开存储清理，行尾是 › 不是 ▸ */
+.home-res-line .group-row__main {
+  gap: 2px;
+}
+
+/* 焦点卡片：全屏唯一红字与 Display 大字（#1649）。
+   一张白卡（24 圆角、内边距 20、--shadow-card），不画红色左线；题目是全屏唯一的 28px 大字。
+   答题卡整体的新样子归 #1637，这里只管首页焦点卡的外框和题目字号。 */
+.home-focus {
+  margin-bottom: var(--sp-4, 16px);
+}
+
+.home-focus__card,
+.home-focus__act {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 720px;
+  padding: var(--sp-5, 20px);
+  border-radius: var(--r-card, 24px);
+  background: var(--surface, #FFFFFF);
+  box-shadow: var(--shadow-card);
+}
+
+/* 卡里的答题卡不再是一张卡：底、阴影都交给外层白卡，否则内层阴影在外层圆角里描出一圈边（#1760） */
+.home-focus__card .ask-card {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border-left: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.home-focus__card .ask-title {
+  font-size: var(--fs-display, 28px);
+  line-height: var(--lh-display, 1.28);
+  font-weight: var(--w-strong, 600);
+  max-width: var(--measure-display, 24em);
+}
+
+.home-hero {
+  font-size: var(--fs-display, 28px);
+  line-height: var(--lh-display, 1.28);
+  font-weight: var(--w-strong, 600);
+  margin: 12px 0 16px;
+  color: var(--ink, #111111);
+  word-break: break-word;
+}
+
+.home-need {
+  display: inline-block;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--red, #cf222e);
+  margin-bottom: 8px;
+}
+
+/* 断线时红字收回为灰色 */
+[data-disconnected="true"] .home-need,
+[data-disconnected="true"] .ask-card__need {
+  color: var(--ink-2, #4D4943) !important;
+}
+
+.home-now,
+.home-next {
+  font-size: 17px;
+  color: var(--ink-2, #4D4943);
+  margin: 8px 0;
+}
+
+.home-count {
+  margin-top: var(--sp-3, 12px);
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+}
+
+.home-count__main {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  margin: 0;
+}
+
+.home-count__extra {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  margin: 4px 0 0;
+}
+
+/* 待操作操作按键 */
+.home-act-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.home-done {
+  min-height: var(--hit, 44px);
+  min-width: 88px;
+  padding: 0 var(--sp-5, 20px);
+  background-color: var(--ink, #141312);
+  color: var(--on-ink, #FFFFFF);
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  font-size: var(--fs-meta, 15px);
+  font-weight: var(--w-strong, 600);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.home-done:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 领队的「操作」要求、发件箱里不确定的话：处理按钮留在待你决定页，首页只给一个入口（#1221） */
+.home-done--link {
+  min-width: 0;
+  padding: 8px 20px;
+  background-color: transparent;
+  color: var(--blue, #1A5CB0);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+.home-done--link:hover {
+  text-decoration: underline;
+}
+
+.home-chat {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 16px;
+  color: var(--blue, #1A5CB0);
+  font-size: 15px;
+  font-weight: 500;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.home-chat:hover {
+  text-decoration: underline;
+}
+
+.home-act__error {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  margin-top: 8px;
+}
+
+/* 其余项（#1649）：卡下 16。手机并进第一张卡作为最后一行，和上面按钮留 12、不画分隔线（#2348）；
+   宽屏是段名加一组白底分组列表（露 3 行，末行「全部 N 项 ›」）。行与行之间不画线 */
+.home-rest {
+  max-width: 720px;
+  margin-top: var(--sp-4, 16px);
+}
+
+.home-rest--in-card {
+  margin: var(--sp-3, 12px) calc(-1 * var(--sp-1, 4px)) calc(-1 * var(--sp-2, 8px));
+}
+
+.home-rest--in-card .home-rest-one {
+  padding: 10px var(--sp-1, 4px);
+  border-radius: var(--r-control, 16px);
+}
+
+.home-rest--in-card .home-rest-one .group-row__end {
+  font-size: var(--fs-title, 20px);
+  line-height: 1;
+}
+
+/* 窄屏（<1024）三块的组标题：17 加粗、白块外左上方（#2348）；width: fit-content 让 B-home-034 按盒子宽量字数时不超 40 */
+.home-group-title {
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.home-catchup__group-title {
+  margin-top: var(--sp-6, 24px);
+}
+
+.home-group-title + .home-catchup {
+  margin-top: 0;
+}
+
+@media (max-width: 1023px) {
+  .home-layout--single .home-container {
+    gap: var(--sp-6, 24px);
+  }
+
+  .home-todo .home-focus {
+    margin-bottom: 0;
+  }
+
+  .home-todo__title {
+    margin-top: -28px;
+  }
+
+  /* 开启通知这一行在前面时，待办区不是页头下第一块，不再上收 28px（#2584） */
+  .home-push + .home-todo .home-todo__title {
+    margin-top: 0;
+  }
+}
+
+.home-rest-h {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600);
+  margin: var(--sp-6, 24px) 0 var(--sp-2, 8px);
+  padding: 0 var(--sp-4, 16px);
+  color: var(--ink, #111111);
+}
+
+.home-rest-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.home-rest-row:hover .home-rest-title {
+  color: var(--blue, #1A5CB0);
+}
+
+/* 只放题目标题：不带正文和选项；超长题目最多两行，再长就省略 */
+.home-rest-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: var(--w-normal, 400);
+  color: var(--ink, #111111);
+}
+
+.home-rest-meta {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  margin-top: 2px;
+}
+
+/* 「全部 N 项 ›」是灰字操作，不用蓝、不画下划线（#1548） */
+.home-more,
+.home-more:hover {
+  color: var(--ink-2, #4D4943);
+  font-size: var(--fs-meta, 15px);
+  text-decoration: none;
+}
+
+
+.home-fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 0;
+  background: none;
+  border: none;
+  font-size: 17px;
+  color: var(--ink, #111111);
+  cursor: pointer;
+  text-align: left;
+}
+
+.home-fold-mark {
+  font-size: 15px;
+}
+
+/* 展开的非工作中工人列表：最高半个视口，超出部分在列表里滚（B-home-208） */
+.home-worker-places .home-fold-content {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+/* 折起的一行是清单的「段」这一层：17px 加粗（docs/design/rules.md「清单四层」） */
+.home-fold-title {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #111111);
+}
+
+
+.home-confirmed-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+/* 平静状态 */
+.home-calm-note {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  margin-bottom: 12px;
+}
+
+/* 没有待办时第二级是第一焦点（rules.md「红 → 蓝 → 黑」）：无人处理的异常（#1537），没有异常时是领队新回复（#1649）。
+   一张白卡，标题 display 大字；不再画左线（rules.md「分区手段」第 4 条） */
+.home-calm-anoms,
+.home-calm-replies {
+  box-sizing: border-box;
+  max-width: 720px;
+  margin-bottom: var(--sp-6, 24px);
+  padding: var(--sp-5, 20px);
+  border-radius: var(--r-card, 24px);
+  background: var(--surface, #FFFFFF);
+  box-shadow: var(--shadow-card);
+}
+
+.home-calm-replies__list,
+.home-calm-anoms__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.home-calm-anoms:focus {
+  outline: none;
+}
+
+.home-calm-anoms__title {
+  font-size: var(--fs-display, 30px);
+  line-height: var(--lh-display, 1.3);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #111111);
+  max-width: var(--measure-display, 24em);
+  margin: 0 0 var(--sp-3, 12px);
+  word-break: break-word;
+}
+
+/* 同一时刻主栏只有这一处大字：工人数降到 title 字号（rules.md 字的角色表） */
+.home-calm-count {
+  font-size: var(--fs-title, 22px);
+  line-height: 1.4;
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #111111);
+  margin: 0;
+}
+
+/* 第一次看板还没回来时主栏只写这一行（#1529），不画空状态 */
+.home-loading {
+  margin: 0;
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+}
+
+.home-calm-sub {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  margin-top: 8px;
+}
+
+.home-calm-groups {
+  margin-top: 32px;
+}
+
+.home-calm-group {
+  margin-bottom: 24px;
+}
+
+.home-calm-proj {
+  font-size: var(--fs-body, 17px);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #111111);
+  margin-bottom: 8px;
+}
+
+.home-calm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.home-calm-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line, #d0d7de);
+  font-size: 15px;
+}
+
+.home-calm-item__who {
+  font-family: var(--font-mono, monospace);
+  font-weight: var(--w-normal, 400);
+  color: var(--ink, #111111);
+}
+
+.home-calm-item__meta {
+  color: var(--ink-2, #4D4943);
+}
+
+.home-calm-item__step {
+  color: var(--ink, #111111);
+}
+
+/* 卡下那组行展开后的各块 */
+/* 「进行中」末段折起的几行（段）之间留 12（rules.md 清单四层：卡里各块之间 12） */
+.home-fold-sec + .home-fold-sec {
+  margin-top: var(--sp-3, 12px);
+}
+
+.home-sec__head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  /* 段标题到第一项 8（清单留白规则，polish-2026-11 P6） */
+  margin-bottom: var(--sp-2, 8px);
+}
+
+/* 区名：20 加粗，在卡外上方（rules.md 清单四层；宽屏右列的「上次查看之后」） */
+.home-sec__head {
+  padding: 0 var(--sp-1, 4px);
+}
+
+.home-sec__title {
+  font-size: var(--fs-title, 20px);
+  line-height: var(--lh-title, 1.25);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink, #111111);
+  margin: 0;
+}
+
+.home-sec__meta {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+}
+
+.home-sec__empty {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  padding: 8px 0;
+  margin: 0;
+  /* 右栏正文每行不超过 40 字（B-home-034）：空段落不随整栏撑宽 */
+  max-width: 40em;
+}
+
+/* 项：分组列表的一行，上下 10；行与行之间不画线（rules.md 清单四层、分区手段第 4 条） */
+.home-item {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 0;
+  font-size: 15px;
+}
+
+/* 宽屏右列「上次查看之后」：一组白底分组列表，项左右 16 */
+.home-since__done-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.home-since__done-list.group {
+  padding: 6px 0;
+}
+
+.home-since__done-list.group > .home-item,
+.home-since__done-list.group > li > .home-fold-btn {
+  padding-left: var(--sp-4, 16px);
+  padding-right: var(--sp-4, 16px);
+}
+
+.home-since__from {
+  margin: 0;
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4D4943);
+}
+
+.home-anoms__list,
+.home-since__reply-list,
+.home-doing__list,
+.home-workers__list,
+.home-fold-content {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.home-item__title {
+  font-size: 17px;
+  font-weight: var(--w-normal, 400);
+  color: var(--ink, #111111);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.home-item__sub {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  margin-top: 4px;
+  margin-left: 16px; /* 明细缩进 16（rules.md 清单四层：明细 15px 缩进 16） */
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.home-item__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.home-item__link {
+  text-decoration: none;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+}
+
+.home-item__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+}
+
+.home-item__text {
+  font-size: 15px;
+  color: var(--ink, #111111);
+  margin-top: 4px;
+}
+
+/* 状态记号与颜色 */
+.home-mark {
+  font-weight: bold;
+}
+
+.home-mark--green {
+  color: var(--green, #1a7f37);
+}
+
+.home-mark--amber {
+  color: var(--amber, #9a6700);
+}
+
+.home-mark--gray {
+  color: var(--ink-2, #4D4943);
+}
+
+.home-mark--blue {
+  color: var(--blue, #1A5CB0);
+}
+
+.home-tag--blue {
+  color: var(--blue, #0969da);
+  font-size: var(--fs-meta, 15px);
+  font-weight: 600;
+}
+
+.home-link-btn {
+  background: none;
+  border: none;
+  color: var(--blue, #1A5CB0);
+  font-size: 15px;
+  cursor: pointer;
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+}
+
+.home-link-btn:hover {
+  text-decoration: underline;
+}
+
+/* 折叠入口（rules.md「折叠入口」）：整行可点 ≥44×44，正文字，行尾 .home-fold-arrow 20px×1.4 右对齐 */
+.home-fold-btn {
+  background: none;
+  border: none;
+  color: var(--ink, #111111);
+  font-size: 17px;
+  font-weight: 400;
+  cursor: pointer;
+  min-width: 44px;
+  min-height: 44px;
+  width: 100%;
+  padding: 8px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.home-fold-btn:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+
+.home-ask-pending {
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 工人项 */
+.home-worker-btn {
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 8px 0;
+  min-height: 44px;
+  cursor: pointer;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+}
+
+.home-worker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+
+/* 工人名只用等宽字、不加粗（清单四层）；名字不在中间断行（polish-2026-11 P6） */
+.home-worker-name {
+  font-family: var(--font-mono, monospace);
+  font-weight: var(--w-normal, 400);
+  font-size: 15px;
+  color: var(--ink, #111111);
+  white-space: nowrap;
+}
+
+.home-worker-meta {
+  min-width: 0;
+  font-size: 15px;
+  color: var(--ink-2, #4D4943);
+}
+
+/* 第二行按段换行（#1546）：「项目」「· 时长」「· 模型」各是一段，放不下时整段挪到下一行，不在段中间断开 */
+.home-worker-seg {
+  display: inline-block;
+  max-width: 100%;
+}
+
+/* 模型名在别处一律 nowrap（tags.css 的 .mdl，标签要保持一行）。工人行这一处例外：
+   窄屏（390）里「Claude 5.5 Opus Extra Long Name」不折行就把工人块撑宽 5px（B-overview-138）。
+   1440 及更宽处这一行的宽度放得下这位模型的整名，换成可折行后几何不变。 */
+.home-worker-meta .mdl {
+  white-space: normal;
+  /* 名称里没有空格时（比如一个很长的型号串）也要能在窄盒里断开，不只靠空格折行 */
+  overflow-wrap: anywhere;
+}
+
+.home-worker-step {
+  font-size: 15px;
+  color: var(--ink, #111111);
+  margin-top: 4px;
+}
+
+/* 隐藏底部工人状态栏 */
+#workerStrip {
+  display: none !important;
+}
+
+/* 行上「进行中」「工人」前面的 ✻：黑字，不转（rules.md 状态五档：清单里的 ✻ 不转） */
+.home-row__mark {
+  font-weight: var(--w-normal, 400);
+  color: var(--ink, #141312);
+}
+
+/* 首页简报块（#2202 / #2270）：焦点卡或平静状态下方，白卡、令牌配色、字号 ≥ 15px、字重 400/600、断线变灰不可点 */
+.home-catchup {
+  max-width: 720px;
+  margin-top: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.home-catchup__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.home-catchup__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--r-pill);
+}
+
+.home-catchup__dot--problem {
+  background: var(--amber);
+}
+
+.home-catchup__dot--attention {
+  background: var(--red);
+}
+
+.home-catchup__dot--ok {
+  background: var(--green);
+}
+
+.home-catchup__tier {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+
+.home-catchup__summary {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: var(--w-strong);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.home-catchup__since {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-normal);
+  color: var(--ink-2);
+}
+
+.home-catchup__compact-head {
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-normal);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.home-catchup__compact-lead {
+  font-weight: var(--w-strong);
+}
+
+.home-catchup__compact-lead--attention {
+  color: var(--red);
+}
+
+.home-catchup__compact-lead--problem {
+  color: var(--amber);
+}
+
+.home-catchup__compact-lead--doing {
+  color: var(--ink);
+}
+
+.home-catchup__compact-lead--done {
+  color: var(--green);
+}
+
+.home-catchup__compact-lead--ok {
+  color: var(--ink-2);
+  font-weight: var(--w-normal);
+}
+
+.home-catchup__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-top: var(--sp-4);
+}
+
+.home-catchup__proj {
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-strong);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.home-catchup__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.home-catchup__item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.home-catchup__link {
+  display: block;
+  min-height: var(--hit);
+  min-width: var(--hit);
+  padding: var(--sp-2) var(--sp-3);
+  margin: 0 calc(var(--sp-3) * -1);
+  border-radius: var(--r-control);
+  box-sizing: border-box;
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.home-catchup__link:hover,
+.home-catchup__link:active {
+  background: var(--canvas);
+  text-decoration: none;
+}
+
+.home-catchup__link--disabled {
+  pointer-events: none;
+  cursor: default;
+  color: var(--ink-2);
+}
+
+.home-catchup__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.home-catchup__label {
+  flex: none;
+  box-sizing: border-box;
+  min-width: calc(5em + var(--sp-3));
+  display: inline-flex;
+  align-items: baseline;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-strong);
+  white-space: nowrap;
+}
+
+.home-catchup__label--wait {
+  color: var(--red);
+}
+
+.home-catchup__label--doing {
+  color: var(--ink);
+}
+
+.home-catchup__label--done {
+  color: var(--green);
+}
+
+.home-catchup__label--inline {
+  min-width: 0;
+}
+
+.home-catchup__title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-normal);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.home-catchup__meta {
+  flex: none;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-normal);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.home-catchup__detail {
+  margin-top: var(--sp-1);
+  padding-left: calc(5em + var(--sp-3) + var(--sp-3));
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-normal);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.home-catchup__detail .home-catchup__meta {
+  margin-left: var(--sp-2);
+}
+
+.home-catchup__detail--stacked {
+  padding-left: 0;
+}
+
+.home-catchup__detail--stacked .home-catchup__k--step,
+.home-catchup__detail--stacked .home-catchup__stuck,
+.home-catchup__detail--stacked .home-catchup__meta {
+  margin-left: 0;
+}
+
+.home-catchup__k {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-normal);
+  color: var(--ink-2);
+  margin-right: var(--sp-2);
+}
+
+.home-catchup__k--step {
+  margin-left: var(--sp-3);
+}
+
+.home-catchup__advice-main {
+  color: var(--ink);
+}
+
+.home-catchup__advice-why {
+  color: var(--ink-2);
+  margin-left: var(--sp-2);
+}
+
+.home-catchup__bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+  margin-right: var(--sp-2);
+}
+
+.home-catchup__bar-cell {
+  display: inline-block;
+  width: 14px;
+  height: var(--sp-1);
+  border-radius: 2px;
+  background: var(--fill-3);
+}
+
+.home-catchup__bar-cell--on {
+  background: var(--ink);
+}
+
+.home-catchup__bar--problem .home-catchup__bar-cell--on {
+  background: var(--amber);
+}
+
+.home-catchup__step-name {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+
+.home-catchup__stuck {
+  color: var(--ink-2);
+  margin-left: var(--sp-3);
+}
+
+.home-catchup__next,
+.home-catchup__zero {
+  color: var(--ink-2);
+}
+
+.home-catchup__more {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: var(--hit);
+  min-width: var(--hit);
+  margin-top: var(--sp-3);
+  padding: var(--sp-2) 0;
+  background: none;
+  border: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-normal);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.home-catchup__more::after {
+  content: "▸";
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-title);
+  line-height: 1;
+  color: var(--ink-2);
+  transform: scale(1.4);
+  transform-origin: right center;
+}
+
+.home-catchup__more[aria-expanded="true"]::after {
+  content: "▾";
+}
+
+.home-catchup__more:hover:not(:disabled) {
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+
+.home-catchup__more:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.home-catchup__more:disabled {
+  color: var(--ink-2);
+  cursor: default;
+  text-decoration: none;
+}
+
+.home-catchup--offline .home-catchup__tier,
+.home-catchup--offline .home-catchup__summary,
+.home-catchup--offline .home-catchup__compact-lead,
+.home-catchup--offline .home-catchup__label,
+.home-catchup--offline .home-catchup__title,
+.home-catchup--offline .home-catchup__advice-main,
+.home-catchup--offline .home-catchup__step-name,
+.home-catchup--offline .home-catchup__more {
+  color: var(--ink-2);
+}
+
+.home-catchup--offline .home-catchup__dot,
+.home-catchup--offline .home-catchup__bar-cell--on {
+  background: var(--ink-2);
+}
+
+@media (max-width: 480px) {
+  .home-catchup__row--done {
+    flex-wrap: wrap;
+  }
+
+  .home-catchup__detail {
+    padding-left: 0;
+  }
+}
+
+/* 开启通知那一行（#2556，docs/design/home.md「开启通知那一行」）：页头之后、待办之前的一条白底提醒，
+   不抢焦点卡：字用正文灰、一行说明加一个小按钮和行尾关闭键 */
+.home-push {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  background: var(--surface);
+  border-radius: var(--r-control);
+}
+
+.home-push__line {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--ink-2);
+}
+
+.home-push__enable {
+  flex: none;
+  min-height: var(--hit);
+  padding: 0 var(--sp-4);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--ink);
+  color: var(--on-ink);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--w-strong);
+  cursor: pointer;
+}
+
+.home-push__enable:disabled {
+  background: var(--fill-3);
+  color: var(--ink-3);
+  cursor: default;
+}
+
+.home-push__close {
+  flex: none;
+  width: var(--hit);
+  height: var(--hit);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-title);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.home-push__enable:focus-visible,
+.home-push__close:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}

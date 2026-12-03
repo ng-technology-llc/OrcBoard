@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/endpoints/issues.schema.json",
+  "title": "/api/issues",
+  "description": "全部项目的工单索引总览列表。server.py 产出，页面只读。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": ["issues"],
+  "properties": {
+    "issues": {
+      "type": "array",
+      "description": "工单全集索引列表",
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "repo",
+          "number",
+          "ws",
+          "project",
+          "title",
+          "title_src",
+          "url",
+          "state",
+          "labels",
+          "updated_ago",
+          "progress",
+          "task",
+          "task_ws",
+          "chain",
+          "harness",
+          "model",
+          "cross",
+          "stage",
+          "ask",
+          "relay",
+          "prs"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "工单唯一键，形如 repo#number"
+          },
+          "repo": {
+            "type": "string",
+            "description": "所属代码仓库"
+          },
+          "number": {
+            "type": "integer",
+            "description": "工单编号"
+          },
+          "ws": {
+            "type": ["string", "null"],
+            "description": "对应的工作区 ID"
+          },
+          "project": {
+            "type": ["string", "null"],
+            "description": "项目显示名称"
+          },
+          "title": {
+            "type": "string",
+            "description": "脱敏后的简短工单标题"
+          },
+          "title_src": {
+            "type": "string",
+            "description": "GitHub 原始工单标题"
+          },
+          "url": {
+            "type": "string",
+            "description": "工单页面链接"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["OPEN", "CLOSED"],
+            "description": "工单开启或关闭状态"
+          },
+          "labels": {
+            "type": "array",
+            "description": "工单标签名称列表",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated_ago": {
+            "type": ["number", "null"],
+            "description": "距今更新秒数"
+          },
+          "progress": {
+            "type": "string",
+            "enum": ["decide", "working", "pr", "nobody", "closed"],
+            "description": "推进阶段"
+          },
+          "task": {
+            "type": ["string", "null"],
+            "description": "关联看板任务 ID"
+          },
+          "task_ws": {
+            "type": ["string", "null"],
+            "description": "关联任务所在工作区"
+          },
+          "chain": {
+            "type": "array",
+            "description": "接力链工人名称列表",
+            "items": {
+              "type": "string"
+            }
+          },
+          "harness": {
+            "type": ["string", "null"],
+            "description": "执行框架"
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "所用模型名"
+          },
+          "cross": {
+            "type": "boolean",
+            "description": "是否跨项目追踪"
+          },
+          "stage": {
+            "type": ["string", "null"],
+            "description": "具体阶段说明文字"
+          },
+          "ask": {
+            "type": ["string", "null"],
+            "description": "需要决策的具体问题"
+          },
+          "relay": {
+            "type": ["string", "null"],
+            "description": "接力状态说明"
+          },
+          "prs": {
+            "type": "array",
+            "description": "关联的前两个 PR 信息",
+            "items": {
+              "type": "object",
+              "required": ["number", "state", "url"],
+              "properties": {
+                "number": {
+                  "type": "integer",
+                  "description": "PR 编号"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": ["OPEN", "CLOSED", "MERGED"],
+                  "description": "PR 状态"
+                },
+                "ci": {
+                  "type": ["string", "null"],
+                  "description": "CI 结果状态"
+                },
+                "url": {
+                  "type": "string",
+                  "description": "PR 网页链接"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

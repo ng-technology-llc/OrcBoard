@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/decisions.schema.json",
+  "title": "decisions.md",
+  "description": "领队记下的决定，由领队自己查阅。看板不读这个文件（#2012 起）。见 lead-board.md「decisions.md」。",
+  "x-contract-version": 1,
+  "type": "string"
+}

@@ -1,0 +1,60 @@
+.root {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+}
+
+.confirmBox {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2, 8px);
+  padding: var(--sp-1, 4px) var(--sp-2, 8px);
+  border: 1px solid var(--rule-strong, #c9c5bc);
+  border-radius: var(--radius, 8px);
+  background: var(--wash, #f4f3ef);
+}
+
+.message {
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.5);
+  color: var(--ink, #141312);
+}
+
+.confirmBtn {
+  min-height: var(--hit, 44px);
+  padding: 0 var(--sp-3, 12px);
+  border: none;
+  border-radius: var(--radius, 8px);
+  background: var(--red, #be2a14);
+  color: var(--on-ink, #ffffff);
+  font-size: var(--fs-meta, 15px);
+  font-weight: var(--w-strong, 600);
+  cursor: pointer;
+}
+
+.confirmBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cancelBtn {
+  min-height: var(--hit, 44px);
+  padding: 0 var(--sp-3, 12px);
+  border: 1px solid var(--rule-strong, #c9c5bc);
+  border-radius: var(--radius, 8px);
+  background: var(--paper, #ffffff);
+  color: var(--ink, #141312);
+  font-size: var(--fs-meta, 15px);
+  cursor: pointer;
+}
+
+.cancelBtn:hover:not(:disabled) {
+  background: var(--sel, #e8e6e0);
+}
+
+.reason {
+  font-size: var(--fs-meta, 15px);
+  color: var(--ink-2, #4d4943);
+  margin-left: var(--sp-2, 8px);
+}

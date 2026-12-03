@@ -1,0 +1,8 @@
+/* 已回答段：一行一题，只列出、不带按钮 */
+
+.answered__status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 4px;
+}

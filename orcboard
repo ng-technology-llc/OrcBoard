@@ -1,0 +1,1274 @@
+#!/usr/bin/env python3
+"""orcboard: start, stop and open the OrcBoard server.
+
+    orcboard            start in the background if needed, then open the page
+    orcboard start      start in the background
+    orcboard stop       stop the background server
+    orcboard restart    stop, then start; with autostart on, first rewrite and reload an out-of-date launchd plist
+                           or systemd unit (one naming another checkout is left alone; --adopt moves it to this one)
+    orcboard status     say whether it runs, and where
+    orcboard open       open the page in the browser (on Linux without a desktop: print the address)
+    orcboard logs       show the last lines of the log (-f to follow)
+    orcboard run        run in the foreground (Ctrl+C stops)
+    orcboard lead <project>   open a new tab in that Herdr workspace and start its lead:
+                                 Claude Code with the lead skill's model and effort, then /lead
+    orcboard autostart on|off start the server by itself and restart it if it dies:
+                                 macOS: a launchd agent, started at login
+                                 Linux: a systemd user service (~/.config/systemd/user/orcboard.service),
+                                 started at boot when linger is on (loginctl enable-linger), else at login
+    orcboard doctor     check this machine end to end, one ok:/missing:/warn: line per item
+    orcboard hooks on|off|status [--stream] [--settings <路径>]  装／卸四类 Claude Code 钩子（PermissionRequest 答题钩子、UserPromptSubmit catch-up 提示钩子、实时推送钩子与 MessageDisplay 逐字显示钩子）
+                                 --stream 只装／卸／查逐字显示钩子
+    orcboard ui-build [--dir <目录>] 编译前端页面产物
+    orcboard tunnel on <ssh 目标> [--local-port 7789] | off | status
+                           仅 Mac：常驻 SSH 转发，打开另一台机器上的看板（http://127.0.0.1:7789/，见 docs/remote-access.md）
+
+ORCBOARD_PORT picks the port (default 7788).
+"""
+
+import copy
+import getpass
+import json
+import os
+import plistlib
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SERVER = HERE / "server.py"
+
+
+def state_dir(state=None):
+    """The directory of the state file (ORCBOARD_STATE), where the pid and the log live too."""
+    return Path(state or "~/.local/state/orcboard/state.json").expanduser().parent
+
+
+STATE = state_dir(os.environ.get("ORCBOARD_STATE"))
+PID = STATE / "server.pid"
+LOG = STATE / "server.log"
+PORT = int(os.environ.get("ORCBOARD_PORT", "7788"))
+URL = f"http://127.0.0.1:{PORT}"
+# darwin: launchd; linux: systemd user service. ORCBOARD_PLATFORM pins it, only for tests (a child process too).
+PLATFORM = os.environ.get("ORCBOARD_PLATFORM") or ("darwin" if sys.platform == "darwin" else "linux")
+LABEL = "orcboard"
+PLIST = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+DOMAIN = f"gui/{os.getuid()}"
+UNIT_NAME = "orcboard.service"
+UNIT = Path.home() / ".config" / "systemd" / "user" / UNIT_NAME
+
+
+def responding():
+    try:
+        with urllib.request.urlopen(URL + "/api/board", timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def our_pid():
+    """The pid we started, if that process is still alive."""
+    try:
+        pid = int(PID.read_text().strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+# --- launchd: with autostart on, launchd owns the process and start/stop/restart go through it ---
+
+def launchctl(*args):
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+
+
+def launchd_pid():
+    """The server's pid when launchd runs it, 0 when loaded but not running, None when not loaded."""
+    out = launchctl("print", f"{DOMAIN}/{LABEL}")
+    if out.returncode != 0:
+        return None
+    m = re.search(r"^\s*pid = (\d+)", out.stdout, re.M)
+    return int(m[1]) if m else 0
+
+
+def plist_env():
+    """launchd and systemd give the server no shell environment, so the plist (or the unit) carries what it needs:
+    where herdr, gh, claude, node and git live, HOME for their configs, and this user's TMPDIR where the retired
+    codex-p/grok-p skills left their run folders, if any."""
+    found = [shutil.which(x) for x in ("herdr", "gh", "claude", "node", "git")]
+    dirs = [str(Path(t).parent) for t in found if t]
+    if PLATFORM == "linux":
+        # Directories under $XDG_RUNTIME_DIR (fnm's per-shell node, for one) are gone after a reboot; ~/.local/bin
+        # holds the stable links.
+        runtime = (os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}").rstrip("/") + "/"
+        dirs = [d for d in dirs if not (d + "/").startswith((runtime, "/run/user/"))]
+        dirs.insert(0, str(Path.home() / ".local" / "bin"))
+        dirs += ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"]
+    else:
+        dirs += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    env = {"HOME": str(Path.home()), "PATH": ":".join(dict.fromkeys(dirs)), "LANG": os.environ.get("LANG") or "en_US.UTF-8"}
+    for key in ("TMPDIR", "ORCBOARD_PORT", "ORCBOARD_STATE", "HERDR_SOCKET_PATH", "ORCBOARD_ALLOWED_HOSTS"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    return env
+
+
+def plist_config(env=None):
+    """The launchd job, with `env` as its environment (default: a fresh snapshot of this shell's, plist_env).
+
+    ProcessType Interactive (#630): left out, launchd applies "light resource limits" that throttle the CPU and I/O
+    of the server and of every git, gh and herdr it starts. On a loaded machine that made one collection 2.5 times
+    as slow as from a terminal; `Standard` is the same as leaving it out."""
+    env = plist_env() if env is None else env
+    log = state_dir(env.get("ORCBOARD_STATE")) / "server.log"  # the log sits next to the state the job uses
+    return {
+        "Label": LABEL,
+        "ProgramArguments": [sys.executable, str(SERVER)],
+        "WorkingDirectory": str(HERE),
+        "EnvironmentVariables": env,
+        "ProcessType": "Interactive",
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ThrottleInterval": 5,
+        "StandardOutPath": str(log),
+        "StandardErrorPath": str(log),
+    }
+
+
+def write_plist(config=None):
+    PLIST.parent.mkdir(parents=True, exist_ok=True)
+    STATE.mkdir(parents=True, exist_ok=True)
+    PLIST.write_bytes(plistlib.dumps(config or plist_config()))
+
+
+def installed_elsewhere():
+    """The checkout the installed plist points at when that is not this one, else None (#1841).
+
+    Looks at WorkingDirectory and the `server.py` in ProgramArguments, both resolved first (a symlinked path is the
+    same checkout). A plist that cannot be read, or lacks both fields, tells nothing: None, and the caller rewrites
+    it as before."""
+    try:
+        current = plistlib.loads(PLIST.read_bytes())
+    except Exception:
+        return None
+    if not isinstance(current, dict):
+        return None
+    paths = []
+    if isinstance(current.get("WorkingDirectory"), str):
+        paths.append(Path(current["WorkingDirectory"]))
+    args = current.get("ProgramArguments")
+    if isinstance(args, list) and args and isinstance(args[-1], str):
+        paths.append(Path(args[-1]).parent)
+    here = HERE.resolve()
+    for path in paths:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved != here:
+            return resolved
+    return None
+
+
+def refresh_plist():
+    """Rewrite the installed plist when this version would write it differently; True when it did.
+
+    The environment snapshot in it stays: only `autostart on` takes a new one, so a restart from another shell
+    (a lead's, with its own PATH and TMPDIR) does not swap the server's environment for that shell's."""
+    try:
+        current = plistlib.loads(PLIST.read_bytes())
+    except Exception:  # unreadable or not a plist: write it afresh
+        current = None
+    env = current.get("EnvironmentVariables") if isinstance(current, dict) else None
+    wanted = plist_config(env if isinstance(env, dict) else None)
+    if current == wanted:
+        return False
+    write_plist(wanted)
+    return True
+
+
+def wait_up(seconds=10):
+    for _ in range(int(seconds / 0.2)):
+        if responding():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def wait_gone(seconds=10):
+    """Wait until launchd no longer has the job. bootout returns before launchd has finished unloading it, and a
+    bootstrap sent in that gap fails with `5: Input/output error` (#635)."""
+    for _ in range(int(seconds / 0.2)):
+        if launchd_pid() is None:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+BOOTSTRAP_TRIES = 5
+
+
+def bootstrap():
+    if launchd_pid() is not None:
+        launchctl("bootout", f"{DOMAIN}/{LABEL}")
+        wait_gone()
+    for attempt in range(1, BOOTSTRAP_TRIES + 1):
+        out = launchctl("bootstrap", DOMAIN, str(PLIST))
+        if out.returncode == 0:
+            break
+        reason = (out.stderr or out.stdout).strip()
+        if "5: Input/output error" not in reason or attempt == BOOTSTRAP_TRIES:
+            print(f"launchctl bootstrap 失败：{reason}")
+            print(f"看板现在没在运行。手工恢复：launchctl bootstrap {DOMAIN} {PLIST}")
+            return 1
+        time.sleep(1)
+    if not wait_up():
+        print(f"launchd 拉起了，但服务没有响应，看看日志：{LOG}")
+        return 1
+    print(f"已启动：{URL}（pid {launchd_pid()}，launchd 自启动，日志 {LOG}）")
+    return 0
+
+
+def autostart(arg):
+    if PLATFORM == "linux":
+        return systemd_autostart(arg)
+    if arg == "on":
+        if our_pid():
+            stop()  # the hand-started server would keep the port
+        write_plist()
+        code = bootstrap()
+        if code == 0:
+            print(f"自启动已开：登录即启动，掉了 5 秒内拉起。关掉：orcboard autostart off（{PLIST}）")
+        return code
+    if arg == "off":
+        if launchd_pid() is not None:
+            launchctl("bootout", f"{DOMAIN}/{LABEL}")
+        PLIST.unlink(missing_ok=True)
+        print("自启动已关，服务也停了。要手动跑：orcboard start")
+        return 0
+    print("自启动：开" if PLIST.exists() else "自启动：关", f"（{DOMAIN}/{LABEL}）")
+    return 2 if arg else 0
+
+
+# --- systemd (Linux): with autostart on, a user service owns the process and start/stop/restart go through it ---
+
+def systemctl(*args):
+    try:
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+    except OSError as exc:  # no systemctl on this machine
+        return subprocess.CompletedProcess(["systemctl", "--user", *args], 127, "", str(exc))
+
+
+def service_pid():
+    """The server's pid when the systemd service runs it, 0 when installed but not running, None when no unit file."""
+    if not UNIT.exists():
+        return None
+    out = systemctl("show", UNIT_NAME, "-p", "MainPID", "-p", "ActiveState")
+    if out.returncode != 0:
+        return None
+    props = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+    try:
+        pid = int(props.get("MainPID", "0"))
+    except ValueError:
+        pid = 0
+    return pid if pid > 0 else 0
+
+
+def unit_escape(text):
+    """A value inside Environment="…": systemd reads \\\\ and \\" back, and expands a lone % as a specifier."""
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+
+def unit_unescape(text):
+    out, i = [], 0
+    while i < len(text):
+        if text[i] in "\\%" and i + 1 < len(text):
+            out.append(text[i + 1])
+            i += 2
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def unit_exec_arg(path):
+    path = str(path)
+    return f'"{unit_escape(path)}"' if any(ch.isspace() or ch in "\"'\\" for ch in path) else path.replace("%", "%%")
+
+
+def unit_text(env=None):
+    """The systemd unit, with `env` as its environment (default: a fresh snapshot of this shell's, plist_env).
+    KillMode is left at systemd's default (control-group): the server starts no process that leaves its group."""
+    env = plist_env() if env is None else env
+    log = state_dir(env.get("ORCBOARD_STATE")) / "server.log"  # the log sits next to the state the service uses
+    lines = [
+        "[Unit]",
+        "Description=OrcBoard",
+        "",
+        "[Service]",
+        f"WorkingDirectory={HERE}",
+        f"ExecStart={unit_exec_arg(sys.executable)} {unit_exec_arg(SERVER)}",
+        *(f'Environment="{unit_escape(f"{key}={value}")}"' for key, value in env.items()),
+        "Restart=always",
+        "RestartSec=5",
+        f"StandardOutput=append:{log}",
+        f"StandardError=append:{log}",
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def read_unit():
+    """{"env": the Environment snapshot or None, "dirs": the checkouts WorkingDirectory and ExecStart name,
+    "text": the file}; None when there is no readable unit file."""
+    try:
+        text = UNIT.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    env, dirs = {}, []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith('Environment="') and line.endswith('"') and len(line) > len('Environment=""'):
+            key, sep, value = unit_unescape(line[len('Environment="'):-1]).partition("=")
+            if sep and key:
+                env[key] = value
+        elif line.startswith("WorkingDirectory="):
+            dirs.append(Path(line.split("=", 1)[1].lstrip("-")))
+        elif line.startswith("ExecStart="):
+            try:
+                args = shlex.split(line.split("=", 1)[1].lstrip("-@:+!").replace("%%", "%"))
+            except ValueError:
+                args = []
+            if args:
+                dirs.append(Path(args[-1]).parent)
+    return {"env": env or None, "dirs": dirs, "text": text}
+
+
+def unit_elsewhere():
+    """The checkout the installed unit points at when that is not this one, else None (#1841, as for the plist)."""
+    current = read_unit()
+    here = HERE.resolve()
+    for path in current["dirs"] if current else []:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved != here:
+            return resolved
+    return None
+
+
+def write_unit(text):
+    UNIT.parent.mkdir(parents=True, exist_ok=True)
+    STATE.mkdir(parents=True, exist_ok=True)
+    m = re.search(r"^StandardOutput=append:(.+)$", text, re.M)
+    if m:  # systemd does not create the log's directory
+        Path(m[1]).parent.mkdir(parents=True, exist_ok=True)
+    UNIT.write_text(text, encoding="utf-8")
+
+
+def refresh_unit():
+    """Rewrite the installed unit when this version would write it differently; True when it did. The environment
+    snapshot in it stays, as in refresh_plist."""
+    current = read_unit()
+    wanted = unit_text(current["env"] if current else None)
+    if current and current["text"] == wanted:
+        return False
+    write_unit(wanted)
+    return True
+
+
+def linger_hint():
+    """A line when the service would wait for a login after a reboot (linger off), else None."""
+    user = getpass.getuser()
+    try:
+        out = subprocess.run(["loginctl", "show-user", user, "-p", "Linger", "--value"], capture_output=True, text=True)
+        linger = out.stdout.strip() if out.returncode == 0 else ""
+    except OSError:
+        linger = ""
+    if linger == "yes":
+        return None
+    return f"注意：linger 没开，重启后要登录一次才会起。要开机就起，跑一次：sudo loginctl enable-linger {user}"
+
+
+def systemd_autostart(arg):
+    if arg == "on":
+        if our_pid():
+            stop()  # the hand-started server would keep the port
+        was_running = bool(service_pid())
+        write_unit(unit_text())
+        systemctl("daemon-reload")
+        out = systemctl("enable", "--now", UNIT_NAME)
+        if out.returncode == 0 and was_running:  # enable --now leaves a running service on its old unit
+            out = systemctl("restart", UNIT_NAME)
+        if out.returncode != 0:
+            print(f"systemctl --user 失败：{(out.stderr or out.stdout).strip()}")
+            return 1
+        if not wait_up():
+            print(f"systemd 拉起了，但服务没有响应，看看日志：{LOG}")
+            return 1
+        print(f"已启动：{URL}（pid {service_pid()}，systemd 用户服务，日志 {LOG}）")
+        print(f"自启动已开：开机即启动，掉了 5 秒内拉起。关掉：orcboard autostart off（{UNIT}）")
+        hint = linger_hint()
+        if hint:
+            print(hint)
+        return 0
+    if arg == "off":
+        if UNIT.exists():
+            systemctl("disable", "--now", UNIT_NAME)
+        UNIT.unlink(missing_ok=True)
+        systemctl("daemon-reload")
+        print("自启动已关，服务也停了。要手动跑：orcboard start")
+        return 0
+    print("自启动：开" if UNIT.exists() else "自启动：关", f"（{UNIT}）")
+    return 2 if arg else 0
+
+
+def systemd_start():
+    if responding():
+        if our_pid() or service_pid():
+            print(f"已经在运行：{URL}")
+            return 0
+        return not_ours()
+    if UNIT.exists():
+        out = systemctl("start", UNIT_NAME)
+        if out.returncode == 0 and wait_up():
+            print(f"已启动：{URL}（pid {service_pid()}，systemd 用户服务）")
+            return 0
+        print(f"systemd 没能拉起来，看看日志：{LOG}")
+        return 1
+    return start_by_hand()
+
+
+def systemd_stop():
+    if service_pid() is not None:
+        systemctl("stop", UNIT_NAME)
+        print("已停止。自启动还开着，开机会再起；要彻底关：orcboard autostart off")
+        return 0
+    return stop_by_hand()
+
+
+def systemd_restart(adopt=False):
+    if not UNIT.exists():
+        stop()
+        return start()
+    if not adopt:
+        other = unit_elsewhere()
+        if other is not None:
+            return other_checkout(other)
+    if refresh_unit():
+        print(f"自启动配置有更新，已重写 {UNIT}，正在重新加载。")
+        systemctl("daemon-reload")
+    out = systemctl("restart", UNIT_NAME)
+    if out.returncode == 0 and wait_up():
+        print(f"已重启：{URL}（pid {service_pid()}，systemd 用户服务）")
+        return 0
+    print(f"systemd 没能重启它，看看日志：{LOG}")
+    return 1
+
+
+def systemd_status():
+    pid = service_pid() or our_pid()
+    if pid and responding():
+        print(f"在运行：{URL}（pid {pid}{'，systemd 用户服务' if service_pid() else ''}）")
+    elif responding():
+        print(f"在运行：{URL}（不是用这个命令启动的）")
+    elif UNIT.exists():
+        print("没有在运行，虽然自启动开着。用 orcboard start 拉起，或看日志：orcboard logs")
+    else:
+        print("没有在运行。用 orcboard start 启动。")
+    return 0
+
+
+# --- start / stop / restart / status ---
+
+def not_ours():
+    print(f"端口 {PORT} 上已经有一个 OrcBoard 在运行，但不是用这个命令启动的。"
+          f"\n先停掉它，或者换个端口：ORCBOARD_PORT=7790 orcboard start")
+    return 1
+
+
+def other_checkout(other):
+    print(f"自启动配置指向另一份检出 {other}，这份是 {HERE}，没动它。"
+          f"\n要把自启动改到这份检出，显式加参数：orcboard restart --adopt")
+    return 1
+
+
+def start_by_hand():
+    STATE.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as log:
+        log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+        log.flush()
+        proc = subprocess.Popen([sys.executable, str(SERVER)], cwd=HERE, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+    PID.write_text(str(proc.pid))
+    for _ in range(50):
+        if responding():
+            print(f"已启动：{URL}（pid {proc.pid}，日志 {LOG}）")
+            return 0
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    print(f"没有启动成功，看看日志：{LOG}")
+    return 1
+
+
+def stop_by_hand():
+    pid = our_pid()
+    if not pid:
+        print("没有在运行。" if not responding() else f"端口 {PORT} 上的服务不是用这个命令启动的，没有动它。")
+        return 0
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(25):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.2)
+    else:
+        os.kill(pid, signal.SIGKILL)
+    PID.unlink(missing_ok=True)
+    print("已停止。")
+    return 0
+
+def start():
+    if PLATFORM == "linux":
+        return systemd_start()
+    if responding():
+        if our_pid() or launchd_pid():
+            print(f"已经在运行：{URL}")
+            return 0
+        return not_ours()
+    if PLIST.exists():
+        if launchd_pid() is None:
+            return bootstrap()
+        out = launchctl("kickstart", f"{DOMAIN}/{LABEL}")
+        if out.returncode == 0 and wait_up():
+            print(f"已启动：{URL}（pid {launchd_pid()}，launchd 自启动）")
+            return 0
+        print(f"launchd 没能拉起来，看看日志：{LOG}")
+        return 1
+    return start_by_hand()
+
+
+def stop():
+    if PLATFORM == "linux":
+        return systemd_stop()
+    if launchd_pid() is not None:
+        launchctl("bootout", f"{DOMAIN}/{LABEL}")
+        print("已停止。自启动还开着，下次登录会再起；要彻底关：orcboard autostart off")
+        return 0
+    return stop_by_hand()
+
+
+def restart(adopt=False):
+    """`adopt`: take the autostart over to this checkout. Without it a plist that names another checkout is left
+    alone (#1841): a worker's `restart` in its worktree must not point the live board at code that is deleted later.
+    On Linux the same holds for the systemd unit."""
+    if PLATFORM == "linux":
+        return systemd_restart(adopt)
+    if PLIST.exists() and not adopt:
+        other = installed_elsewhere()
+        if other is not None:
+            return other_checkout(other)
+    if PLIST.exists() and refresh_plist():
+        # launchd reads a plist only when it is loaded, so a changed one goes in through bootout and bootstrap.
+        print(f"自启动配置有更新，已重写 {PLIST}，正在重新加载。")
+        return bootstrap()
+    if launchd_pid():
+        out = launchctl("kickstart", "-k", f"{DOMAIN}/{LABEL}")
+        if out.returncode == 0 and wait_up():
+            print(f"已重启：{URL}（pid {launchd_pid()}，launchd 自启动）")
+            return 0
+        print(f"launchd 没能重启它，看看日志：{LOG}")
+        return 1
+    stop()
+    return start()
+
+
+def status():
+    if PLATFORM == "linux":
+        return systemd_status()
+    pid = launchd_pid() or our_pid()
+    if pid and responding():
+        print(f"在运行：{URL}（pid {pid}{'，launchd 自启动' if launchd_pid() else ''}）")
+    elif responding():
+        print(f"在运行：{URL}（不是用这个命令启动的）")
+    elif PLIST.exists():
+        print("没有在运行，虽然自启动开着。用 orcboard start 拉起，或看日志：orcboard logs")
+    else:
+        print("没有在运行。用 orcboard start 启动。")
+    return 0
+
+
+def open_page():
+    if PLATFORM == "darwin":
+        subprocess.run(["open", URL])
+        return 0
+    if shutil.which("xdg-open") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        subprocess.run(["xdg-open", URL])
+        return 0
+    print(f"{URL}\n本机没有桌面，打不开浏览器。可以在 Mac 上经转发打开，做法见 docs/remote-access.md。")
+    return 0
+
+
+def logs(follow):
+    if not LOG.exists():
+        print("还没有日志。")
+        return 0
+    if follow:
+        return subprocess.call(["tail", "-n", "40", "-f", str(LOG)])
+    print("\n".join(LOG.read_text(errors="replace").splitlines()[-40:]))
+    return 0
+
+
+# --- Claude Code 钩子：PermissionRequest 答题钩子（docs/contract/hook-ask.md）、UserPromptSubmit catch-up 提示钩子、实时推送钩子与逐字显示钩子（docs/contract/hook-event.md） ---
+
+HOOK_MARK = "ask_card_hook.py"  # command 里带这段字的条目就是我们的；别的条目一个字不动
+HOOK_MATCHER = "AskUserQuestion"
+HOOK_TIMEOUT = 86400  # 脚本自己在 86000 秒收尾
+HOOK_SCRIPT = Path("tools/hooks/ask_card_hook.py")  # 相对主检出
+CATCHUP_HOOK_MARK = "catchup_hook.py"  # command 里带这段字的 UserPromptSubmit 条目就是我们的
+CATCHUP_HOOK_TIMEOUT = 10  # 脚本 3 秒内收尾
+CATCHUP_HOOK_SCRIPT = Path("tools/hooks/catchup_hook.py")  # 相对主检出
+LIVE_HOOK_MARK = "live_event_hook.py"  # command 里带这段字的实时推送条目就是我们的
+LIVE_HOOK_TIMEOUT = 2  # 脚本 0.5 秒超时，async 后台运行
+LIVE_HOOK_SCRIPT = Path("tools/hooks/live_event_hook.py")  # 相对主检出
+LIVE_HOOK_EVENTS = (
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+    "StopFailure",
+)
+STREAM_HOOK_MARK = "stream_hook.py"  # command 里带这段字的 MessageDisplay 条目就是我们的
+STREAM_HOOK_TIMEOUT = 1  # 脚本读完输入立刻 fork 返回，超时 1 秒兜底（不写 async）
+STREAM_HOOK_SCRIPT = Path("tools/hooks/stream_hook.py")  # 相对主检出
+MANAGED_HOOKS = (
+    {"label": "答题钩子", "events": ("PermissionRequest",), "mark": HOOK_MARK,
+     "matcher": HOOK_MATCHER, "timeout": HOOK_TIMEOUT, "script": HOOK_SCRIPT, "async": False},
+    {"label": "catch-up 提示钩子", "events": ("UserPromptSubmit",), "mark": CATCHUP_HOOK_MARK,
+     "matcher": None, "timeout": CATCHUP_HOOK_TIMEOUT, "script": CATCHUP_HOOK_SCRIPT, "async": False},
+    {"label": "实时推送钩子", "events": LIVE_HOOK_EVENTS, "mark": LIVE_HOOK_MARK,
+     "matcher": None, "timeout": LIVE_HOOK_TIMEOUT, "script": LIVE_HOOK_SCRIPT, "async": True},
+    {"label": "逐字显示钩子", "events": ("MessageDisplay",), "mark": STREAM_HOOK_MARK,
+     "matcher": None, "timeout": STREAM_HOOK_TIMEOUT, "script": STREAM_HOOK_SCRIPT, "async": False,
+     "python_flags": ("-I", "-S"), "optional": True, "forbid_async": True, "exact_timeout": STREAM_HOOK_TIMEOUT},
+)
+HOOK_PATH_RE = re.compile(r'python3(?:\s+-[^"\s]+)*\s+"([^"]+)"')
+SETTINGS_DEFAULT = "~/.claude/settings.json"
+HOOKS_USAGE = "用法：orcboard hooks on|off|status [--stream] [--settings <路径>]"
+
+
+def main_checkout():
+    """主检出：本脚本所在仓库的主工作区（git 公共目录的上一级）。不在 git 里时就是本脚本所在的目录。"""
+    try:
+        out = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--git-common-dir"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return HERE
+    text = out.stdout.strip()
+    if out.returncode != 0 or not text:
+        return HERE
+    common = (HERE / text).resolve()
+    return common.parent if common.name == ".git" else HERE
+
+
+def read_settings(path):
+    """(数据, 出错原因)。文件不存在或只有空白时数据是 {}。读不懂就给原因、且绝不写。
+
+    原因里只说位置和形状，不带文件内容：设置文件里可能有密钥。
+    """
+    if not path.exists():
+        return {}, None
+    if path.is_dir():
+        return None, f"{path} 是目录，不是设置文件；没改它"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None, f"读不了 {path}（不是 UTF-8 文本），没改它"
+    if not text.strip():
+        return {}, None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return None, f"{path} 不是合法 JSON（第 {exc.lineno} 行，{exc.msg}），没改它；先修好它再装钩子"
+    if not isinstance(data, dict):
+        return None, f"{path} 顶层不是 JSON 对象，没改它"
+    hooks_value = data.get("hooks", {})
+    if not isinstance(hooks_value, dict):
+        return None, f"{path} 里 hooks 的形状不对，没改它"
+    for event in dict.fromkeys(e for spec in MANAGED_HOOKS for e in spec["events"]):
+        if not isinstance(hooks_value.get(event, []), list):
+            return None, f"{path} 里 hooks.{event} 的形状不对，没改它"
+    return data, None
+
+
+def _is_ours(hook, mark=HOOK_MARK):
+    return isinstance(hook, dict) and mark in str(hook.get("command", ""))
+
+
+def _ours_in(data, event="PermissionRequest", mark=HOOK_MARK):
+    """设置里我们的条目（hook 对象）列表。"""
+    found = []
+    for group in data.get("hooks", {}).get(event, []):
+        if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+            found.extend(hook for hook in group["hooks"] if _is_ours(hook, mark))
+    return found
+
+
+def hook_command(script, python_flags=()):
+    """外壳写法：脚本不在或 python3 出错都是 exit 0，不挡提问也不挡输入（见 docs/contract/hook-ask.md）。"""
+    opts = "".join(f" {flag}" for flag in python_flags)
+    inner = f'python3{opts} "{script}" 2>/dev/null; exit 0'
+    return "/bin/sh -c " + shlex.quote(inner)
+
+
+def _selected_specs(stream_only=False):
+    if not stream_only:
+        return MANAGED_HOOKS
+    return tuple(spec for spec in MANAGED_HOOKS if spec["mark"] == STREAM_HOOK_MARK)
+
+
+def _entry_for(spec, command):
+    entry = {"type": "command", "command": command, "timeout": spec["timeout"]}
+    if spec.get("async"):
+        entry["async"] = True
+    return entry
+
+
+def _with_hook(data, commands, specs=MANAGED_HOOKS):
+    """装上（或更新）受管条目；没有就在对应事件末尾加一组。别的内容原样保留。"""
+    new = copy.deepcopy(data)
+    hooks_value = new.setdefault("hooks", {})
+    for spec in specs:
+        mark = spec["mark"]
+        entry = _entry_for(spec, commands[mark])
+        for event in spec["events"]:
+            plist = hooks_value.setdefault(event, [])
+            ours = _ours_in(new, event, mark)
+            if ours:
+                for hook in ours:
+                    hook.clear()
+                    hook.update(entry)
+            else:
+                group = {"hooks": [dict(entry)]}
+                if spec["matcher"] is not None:
+                    group = {"matcher": spec["matcher"], **group}
+                plist.append(group)
+    return new
+
+
+def _without_hook(data, specs=MANAGED_HOOKS):
+    """删掉受管条目；只剩我们的那一组一起删，删空了的事件列表和 hooks 也去掉。没有就原样返回。"""
+    if not any(_ours_in(data, event, spec["mark"]) for spec in specs for event in spec["events"]):
+        return data
+    new = copy.deepcopy(data)
+    hooks_value = new["hooks"]
+    for spec in specs:
+        mark = spec["mark"]
+        for event in spec["events"]:
+            if event not in hooks_value:
+                continue
+            kept = []
+            for group in hooks_value[event]:
+                inner = group.get("hooks") if isinstance(group, dict) else None
+                if isinstance(inner, list) and any(_is_ours(hook, mark) for hook in inner):
+                    rest = [hook for hook in inner if not _is_ours(hook, mark)]
+                    if rest:
+                        kept.append({**group, "hooks": rest})
+                else:
+                    kept.append(group)
+            if kept:
+                hooks_value[event] = kept
+            else:
+                del hooks_value[event]
+    if not hooks_value:
+        del new["hooks"]
+    return new
+
+
+def _backup_path(path):
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = path.with_name(f"{path.name}.bak-{stamp}")
+    n = 2
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}.bak-{stamp}-{n}")
+        n += 1
+    return candidate
+
+
+def write_settings(path, data):
+    """改前在同目录留一份带日期的备份（原文件有内容时），再先写临时文件、后改名。返回备份路径或 None。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
+    if path.exists() and path.stat().st_size > 0:
+        backup = _backup_path(path)
+        shutil.copy2(path, backup)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if path.exists():
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return backup
+
+
+def hooks_on(path, stream_only=False):
+    data, why = read_settings(path)
+    if why:
+        print(why)
+        return 1
+    checkout = main_checkout()
+    specs = _selected_specs(stream_only)
+    scripts = {spec["mark"]: checkout / spec["script"] for spec in specs}
+    for script in scripts.values():
+        if any(char in str(script) for char in '"$`\\'):
+            print(f"{script} 的路径里有 \" $ ` 或反斜杠，外壳写法装不进去；把检出挪到别的路径再装")
+            return 1
+    commands = {spec["mark"]: hook_command(scripts[spec["mark"]], spec.get("python_flags", ())) for spec in specs}
+    new = _with_hook(data, commands, specs)
+    if new == data:
+        print(f"已装，没有改动：{path}")
+    else:
+        backup = write_settings(path, new)
+        if stream_only:
+            print(f"已装：{path} 的 hooks.MessageDisplay（逐字显示钩子，指向 {scripts[STREAM_HOOK_MARK]}）")
+        else:
+            print(
+                f"已装：{path} 的 hooks.PermissionRequest（matcher {HOOK_MATCHER}，指向 {scripts[HOOK_MARK]}）、"
+                f"hooks.UserPromptSubmit（指向 {scripts[CATCHUP_HOOK_MARK]}）、"
+                f"实时推送钩子（{'、'.join(LIVE_HOOK_EVENTS)}，指向 {scripts[LIVE_HOOK_MARK]}）"
+                f"和逐字显示钩子（MessageDisplay，指向 {scripts[STREAM_HOOK_MARK]}）"
+            )
+        if backup:
+            print(f"改前的备份：{backup}")
+    for script in scripts.values():
+        if not script.is_file():
+            print(f"注意：{script} 不在，钩子要等它在了才会起作用")
+    return 0
+
+
+def hooks_off(path, stream_only=False):
+    data, why = read_settings(path)
+    if why:
+        print(why)
+        return 1
+    new = _without_hook(data, _selected_specs(stream_only))
+    if new == data:
+        print(f"没装，没有改动：{path}")
+        return 0
+    backup = write_settings(path, new)
+    what = "逐字显示钩子" if stream_only else "带标记的"
+    print(f"已卸：{path} 里{what}条目已删，其余内容没动")
+    if backup:
+        print(f"改前的备份：{backup}")
+    return 0
+
+
+def _hook_status_line(path, data, spec, stream_only=False):
+    label, events, mark = spec["label"], spec["events"], spec["mark"]
+    require_async = bool(spec.get("async"))
+    forbid_async = bool(spec.get("forbid_async"))
+    expected_timeout = spec.get("exact_timeout")
+    event_names = "、".join(events)
+    missing_events = []
+    bad_commands = []
+    not_async = []
+    bad_async = []
+    bad_timeout = []
+    missing_scripts = []
+    scripts = []
+
+    for event in events:
+        ours = _ours_in(data, event, mark)
+        if not ours:
+            missing_events.append(event)
+            continue
+        for hook in ours:
+            if require_async and hook.get("async") is not True:
+                if event not in not_async:
+                    not_async.append(event)
+            if forbid_async and "async" in hook:
+                if event not in bad_async:
+                    bad_async.append(event)
+            if expected_timeout is not None:
+                timeout = hook.get("timeout")
+                if type(timeout) is not int or timeout != expected_timeout:
+                    if event not in bad_timeout:
+                        bad_timeout.append(event)
+            found = HOOK_PATH_RE.search(str(hook.get("command", "")))
+            if not found:
+                if event not in bad_commands:
+                    bad_commands.append(event)
+                continue
+            script = Path(found.group(1))
+            if not script.is_file():
+                if script not in missing_scripts:
+                    missing_scripts.append(script)
+            elif script not in scripts:
+                scripts.append(script)
+
+    if len(missing_events) == len(events):
+        if spec.get("optional"):
+            return (
+                not stream_only,
+                f"没装：{path} 里没有{label}（{event_names}）；orcboard hooks on --stream 装上",
+            )
+        return False, f"没装：{path} 里没有{label}（{event_names}）；orcboard hooks on 装上"
+    reinstall = "orcboard hooks on --stream" if spec.get("optional") else "orcboard hooks on"
+    issues = []
+    if missing_events:
+        issues.append(f"缺 {'、'.join(missing_events)}")
+    if not_async:
+        issues.append(f"{'、'.join(not_async)} 不是 async: true")
+    if bad_async:
+        issues.append(f"{'、'.join(bad_async)} 带了 async")
+    if bad_timeout:
+        issues.append(f"{'、'.join(bad_timeout)} timeout 不是 {expected_timeout}")
+    if bad_commands:
+        issues.append(f"{'、'.join(bad_commands)} 命令读不懂")
+    if missing_scripts:
+        missing_list = "、".join(str(s) for s in missing_scripts)
+        if len(events) == 1 and not issues:
+            return False, (
+                f"装了{label}（{event_names}），但脚本不在：{missing_list}"
+                f"（指向的检出可能挪走了）；在要用的检出里跑 {reinstall}"
+            )
+        issues.append(f"脚本不在：{missing_list}（指向的检出可能挪走了）")
+    if issues:
+        if len(events) == 1 and bad_commands and len(issues) == 1:
+            return False, f"装了{label}（{event_names}），但命令读不懂：{path}；在要用的检出里跑 {reinstall} 重装"
+        return False, f"装了{label}，但有问题（{'；'.join(issues)}）：{path}；在要用的检出里跑 {reinstall} 重装"
+
+    script = scripts[0]
+    if len(scripts) > 1:
+        target_desc = "、".join(str(s) for s in scripts)
+        return False, f"装了{label}，但指向多个不同脚本：{target_desc}；在要用的检出里跑 {reinstall} 重装"
+    mode = "可执行" if os.access(script, os.X_OK) else "不可执行（钩子用 python3 调它，不影响）"
+    return True, f"装了{label}（{event_names}）：{path} 指向 {script}，脚本在，{mode}"
+
+
+def hooks_status(path, stream_only=False):
+    data, why = read_settings(path)
+    if why:
+        print(why)
+        return 1
+    all_ok = True
+    for spec in _selected_specs(stream_only):
+        ok_flag, line = _hook_status_line(path, data, spec, stream_only=stream_only)
+        print(line)
+        if not ok_flag:
+            all_ok = False
+    return 0 if all_ok else 1
+
+
+def hooks(argv):
+    args = list(argv)
+    path = Path(SETTINGS_DEFAULT).expanduser()
+    if "--settings" in args:
+        idx = args.index("--settings")
+        if idx + 1 >= len(args):
+            print(HOOKS_USAGE)
+            return 2
+        path = Path(args[idx + 1]).expanduser()
+        del args[idx:idx + 2]
+    stream_only = "--stream" in args
+    if stream_only:
+        args.remove("--stream")
+    if len(args) != 1 or args[0] not in ("on", "off", "status"):
+        print(HOOKS_USAGE)
+        return 2
+    return {"on": hooks_on, "off": hooks_off, "status": hooks_status}[args[0]](path, stream_only=stream_only)
+
+
+DEFAULT_ROLES_PATH = "~/.claude/skills/lead/roles.json"
+DEFAULT_LEAD_ROLES_PY = "~/.claude/skills/lead/scripts/roles.py"
+LEAD_ARGS = ["--model", "claude-opus-5-5", "--effort", "high", "--permission-mode", "auto"]
+_OLD_LEAD_SUFFIX = re.compile(r"-old\d*$")
+
+
+def is_lead_name(name):
+    """Whether an agent is the current lead, excluding superseded -old panes."""
+    name = str(name or "").strip()
+    return name.startswith("lead-") and not _OLD_LEAD_SUFFIX.search(name)
+
+
+def _lead_args_from_roles_py():
+    """Ask the lead skill itself (`roles.py get lead`, which sees this machine's override).
+
+    Returns (args, None) on success, or (None, reason) when the caller must fall back.
+    """
+    script = Path(os.environ.get("ORCBOARD_ROLES_PY") or DEFAULT_LEAD_ROLES_PY).expanduser()
+    if not script.is_file():
+        return None, f"没有找到 {script}"
+    try:
+        out = subprocess.run(["python3", str(script), "get", "lead"],
+                             capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return None, "roles.py 超时（10 秒）"
+    except OSError as exc:
+        return None, f"roles.py 跑不起来（{exc}）"
+    if out.returncode != 0:
+        return None, f"roles.py 退出码 {out.returncode}"
+    lines = [line.strip() for line in out.stdout.splitlines()
+             if line.strip() and not line.strip().startswith("#")]
+    if not lines:
+        return None, "roles.py 没有输出"
+    try:
+        argv = shlex.split(lines[-1])
+    except ValueError:
+        return None, f"roles.py 输出拆不开（{lines[-1]}）"
+    if argv[:3] != ["--kind", "claude", "--"] or len(argv) <= 3:
+        return None, f"roles.py 输出不是 claude 启动参数（{lines[-1]}）"
+    return argv[3:], None
+
+
+def _lead_args_from_roles_json():
+    """The lead agent's args from the roles.json file, or None."""
+    path = os.environ.get("ORCBOARD_ROLES") or DEFAULT_ROLES_PATH
+    try:
+        with open(Path(path).expanduser(), encoding="utf-8") as f:
+            data = json.load(f)
+        role = (data.get("roles") or {}).get("lead") or {}
+        agent = (data.get("agents") or {}).get(role.get("use")) or {}
+        args = agent.get("args")
+        if isinstance(args, list) and args and all(isinstance(arg, str) for arg in args):
+            return [os.path.expanduser(arg) for arg in args]
+    except (OSError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def lead_args():
+    """The arguments the lead's Claude Code starts with: the lead skill's current setting.
+
+    Falls back to roles.json, then to LEAD_ARGS. Each fallback prints one line to stderr saying why.
+    """
+    args, reason = _lead_args_from_roles_py()
+    if args is not None:
+        return args
+    args = _lead_args_from_roles_json()
+    if args is not None:
+        print(f"{reason}，改用 roles.json 里的领队配置。", file=sys.stderr)
+        return args
+    print(f"{reason}，改用内置的领队参数（LEAD_ARGS）。", file=sys.stderr)
+    return list(LEAD_ARGS)
+
+
+def _lead_args_label(args):
+    model = args[args.index("--model") + 1] if "--model" in args and args.index("--model") + 1 < len(args) else ""
+    effort = args[args.index("--effort") + 1] if "--effort" in args and args.index("--effort") + 1 < len(args) else ""
+    return " + ".join(part for part in (model, effort) if part) or "lead 技能配置"
+
+
+def lead_guard_env_args(repo):
+    """`--env` arguments for the lead window when `<repo>/.claude/coord/dispatch.json` says `privacy: required` (#2764).
+
+    Same rule as the lead skill's `roles.py privacy_guard_env` (#2753): `required` puts the skill's gh/git shim
+    (`scripts/shim` beside roles.py) first on PATH and sets LEAD_PRIVACY. No file, no key, or `off`: no arguments.
+    Returns (args, None), or (None, reason) when the setting cannot be honoured and the lead must not start.
+    """
+    path = Path(repo) / ".claude" / "coord" / "dispatch.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], None
+    except (OSError, ValueError) as error:
+        return None, f"{path} 读不了（{error}）"
+    if not isinstance(data, dict):
+        return None, f"{path} 不是 JSON 对象"
+    privacy = data.get("privacy", "off")
+    if privacy == "off":
+        return [], None
+    if privacy != "required":
+        return None, f"{path} 的 privacy 只能是 off 或 required，现在是 {privacy!r}"
+    shim = Path(os.environ.get("ORCBOARD_ROLES_PY") or DEFAULT_LEAD_ROLES_PY).expanduser().parent / "shim"
+    if not os.path.isdir(shim):
+        return None, f"{path} 要求 privacy=required，但守门外壳目录 {shim} 不存在"
+    rest = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry != str(shim)]
+    return ["--env", "LEAD_PRIVACY=required", "--env", "PATH=" + os.pathsep.join([str(shim), *rest])], None
+
+
+def herdr(*args):
+    out = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=90)
+    if out.returncode != 0:
+        raise SystemExit(f"herdr {' '.join(args[:2])} 失败：{(out.stderr or out.stdout).strip()[:300]}")
+    return json.loads(out.stdout) if out.stdout.strip().startswith("{") else out.stdout
+
+
+def lead(project):
+    """Start the lead of one project: a new tab in its Herdr workspace, Claude Code at full strength, /lead."""
+    spaces = herdr("workspace", "list")["result"]["workspaces"]
+    ws = next((w for w in spaces if project in (w["workspace_id"], w["label"])), None)
+    new_workspace = ws is None
+    if ws is None:
+        repo = Path.home() / "project" / project
+        if not repo.is_dir():
+            print(f"Herdr 里没有叫 {project} 的 workspace，{repo} 也不存在。"
+                  f"先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
+            return 1
+        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True)
+        if top.returncode != 0:
+            print(f"{repo} 不是 Git 仓库。先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
+            return 1
+        guard, reason = lead_guard_env_args(top.stdout.strip() or repo)
+        if guard is None:
+            print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
+            return 1
+        created = herdr("workspace", "create", "--cwd", str(repo), "--label", project, "--no-focus", *guard)
+        ws = created["result"]["workspace"]
+        pane = created["result"]["root_pane"]["pane_id"]
+        print(f"新建了 workspace {ws['label']}（{ws['workspace_id']}）")
+        name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", ws["label"].lower()).strip("-"))[:32]
+        prompt = "/lead"
+    else:
+        agents = [a for a in herdr("agent", "list")["result"]["agents"] if a["workspace_id"] == ws["workspace_id"]]
+        current = next((a for a in agents if is_lead_name(a.get("name"))), None)
+        panes = herdr("pane", "list", "--workspace", ws["workspace_id"])["result"]["panes"]
+        cwd = next((p.get("cwd") for p in panes if p.get("cwd")), None) or str(Path.home() / "project" / ws["label"])
+        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        cwd = top.stdout.strip() if top.returncode == 0 else cwd
+        if current:
+            used = {a.get("name") for a in agents}
+            stamp = int(time.time())
+            while f"next-lead-{stamp}"[:32] in used:
+                stamp += 1
+            name = f"next-lead-{stamp}"[:32]
+            prompt = f"/lead succeed {current['pane_id']}"
+        else:
+            name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", ws["label"].lower()).strip("-"))[:32]
+            prompt = "/lead"
+        guard, reason = lead_guard_env_args(cwd)
+        if guard is None:
+            print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
+            return 1
+        tab = herdr("tab", "create", "--workspace", ws["workspace_id"], "--cwd", cwd, "--label", "lead", "--no-focus",
+                    *guard)
+        pane = tab["result"]["root_pane"]["pane_id"]
+    args = lead_args()
+    if new_workspace:
+        print(f"正在用 {_lead_args_label(args)} 启动 Claude Code…")
+    else:
+        print(f"在 {ws['label']} 新开了 tab（{pane}），正在用 {_lead_args_label(args)} 启动 Claude Code…")
+    started = subprocess.run(["herdr", "agent", "start", name, "--kind", "claude", "--pane", pane,
+                              "--timeout", "90000", "--", *args], capture_output=True, text=True)
+    if started.returncode != 0:
+        print(f"Claude Code 没有进入可输入状态（可能在等你确认信任这个目录）。去 {pane} 看一眼，"
+              f"处理完后在那里输入 {prompt}。\n{(started.stderr or started.stdout).strip()[:300]}")
+        return 1
+    herdr("agent", "prompt", name, prompt)
+    print(f"已启动 {name}，并发送了 {prompt}。在 Herdr 里切到 {ws['label']} 的 lead tab 就能跟它对话。")
+    return 0
+
+
+UI_BUILD_USAGE = "用法：orcboard ui-build [--dir <目录>]"
+
+
+def parse_ui_build_args(args):
+    """解析 ui-build 的参数，返回 (--dir 指定的目录或 None, 退出码或 None)。
+
+    退出码为 None 表示照常编译；--help／-h 打印用法后退出 0；不认的参数打印用法后退出 2。
+    这两种情况都不编译（#1775：以前不认的参数被忽略，照默认目录，也就是正式看板在用的那个，编了一遍）。
+    """
+    target_dir = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-h", "--help"):
+            print(UI_BUILD_USAGE)
+            return None, 0
+        if arg == "--dir" and i + 1 < len(args):
+            target_dir = Path(args[i + 1]).expanduser().resolve()
+            i += 2
+            continue
+        if arg == "--dir":
+            print(UI_BUILD_USAGE)
+            return None, 2
+        print(f"未知参数：{arg}\n{UI_BUILD_USAGE}")
+        return None, 2
+    return target_dir, None
+
+
+def main(argv):
+    cmd = argv[0] if argv else ""
+    if cmd == "":
+        return start() or open_page()
+    if cmd == "start":
+        return start()
+    if cmd == "stop":
+        return stop()
+    if cmd == "restart":
+        return restart(adopt="--adopt" in argv[1:])
+    if cmd == "status":
+        return status()
+    if cmd == "open":
+        return open_page()
+    if cmd == "logs":
+        return logs("-f" in argv[1:])
+    if cmd == "lead":
+        if len(argv) < 2:
+            print("用法：orcboard lead <项目名或 workspace id>")
+            return 2
+        return lead(argv[1])
+    if cmd == "autostart":
+        return autostart(argv[1] if len(argv) > 1 else "")
+    if cmd == "hooks":
+        return hooks(argv[1:])
+    if cmd == "doctor":
+        sys.path.insert(0, str(HERE / "tools"))
+        import doctor
+        return doctor.main()
+    if cmd == "tunnel":
+        sys.path.insert(0, str(HERE / "tools"))
+        import tunnel
+        return tunnel.main(argv[1:])
+    if cmd == "ui-build":
+        target_dir, code = parse_ui_build_args(argv[1:])
+        if code is not None:
+            return code
+        sys.path.insert(0, str(HERE))
+        import jobs.ui_publish
+        git_dir = HERE
+        try:
+            top_out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            if top_out.returncode == 0 and top_out.stdout.strip():
+                git_dir = Path(top_out.stdout.strip())
+        except Exception:
+            pass
+
+        if not (git_dir / "ui" / "package.json").exists():
+            print("没有 ui/package.json，跳过")
+            return 0
+
+        pub_status = jobs.ui_publish.build_once(git_dir=git_dir, ui_dir=target_dir, force=True)
+        if pub_status is None:
+            print("没有 ui/package.json，跳过")
+            return 0
+        if pub_status.get("state") == "ok":
+            print(f"ui-build 完成：{pub_status.get('tree')}（耗时 {pub_status.get('seconds')}s）")
+            return 0
+        else:
+            print(f"ui-build 失败：{pub_status.get('error_tail') or '未知错误'}")
+            return 1
+    if cmd == "run":
+        os.execv(sys.executable, [sys.executable, str(SERVER)])
+    print(__doc__.strip())
+    return 0 if cmd in ("-h", "--help", "help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
