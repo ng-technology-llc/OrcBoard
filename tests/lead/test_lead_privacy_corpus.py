@@ -59,6 +59,13 @@ OPEN_TAG = '<pasted_content id="4f9a12c7">'
 CLOSE_TAG = '</pasted_content id="4f9a12c7">'
 OTHER_OPEN_TAG = '<pasted_content id="b03e77d1">'
 
+# 评审（PR #16 首轮）复现用的长内容。长消息的现有规矩：一条消息超过 3000 字，只留头尾各 500 字。
+LONG_PASTE = "\n".join([PASTED, PASTED_TOO] * 130)  # 约 6000 字的粘贴内容，自己就超过上限
+SPEECH = [row for row in ROWS if row not in (*EVERYDAY, REPLY) and row not in LONG_PASTE]  # 一大段话，一行一句
+SPEECH_TEXT = "\n".join(SPEECH)  # 比头尾各留的 500 字长，又不到上限：单独成一条消息时本来一字不少
+if len(LONG_PASTE) < 5000 or not 800 < len(SPEECH_TEXT) <= 3000:
+    raise RuntimeError("skills/lead/privacy-fiction/base.txt 里的句子凑不出评审复现要的长度")
+
 STRUCTURED_NAMES = ("requests.json", "requests-archive.jsonl", "questions.json", "questions-archive.jsonl",
                     "decisions.md", "HANDOFF-archive.md")
 SUMMARY_WORD = "压缩摘要"
@@ -483,6 +490,32 @@ class UnclosedPasteTest(CorpusCase):
         text = self.beyond_everyday(record(blocks(f"{OPEN_TAG}\n{rest}")))
         self.assertIn(rest, text, "起头的标签后面的内容没有全收")
         self.assertNotIn(OPEN_TAG, text, "起头的标签本身进了摘录")
+
+    def assert_speech_whole(self, text: str) -> None:
+        """那一大段话一字不少：每一句都在，而且原样连着。"""
+        missing = [sentence for sentence in SPEECH if sentence not in text]
+        self.assertEqual(len(missing), 0, f"那一大段话 {len(SPEECH)} 句里有 {len(missing)} 句没收进摘录")
+        self.assertIn(SPEECH_TEXT, text, "那一大段话没有原样收进摘录")
+
+    def test_long_unclosed_paste_does_not_squeeze_out_the_words_in_another_block(self) -> None:
+        """评审复现 A：没闭合的长粘贴一块，一大段话另起一块，合起来超过长消息的上限；那段话一字不少。"""
+        unclosed = f"{OPEN_TAG}\n{LONG_PASTE}"
+        for name, texts in (("粘贴块在前", (unclosed, SPEECH_TEXT)), ("粘贴块在后", (SPEECH_TEXT, unclosed))):
+            with self.subTest(name):
+                self.assert_speech_whole(self.beyond_everyday(record(blocks(*texts))))
+
+    def test_dispatch_mark_inside_unclosed_paste_does_not_drop_the_words_in_another_block(self) -> None:
+        """评审复现 B：没闭合的粘贴内容开头带派工标记，一句话另起一块；这句话照收。"""
+        unclosed = f"{OPEN_TAG}\nRead and follow /srv/briefs/review.md exactly. Parameters: ISSUE=12.\n{PASTED}"
+        for name, texts in (("粘贴块在前", (unclosed, SAID)), ("粘贴块在后", (SAID, unclosed))):
+            with self.subTest(name):
+                self.assertIn(SAID, self.beyond_everyday(record(blocks(*texts))),
+                              "粘贴内容里带派工标记，把另一块里的话也丢了")
+
+    def test_long_unclosed_paste_does_not_cut_the_words_after_it_in_the_same_block(self) -> None:
+        """评审「不挡合并」那条：同一块里，没闭合的长粘贴、空行、一大段话；这段话一字不少。"""
+        text = self.beyond_everyday(record(blocks(f"{OPEN_TAG}\n{LONG_PASTE}\n\n{SPEECH_TEXT}")))
+        self.assert_speech_whole(text)
 
 
 class CompactSummaryTest(CorpusCase):
