@@ -670,18 +670,28 @@ SETTINGS_DEFAULT = "~/.claude/settings.json"
 HOOKS_USAGE = "用法：orcboard hooks on|off|status [--stream] [--settings <路径>]"
 
 
-def main_checkout():
-    """主检出：本脚本所在仓库的主工作区（git 公共目录的上一级）。不在 git 里时就是本脚本所在的目录。"""
+def main_checkout_of(directory):
+    """directory 所属仓库的主检出（.git 公共目录的上一级）；不在 Git 仓库或公共目录名不是 .git 时返回 None。"""
+    if not directory:
+        return None
+    base = Path(directory)
+    if not base.is_dir():
+        return None
     try:
-        out = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--git-common-dir"],
+        out = subprocess.run(["git", "-C", str(base), "rev-parse", "--git-common-dir"],
                              capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return HERE
+        return None
     text = out.stdout.strip()
     if out.returncode != 0 or not text:
-        return HERE
-    common = (HERE / text).resolve()
-    return common.parent if common.name == ".git" else HERE
+        return None
+    common = (base / text).resolve()
+    return common.parent if common.name == ".git" else None
+
+
+def main_checkout():
+    """主检出：本脚本所在仓库的主工作区（git 公共目录的上一级）。不在 git 里时就是本脚本所在的目录。"""
+    return main_checkout_of(HERE) or HERE
 
 
 def read_settings(path):
@@ -1074,14 +1084,20 @@ def _lead_args_label(args):
     return " + ".join(part for part in (model, effort) if part) or "lead 技能配置"
 
 
-def lead_guard_env_args(repo):
-    """`--env` arguments for the lead window when `<repo>/.claude/coord/dispatch.json` says `privacy: required` (#2764).
+def _coord_dir(repo):
+    claude_coord = Path(repo) / ".claude" / "coord"
+    return claude_coord if claude_coord.is_dir() else Path(repo) / ".scratch" / "coord"
 
-    Same rule as the lead skill's `roles.py privacy_guard_env` (#2753): `required` puts the skill's gh/git shim
-    (`scripts/shim` beside roles.py) first on PATH and sets LEAD_PRIVACY. No file, no key, or `off`: no arguments.
+
+def lead_guard_env_args(repo):
+    """`--env` arguments for the lead window when `<repo>`'s coord dir (`dispatch.json`) says `privacy: required` (#2764, #5).
+
+    Uses `<repo>/.claude/coord` if that directory exists, otherwise `<repo>/.scratch/coord` (matching `roles.py` / `seat.py`).
+    `required` checks that the skill's shim directory (`scripts/shim` beside `roles.py`) exists and has executable
+    `gh` and `git` files, then puts it first on PATH and sets LEAD_PRIVACY. No file, no key, or `off`: no arguments.
     Returns (args, None), or (None, reason) when the setting cannot be honoured and the lead must not start.
     """
-    path = Path(repo) / ".claude" / "coord" / "dispatch.json"
+    path = _coord_dir(repo) / "dispatch.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1096,17 +1112,91 @@ def lead_guard_env_args(repo):
     if privacy != "required":
         return None, f"{path} 的 privacy 只能是 off 或 required，现在是 {privacy!r}"
     shim = Path(os.environ.get("ORCBOARD_ROLES_PY") or DEFAULT_LEAD_ROLES_PY).expanduser().parent / "shim"
-    if not os.path.isdir(shim):
+    if not shim.is_dir():
         return None, f"{path} 要求 privacy=required，但守门外壳目录 {shim} 不存在"
-    rest = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry != str(shim)]
+    problems = []
+    for name in ("gh", "git"):
+        entry = shim / name
+        if not entry.is_file():
+            problems.append(f"缺少文件 {name}" if not entry.exists() else f"{name} 不是文件")
+        elif not os.access(entry, os.X_OK):
+            problems.append(f"{name} 不可执行")
+    if problems:
+        return None, f"{path} 要求 privacy=required，但守门外壳目录 {shim} 不完整（{'、'.join(problems)}）"
+    raw_path = os.environ.get("PATH", "")
+    rest = [entry for entry in raw_path.split(os.pathsep) if entry != str(shim)] if raw_path else []
     return ["--env", "LEAD_PRIVACY=required", "--env", "PATH=" + os.pathsep.join([str(shim), *rest])], None
+
+
+def _redact_path_value(text, args=()):
+    for arg in args:
+        if not isinstance(arg, str):
+            continue
+        if arg.startswith("PATH="):
+            val = arg[len("PATH="):]
+            text = text.replace(arg, "PATH=<略>")
+            if os.pathsep in val:
+                text = text.replace(val, "<略>")
+        elif arg.startswith("--env=PATH="):
+            inner = arg[len("--env="):]
+            val = inner[len("PATH="):]
+            text = text.replace(inner, "PATH=<略>")
+            if os.pathsep in val:
+                text = text.replace(val, "<略>")
+    env_path = os.environ.get("PATH", "")
+    if os.pathsep in env_path:
+        text = text.replace(env_path, "<略>")
+    return re.sub(r"PATH=[^\s'\"]+", "PATH=<略>", text)
 
 
 def herdr(*args):
     out = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=90)
     if out.returncode != 0:
-        raise SystemExit(f"herdr {' '.join(args[:2])} 失败：{(out.stderr or out.stdout).strip()[:300]}")
+        detail = _redact_path_value((out.stderr or out.stdout).strip(), args)[:300]
+        raise SystemExit(f"herdr {' '.join(args[:2])} 失败：{detail}")
     return json.loads(out.stdout) if out.stdout.strip().startswith("{") else out.stdout
+
+
+def _workspace_checkouts(ws, panes):
+    """Collect deduplicated main checkouts from workspace panes and ~/project/<label>, plus pane->checkout map."""
+    checkouts = []
+    pane_checkouts = {}
+    for pane in panes:
+        pcwd = pane.get("cwd")
+        if not pcwd:
+            continue
+        mc = main_checkout_of(pcwd)
+        if mc is None:
+            continue
+        if pane.get("pane_id"):
+            pane_checkouts[pane["pane_id"]] = mc
+        if mc not in checkouts:
+            checkouts.append(mc)
+    label = ws.get("label")
+    if label:
+        mc = main_checkout_of(Path.home() / "project" / label)
+        if mc is not None and mc not in checkouts:
+            checkouts.append(mc)
+    return checkouts, pane_checkouts
+
+
+def _guard_args_for_checkouts(checkouts):
+    """Evaluate lead_guard_env_args across all main checkouts: refuse if any fails, guard if any requires."""
+    guard = []
+    for mc in checkouts:
+        mc_guard, reason = lead_guard_env_args(mc)
+        if mc_guard is None:
+            return None, reason
+        if mc_guard:
+            guard = mc_guard
+    return guard, None
+
+
+def _fallback_tab_cwd(ws, panes):
+    """Original tab cwd fallback when no main checkout could be resolved."""
+    cwd = next((p.get("cwd") for p in panes if p.get("cwd")), None) or str(Path.home() / "project" / ws["label"])
+    top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return (top.stdout.strip() or cwd) if top.returncode == 0 else cwd
 
 
 def lead(project):
@@ -1125,11 +1215,18 @@ def lead(project):
         if top.returncode != 0:
             print(f"{repo} 不是 Git 仓库。先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
             return 1
-        guard, reason = lead_guard_env_args(top.stdout.strip() or repo)
-        if guard is None:
-            print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
-            return 1
-        created = herdr("workspace", "create", "--cwd", str(repo), "--label", project, "--no-focus", *guard)
+        main = main_checkout_of(repo)
+        if main is None:
+            cwd = top.stdout.strip() or str(repo)
+            guard = []
+            print(f"没有找到 {project} 的主检出，这次没有带拦截。")
+        else:
+            cwd = str(main)
+            guard, reason = lead_guard_env_args(main)
+            if guard is None:
+                print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
+                return 1
+        created = herdr("workspace", "create", "--cwd", cwd, "--label", project, "--no-focus", *guard)
         ws = created["result"]["workspace"]
         pane = created["result"]["root_pane"]["pane_id"]
         print(f"新建了 workspace {ws['label']}（{ws['workspace_id']}）")
@@ -1139,9 +1236,20 @@ def lead(project):
         agents = [a for a in herdr("agent", "list")["result"]["agents"] if a["workspace_id"] == ws["workspace_id"]]
         current = next((a for a in agents if is_lead_name(a.get("name"))), None)
         panes = herdr("pane", "list", "--workspace", ws["workspace_id"])["result"]["panes"]
-        cwd = next((p.get("cwd") for p in panes if p.get("cwd")), None) or str(Path.home() / "project" / ws["label"])
-        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        cwd = top.stdout.strip() if top.returncode == 0 else cwd
+        checkouts, pane_checkouts = _workspace_checkouts(ws, panes)
+        if checkouts:
+            guard, reason = _guard_args_for_checkouts(checkouts)
+            if guard is None:
+                print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
+                return 1
+            lead_mc = pane_checkouts.get(current.get("pane_id")) if current else None
+            if lead_mc is None and current and current.get("cwd"):
+                lead_mc = main_checkout_of(current["cwd"])
+            cwd = str(lead_mc or checkouts[0])
+        else:
+            cwd = _fallback_tab_cwd(ws, panes)
+            guard = []
+            print(f"没有找到 {ws['label']} 的主检出，这次没有带拦截。")
         if current:
             used = {a.get("name") for a in agents}
             stamp = int(time.time())
@@ -1152,10 +1260,6 @@ def lead(project):
         else:
             name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", ws["label"].lower()).strip("-"))[:32]
             prompt = "/lead"
-        guard, reason = lead_guard_env_args(cwd)
-        if guard is None:
-            print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
-            return 1
         tab = herdr("tab", "create", "--workspace", ws["workspace_id"], "--cwd", cwd, "--label", "lead", "--no-focus",
                     *guard)
         pane = tab["result"]["root_pane"]["pane_id"]
@@ -1167,8 +1271,9 @@ def lead(project):
     started = subprocess.run(["herdr", "agent", "start", name, "--kind", "claude", "--pane", pane,
                               "--timeout", "90000", "--", *args], capture_output=True, text=True)
     if started.returncode != 0:
+        detail = _redact_path_value((started.stderr or started.stdout).strip(), args)[:300]
         print(f"Claude Code 没有进入可输入状态（可能在等你确认信任这个目录）。去 {pane} 看一眼，"
-              f"处理完后在那里输入 {prompt}。\n{(started.stderr or started.stdout).strip()[:300]}")
+              f"处理完后在那里输入 {prompt}。\n{detail}")
         return 1
     herdr("agent", "prompt", name, prompt)
     print(f"已启动 {name}，并发送了 {prompt}。在 Herdr 里切到 {ws['label']} 的 lead tab 就能跟它对话。")
