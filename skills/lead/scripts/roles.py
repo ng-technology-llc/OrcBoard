@@ -2614,8 +2614,8 @@ def privacy_guard_env(coord_dir: Path | str | None = None) -> dict[str, str]:
     """The guard environment `<coord_dir>/dispatch.json` asks for (#2753); empty when `privacy` is off.
 
     `required` puts the gh/git shim first on PATH and turns it on with LEAD_PRIVACY.
-    An unreadable file, an unknown value, or a missing shim directory raises
-    PrivacyGuardError: guessing `off` would publish unscanned text.
+    An unreadable file, an unknown value, or a missing or non-executable shim
+    raises PrivacyGuardError: guessing `off` would publish unscanned text.
     """
     directory = Path(coord_dir) if coord_dir else coordfile.default_coord_dir(Path.cwd())
     path = directory / "dispatch.json"
@@ -2632,11 +2632,18 @@ def privacy_guard_env(coord_dir: Path | str | None = None) -> dict[str, str]:
         raise PrivacyGuardError("dispatch.json privacy（须为 off 或 required）")
     if privacy == "off":
         return {}
-    if not SHIM_DIR.is_dir():
-        raise PrivacyGuardError(f"dispatch.json privacy=required，但外壳目录不存在 {SHIM_DIR}")
+    shim_dir = SHIM_DIR
+    if not shim_dir.is_dir():
+        raise PrivacyGuardError(f"dispatch.json privacy=required，但外壳目录不存在 {shim_dir}")
+    for name in ("gh", "git"):
+        shim_file = shim_dir / name
+        if not shim_file.is_file():
+            raise PrivacyGuardError(f"dispatch.json privacy=required，但外壳文件不存在 {name}：{shim_file}")
+        if not os.access(shim_file, os.X_OK):
+            raise PrivacyGuardError(f"dispatch.json privacy=required，但外壳文件不可执行 {name}：{shim_file}")
     # A process already inside a guarded tab has the shim on its PATH; keep it once.
-    rest = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry != str(SHIM_DIR)]
-    return {"LEAD_PRIVACY": "required", "PATH": os.pathsep.join([str(SHIM_DIR), *rest])}
+    rest = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry != str(shim_dir)]
+    return {"LEAD_PRIVACY": "required", "PATH": os.pathsep.join([str(shim_dir), *rest])}
 
 
 def open_herdr_tab(
@@ -6231,6 +6238,13 @@ def command_relay_restart(options: argparse.Namespace) -> int:
     if not workspace_id:
         print("failed: missing HERDR_WORKSPACE_ID")
         return 4
+    repo_argument = launch_argument_value(launch_args, "--repo")
+    cwd = (Path(repo_argument).expanduser() if repo_argument else repo).resolve()
+    try:
+        privacy_guard_env(coordfile.default_coord_dir(cwd))
+    except (OSError, PrivacyGuardError) as error:
+        print(f"failed: {error}")
+        return 4
     name = relay_tab_name(options.prefix, options.issue)
     try:
         existing = find_tab_in_workspace(name, workspace_id)
@@ -6254,8 +6268,6 @@ def command_relay_restart(options: argparse.Namespace) -> int:
                 print(f"failed: {detail}")
                 return 4
 
-    repo_argument = launch_argument_value(launch_args, "--repo")
-    cwd = Path(repo_argument).expanduser() if repo_argument else repo
     if forget_names:
         try:
             write_relay_state_file(state_file, state)
@@ -6278,7 +6290,7 @@ def command_relay_restart(options: argparse.Namespace) -> int:
     code, info, err = run_relay_in_new_tab(
         prefix=options.prefix,
         issue=options.issue,
-        cwd=cwd.resolve(),
+        cwd=cwd,
         launch_args=launch_args,
     )
     if code != 0:
