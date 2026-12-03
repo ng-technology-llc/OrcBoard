@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from typing import Callable, Iterable, NamedTuple
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -500,6 +501,838 @@ class SameRuleElsewhereTests(unittest.TestCase):
             "account": "1", "machine": "1", "project": "2", "allow": "0",
             "sha256": hashlib.sha256(TERMS_JSON.encode("utf-8")).hexdigest(),
         }, shown(res))
+
+
+
+# ====================================================================================================
+# issue #13：通用规则补五处漏扫，去一处误报。
+#
+# 被测的还是命令行入口（`python3 -I`），不打桩。下面的名字、主机、域名都是编出来的，而且在运行时才拼成整串：
+# 用户目录、带主机的地址、名字加井号加数字、内网后缀的主机名，都不在本文件里连着出现，扫描程序扫这个文件
+# 本身时不会命中。名单用上面那份编出来的（PRIVACY_TERMS），或者带 `--rules-only`。
+# ====================================================================================================
+
+
+def glue(*parts: str) -> str:
+    """把几段拼成一个编出来的值。"""
+    return "".join(parts)
+
+
+def host(*labels: str) -> str:
+    return ".".join(labels)
+
+
+def at(local: str, domain: str) -> str:
+    return glue(local, "@", domain)
+
+
+def ref(name: str, number: object) -> str:
+    """别的仓库的单号写法：名字、井号、数字。"""
+    return glue(name, "#", str(number))
+
+
+LOGIN = glue("quor", "nel")  # 用户目录名，也当邮箱 @ 前面的那一段
+HOME_DIR = glue("/", "home", "/", LOGIN)
+USERS_DIR = glue("/", "Users", "/", LOGIN)
+REPO = glue("brindle", "wick")  # 别的仓库的名字
+ORG = glue("oskerry", "-", "labs")  # 别的组织
+ORG_REPO = glue(ORG, "/", REPO)
+OTHER_ORG = glue("tamsi", "vale")
+BOX = glue("cor", "vane")  # 内网里的一台机器
+COMPANY = host(ORG, "net")  # 公司域名
+CODE_HOST = host("git", ORG, "net")  # 私有的代码主机
+LISTED = glue("pellow", "mere")  # 示例文件里列的光名字
+LISTED_PAIR = glue("dun", "marrow", "/", "fen", "whistle")  # 示例文件里整条列出的「组织/名字」
+LISTED_PAIR_NAME = LISTED_PAIR.partition("/")[2]
+COMMENTED = glue("yarrow", "fen")  # 只写在示例文件的注释里
+LISTED_BOX = glue("ebb", "wick")  # 示例文件里列的主机
+PRIVATE_IP = host("10", "20", "30", "40")
+LISTED_IP = host("10", "9", "8", "7")
+# 任何输出里都不许出现的值。
+NEW_VALUES = (LOGIN, REPO, glue("osk", "erry"), OTHER_ORG, BOX)
+
+EXAMPLES_PATH = "config/privacy-examples.txt"
+REAL_EXAMPLES = REPO_ROOT / "config" / "privacy-examples.txt"
+# 工单点名的 21 个内置通用词：不带组织时不报，不分大小写。
+COMMON_WORDS = ("pr", "mr", "issue", "issues", "pull", "gh", "pkcs", "fix", "fixes", "fixed", "close", "closes",
+                "closed", "resolve", "resolves", "resolved", "bug", "ticket", "task", "step", "item")
+# 带实例的单元名的七种后缀；`target` 是真实的顶级域名，不在里面。
+UNIT_KINDS = ("service", "socket", "timer", "mount", "path", "slice", "scope")
+# 工单给了规则序号的只有 `project` 和 `machine`；`email`、`path` 的新写法只比类别。
+LOOSE_CLASSES = ("email", "path")
+STDIN_ROW_RE = re.compile(r"([a-z]+) stdin:(\d+) (\S+)")
+
+
+class Line(NamedTuple):
+    """`text` 的一行输入和它该报的东西。want 的每一项是 `类别` 或 `类别 规则序号`；空着就是这一行不许报。"""
+
+    name: str
+    text: str
+    want: tuple[str, ...] = ()
+
+
+def found_by_line(case: unittest.TestCase, res: subprocess.CompletedProcess) -> dict[int, set[tuple[str, str]]]:
+    """`text` 的输出按行号归好：行号对（类别，规则序号）。扫描没给出结论、输出格式不对都算失败。"""
+    case.assertIn(res.returncode, (0, 1), "扫描没给出结论" + shown(res))
+    found: dict[int, set[tuple[str, str]]] = {}
+    for row in lines_of(res.stdout):
+        match = STDIN_ROW_RE.fullmatch(row)
+        case.assertIsNotNone(match, f"`text` 的命中行是 `类别 stdin:行 规则序号`，这一行不是：{row}")
+        found.setdefault(int(match[2]), set()).add((match[1], match[3]))
+    case.assertEqual(res.returncode, 1 if found else 0, "退出码只看有没有命中" + shown(res))
+    return found
+
+
+def as_wanted(rows: Iterable[tuple[str, str]], want: tuple[str, ...]) -> list[str]:
+    """把报出来的（类别，规则序号）写成 want 的写法：want 里只写了类别的那几类不比规则序号。"""
+    return sorted({cls if cls in want else f"{cls} {rule}" for cls, rule in rows})
+
+
+def check_lines(case: unittest.TestCase, table: Iterable[Line], *args: object, **how) -> None:
+    """表里每一条各占一行，一次喂给 `text`，再逐行比报出来的东西。每一行都是单独的一例。"""
+    table = tuple(table)
+    case.assertFalse([line.name for line in table if "\n" in line.text], "夹具不对：一例只能占一行")
+    res = scan("text", *args, stdin="".join(f"{line.text}\n" for line in table), **how)
+    found = found_by_line(case, res)
+    case.assertLessEqual(max(found, default=0), len(table), "报了一个不存在的行号" + shown(res))
+    for number, line in enumerate(table, 1):
+        with case.subTest(line.name, text=line.text):
+            verdict = "该报 " + "、".join(line.want) if line.want else "不该报"
+            case.assertEqual(as_wanted(found.get(number, ()), line.want), sorted(line.want), f"{line.name}：{verdict}")
+
+
+def normal(case: unittest.TestCase, rows: Iterable[str]) -> set[str]:
+    """命中行去掉会变的部分再比：提交号写成 <提交>，没定规则序号的两类去掉序号。先验每一行的格式。"""
+    out = set()
+    for row in rows:
+        case.assertRegex(row, f"^{ROW_RE.pattern}$", "命中行的格式是 `类别 文件:行 规则序号`")
+        cls, where, rule = row.split(" ")
+        where = re.sub(r"^[0-9a-f]{12}/", "<提交>/", where)
+        out.add(f"{cls} {where}" if cls in LOOSE_CLASSES else f"{cls} {where} {rule}")
+    return out
+
+
+def assert_no_new_values(case: unittest.TestCase, res: subprocess.CompletedProcess, where: str) -> None:
+    printed = (res.stdout + res.stderr).lower()
+    for value in NEW_VALUES:
+        case.assertNotIn(value.lower(), printed, f"{where} 的输出里带了命中的值")
+
+
+_BUILT: dict[tuple[Path, str], Path] = {}
+
+
+def once(name: str, build: Callable[[], Path]) -> Path:
+    """用到才建、这一次运行只建一次的夹具仓库。"""
+    key = (World.tmp, name)
+    if key not in _BUILT:
+        _BUILT[key] = build()
+    return _BUILT[key]
+
+
+def write_lines(repo: Path, files: dict[str, list[str]]) -> None:
+    for relative, lines in files.items():
+        path = repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def fresh_checkout() -> Path:
+    """只有新规则才查全的仓库：第二个提交的说明、作者邮箱、新增的行里各有新规则该报的东西。"""
+    def build() -> Path:
+        rows = World.rows
+        repo = new_repo("fresh", (("start the shed notes", {"notes/tools.txt": rows[10:12]}),))
+        write_lines(repo, {
+            # 第一行就在文件的最开头：紧贴选项的用户路径前面什么都没有。
+            "compile_flags.txt": [f"-I{HOME_DIR}/proj/include", f"-L{USERS_DIR}/lib"],
+            "notes/remotes.txt": [f"origin  {at('git', CODE_HOST)}:team/repo.git (fetch)", rows[1],
+                                  f"From: nightly builds <{at('noreply', COMPANY)}>"],
+            "notes/hosts.txt": [f"wiki: http://{host(BOX, 'corp')}/x", rows[2], f"tracked in {ref(ORG_REPO, 45)}"],
+        })
+        git(repo, "add", "-A")
+        git(repo, "-c", f"user.email={at('noreply', COMPANY)}", "commit", "-q", "-m",
+            f"sync the shed notes with {ref(REPO, 123)}")
+        return repo
+    return once("fresh", build)
+
+
+# fresh_checkout() 里 `tree` 该打印的行（已经过 normal()）。
+FRESH_TREE = frozenset({
+    "path compile_flags.txt:1",
+    "path compile_flags.txt:2",
+    "email notes/remotes.txt:1",
+    "email notes/remotes.txt:3",
+    "machine notes/hosts.txt:1 4",
+    "project notes/hosts.txt:3 1",
+})
+# 同一个仓库里 `commits HEAD~1..HEAD` 该打印的行：上面每一行前面多一段提交号，再加说明和两个邮箱。
+FRESH_COMMITS = frozenset({re.sub(r"^(\S+) ", r"\1 <提交>/", row) for row in FRESH_TREE} | {
+    "project <提交>/message:1 1",
+    "email <提交>/author:1",
+    "email <提交>/committer:1",
+})
+
+
+def named_checkout() -> Path:
+    """命中只在文件名里的仓库：两个文件名是别的仓库的单号写法，一个是内网后缀的主机名。文件内容都干净。"""
+    def build() -> Path:
+        rows = World.rows
+        return new_repo("named", (("add the named files", {
+            f"{ref(REPO, 123)}.md": rows[3:5],
+            f"{ref(ORG_REPO, 45)}.txt": rows[0:2],
+            f"inventory/{host(BOX, 'lan')}": rows[1:3],
+        }),))
+    return once("named", build)
+
+
+def examples_checkout() -> Path:
+    """带示例文件的检出。示例文件开头是注释，后面一行一个；光名字故意写成首字母大写。"""
+    def build() -> Path:
+        return new_repo("examples", (("add the examples file", {
+            EXAMPLES_PATH: [
+                "# 测试用的示例文件：下面的名字都是编出来的。",
+                f"# {COMMENTED}",
+                LISTED.capitalize(),
+                LISTED_PAIR,
+                host(LISTED_BOX, "lan"),
+                host(LISTED_BOX, "internal"),
+                LISTED_IP,
+            ],
+            "notes/tools.txt": World.rows[10:12],
+        }),))
+    return once("examples", build)
+
+
+def units_checkout() -> Path:
+    """放单元文件的仓库：文件名和文件内容里都有带实例的单元名。"""
+    def build() -> Path:
+        tunnel, nightly = at("getty", host("tty1", "service")), at("backup", host("nightly", "timer"))
+        return new_repo("units", (("add the unit files", {
+            f"units/{tunnel}": ["[Unit]", "Description=console for the shed"],
+            f"units/{nightly}": ["[Timer]", "OnCalendar=daily"],
+            "notes/units.txt": [f"systemctl enable --now {tunnel}", f"systemctl list-timers {nightly}"],
+        }),))
+    return once("units", build)
+
+
+class OptionGluedUserPathTests(unittest.TestCase):
+    """要做的事第 1 条、验收「用户路径」：紧贴选项的用户路径，选项的连字符在文字最开头、或者它前面不是字母、
+    数字、下划线、连字符时都报 `path`；前面是字母或数字的照旧不报。"""
+
+    def test_reported_after_any_character_that_cannot_be_part_of_a_name(self):
+        table = (
+            Line("逗号后面", f"gcc,-I{HOME_DIR}/x", ("path",)),
+            Line("括号后面", f"(-L{USERS_DIR}/lib)", ("path",)),
+            Line("冒号后面", f"flags:-I{HOME_DIR}", ("path",)),
+            Line("反引号后面", f"`-I{HOME_DIR}/include`", ("path",)),
+            Line("方括号后面", f"[-L{USERS_DIR}/lib]", ("path",)),
+            Line("分号后面", f"make;-I{HOME_DIR}/x", ("path",)),
+            Line("空白后面（现有行为）", f"cc -I{HOME_DIR}/x", ("path",)),
+            Line("制表符后面（现有行为）", f"cc\t-I{HOME_DIR}/x", ("path",)),
+            Line("一行的开头，前面是换行（现有行为）", f"-I{HOME_DIR}/x", ("path",)),
+            Line("双引号后面（现有行为）", f'"-I{HOME_DIR}/x"', ("path",)),
+            Line("单引号后面（现有行为）", f"'-L{USERS_DIR}/lib'", ("path",)),
+            Line("等号后面（现有行为）", f"CFLAGS=-I{HOME_DIR}/include", ("path",)),
+            Line("不带选项的用户路径（现有行为）", f"cd {HOME_DIR}/x", ("path",)),
+            Line("连字符前面是字母：仓库里的相对路径", f"x-y{HOME_DIR}/index"),
+            Line("连字符前面是数字", f"r2-d{HOME_DIR}/index"),
+            Line("连字符前面是下划线", f"cc_-I{HOME_DIR}/x"),
+            Line("连字符前面还是连字符", f"cc--I{HOME_DIR}/x"),
+            Line("仓库里的相对路径", f"src{HOME_DIR}"),
+            Line("目录名是放行的 runner", "gcc,-I/home/runner/x"),
+            Line("目录名是放行的 user", "(-L/Users/user/lib)"),
+            Line("目录名是放行的 runner，空白后面（现有行为）", "cc -I/home/runner/x"),
+        )
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+
+    def test_reported_at_the_very_start_of_the_text(self):
+        cases = (
+            ("文字最开头的 -I", f"-I{HOME_DIR}/x\n", ["path"]),
+            ("文字最开头的 -L，后面没有换行", f"-L{USERS_DIR}/lib", ["path"]),
+            ("文字最开头，目录名是放行的 runner", "-I/home/runner/x\n", []),
+        )
+        for name, text, want in cases:
+            for flags in ((), ("--rules-only",)):
+                with self.subTest(name, flags=" ".join(flags)):
+                    found = found_by_line(self, scan("text", *flags, stdin=text))
+                    self.assertEqual(sorted({cls for cls, _rule in found.get(1, ())}), want, name)
+                    self.assertEqual(sorted(set(found) - {1}), [], "只有第 1 行有东西")
+        # 文件的第一行也是「文字最开头」：compile_flags.txt 每行一个选项。
+        res = scan("tree", "--rules-only", "--repo-dir", fresh_checkout(), "compile_flags.txt")
+        self.assertEqual(normal(self, lines_of(res.stdout)), {"path compile_flags.txt:1", "path compile_flags.txt:2"},
+                         "文件第 1 行开头的选项也要报" + shown(res))
+        assert_no_new_values(self, res, "`tree`")
+
+
+class GitAndNoreplyAddressTests(unittest.TestCase):
+    """要做的事第 2、3 条、验收「`git@` 和 `noreply@`」：这两种地址只对点了名的主机和域名放行，别的报 `email`。"""
+
+    def test_git_at_host_passes_only_for_public_code_hosts(self):
+        public = ("github.com", "ssh.github.com", "gist.github.com", "gitlab.com", "bitbucket.org", "codeberg.org")
+        table = [Line(f"公共代码托管站 {name}", f"{at('git', name)}:a/b.git") for name in public]
+        table += [
+            Line("公共代码托管站，ssh:// 写法", f"ssh://{at('git', 'github.com')}/a/b.git"),
+            Line("现有的示例域名", f"{at('git', 'git.example.com')}:team/repo.git"),
+            Line("私有的代码主机", f"{at('git', CODE_HOST)}:team/repo.git", ("email",)),
+            Line("私有的代码主机，ssh:// 写法", f"ssh://{at('git', CODE_HOST)}/team/repo.git", ("email",)),
+            Line("名字以 github.com 结尾、但不是它的子域", f"{at('git', glue(BOX, 'github.com'))}:a/b.git", ("email",)),
+            Line("把 github.com 当前缀的别的域名", f"{at('git', host('github.com', COMPANY))}:a/b.git", ("email",)),
+            Line("gitlab.com 的子域没点名", f"{at('git', host(BOX, 'gitlab.com'))}:a/b.git", ("email",)),
+            Line("只对 noreply 放行的域名", f"{at('git', 'anthropic.com')}:a/b.git", ("email",)),
+            Line("@ 前面不是 git（现有行为）", at(LOGIN, "github.com"), ("email",)),
+        ]
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+
+    def test_noreply_at_domain_passes_only_for_the_named_domains(self):
+        table = (
+            Line("GitHub", f"Co-authored-by: bot <{at('noreply', 'github.com')}>"),
+            Line("Anthropic", f"Co-Authored-By: Claude <{at('noreply', 'anthropic.com')}>"),
+            Line("GitHub 给的隐藏邮箱", at(f"12345+{LOGIN}", "users.noreply.github.com")),
+            Line("现有的示例域名", at("noreply", "example.com")),
+            Line("公司域名", at("noreply", COMPANY), ("email",)),
+            Line("公司域名，写在尖括号里", f"From: nightly builds <{at('noreply', COMPANY)}>", ("email",)),
+            Line("放行域名的子域没点名", at("noreply", host(BOX, "anthropic.com")), ("email",)),
+            Line("名字以 github.com 结尾、但不是它", at("noreply", glue(BOX, "github.com")), ("email",)),
+            Line("把 github.com 当前缀的别的域名", at("noreply", host("github.com", COMPANY)), ("email",)),
+            Line("只对 git 放行的域名", at("noreply", "gitlab.com"), ("email",)),
+            Line("@ 前面只是像 noreply（现有行为）", at("no-reply", COMPANY), ("email",)),
+        )
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+
+
+class UnitNameTests(unittest.TestCase):
+    """要做的事第 6 条、验收「systemd 的单元名」：带实例的单元名不当邮箱；真实的顶级域名照旧当邮箱。"""
+
+    def test_unit_names_with_an_instance_are_not_emails(self):
+        table = [
+            Line("终端登录的服务，带 tty1 实例", f"systemctl restart {at('getty', host('tty1', 'service'))}"),
+            Line("定时器", f"systemctl list-timers {at('backup', host('nightly', 'timer'))}"),
+        ]
+        table += [Line(f"后缀 {kind}", f"After={at('shed-sync', host('east', kind))}") for kind in UNIT_KINDS]
+        table += [
+            Line("真实的邮箱照旧报", at(LOGIN, host(glue("osk", "erry"), "com")), ("email",)),
+            Line("target 是真实的顶级域名，照旧报", at(LOGIN, host(BOX, "target")), ("email",)),
+            Line("services 是另一个后缀，照旧报", at(LOGIN, host(BOX, "services")), ("email",)),
+            Line("单元后缀夹在真实域名中间，照旧报", at(LOGIN, host(BOX, "service", COMPANY)), ("email",)),
+        ]
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+
+    def test_unit_files_in_a_repo_scan_clean(self):
+        repo = units_checkout()
+        for command, args in (("tree", ("tree", "--rules-only", "--repo-dir", repo)),
+                              ("commits", ("commits", "--rules-only", "--repo-dir", repo, "HEAD"))):
+            with self.subTest(command):
+                res = scan(*args)
+                self.assertEqual((res.returncode, lines_of(res.stdout)), (0, []),
+                                 f"`{command}`：单元文件的文件名和内容里的单元名都不该报" + shown(res))
+
+
+class OtherRepoRefTests(unittest.TestCase):
+    """要做的事第 4 条、验收「别的仓库的单号写法」：新的通用规则，类别 `project`，规则序号 `1`。"""
+
+    # 该报的写法。每一条不报的测试都拿第一条当对照：对照报了，才说明规则在跑。
+    CONTROL = Line("对照：别的仓库的单号", ref(REPO, 123), ("project 1",))
+    REPORTED = (
+        CONTROL,
+        Line("带组织", ref(ORG_REPO, 45), ("project 1",)),
+        Line("带组织，名字里有点", ref(f"{ORG_REPO}.js", 12), ("project 1",)),
+        Line("名字里有点", ref(f"{REPO}.io", 12), ("project 1",)),
+        Line("名字只有两个字符", ref(glue("q", "x"), 1), ("project 1",)),
+        Line("名字里有下划线和数字", ref(glue("brindle", "_", "wick2"), 9), ("project 1",)),
+        Line("写在句子里", f"已开 {ref(REPO, 12)} ← 「等回音」", ("project 1",)),
+        Line("写在括号里", f"（见 {ref(ORG_REPO, 7)}）", ("project 1",)),
+        Line("数字后面是句号", f"see {ref(REPO, 12)}.", ("project 1",)),
+        Line("名字前面紧挨着汉字", f"见{ref(REPO, 12)}", ("project 1",)),
+    )
+
+    def test_refs_to_other_repos_are_reported_as_project_rule_1(self):
+        table = self.REPORTED + (
+            Line("名单里的词照旧按名单的序号报", tagged(World.rows[6], PROJECT), ("project L1",)),
+        )
+        check_lines(self, table)
+
+    def test_rules_only_still_runs_the_generic_project_rule(self):
+        table = self.REPORTED + (
+            Line("名单里的词：`--rules-only` 不查名单", tagged(World.rows[6], PROJECT)),
+        )
+        check_lines(self, table, "--rules-only")
+        with self.subTest("没有名单也照跑"):
+            check_lines(self, table, "--rules-only", terms=None)
+        text = f"{self.CONTROL.text}\n"
+        with self.subTest("只查 project 这一类"):
+            res = scan("text", "--rules-only", "--classes", "project", stdin=text)
+            self.assertEqual((res.returncode, lines_of(res.stdout)), (1, ["project stdin:1 1"]), shown(res))
+        with self.subTest("只打印条数"):
+            res = scan("text", "--rules-only", "--counts", stdin=text)
+            self.assertEqual(res.returncode, 1, shown(res))
+            self.assertIn("project 1", lines_of(res.stdout), "`--rules-only --counts` 里要有 project 这一类的条数" + shown(res))
+        with self.subTest("只查 account：这一类只有名单规则，照旧没有规则可跑"):
+            res = scan("text", "--rules-only", "--classes", "account", stdin=text)
+            self.assertEqual(res.returncode, 2, shown(res))
+
+    def test_bare_numbers_and_common_words_are_not_refs(self):
+        table = [
+            self.CONTROL,
+            Line("只有井号加数字", "见 #12"),
+            Line("括号里的井号加数字", "合入了 (#10)"),
+            Line("PR", "PR#4"),
+            Line("issue", "issue#7"),
+            Line("Fixes", "Fixes#12"),
+            Line("step", "step#2"),
+            Line("bug", "bug#12"),
+            Line("密钥格式的名字", "RSA PKCS#8 and PKCS#1"),
+            Line("井号后面没有数字", "C# 写的"),
+            Line("名字只有一个字符", "a#1"),
+            Line("颜色", "color: #ff0012"),
+            Line("井号后面不是数字", "item#name"),
+            Line("井号后面是带字母的行号锚点", "src/app.py#L12"),
+            Line("数字后面紧跟字母", ref(REPO, "12abc")),
+        ]
+        for word in COMMON_WORDS:
+            table += [Line(f"内置通用词 {form}", f"{form}#5") for form in (word, word.upper(), word.capitalize())]
+        table += [
+            Line("通用词只认整词：加长了的不是通用词", ref(glue("step", "wise"), 2), ("project 1",)),
+            Line("通用词只认整词：别的缺陷库的名字", ref(glue("bug", "zilla"), 12), ("project 1",)),
+        ]
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+
+    def test_common_words_behind_an_org_are_reported(self):
+        table = [Line("内置通用词前面带了组织", ref(f"{ORG}/issues", 3), ("project 1",))]
+        table += [Line(f"内置通用词 {word} 前面带了组织", ref(f"{ORG}/{word}", 3), ("project 1",)) for word in COMMON_WORDS]
+        table += [Line("对照：不带组织的不报", "issues#3")]
+        check_lines(self, table, "--rules-only")
+
+    def test_han_right_before_the_number_is_not_a_ref(self):
+        check_lines(self, (
+            self.CONTROL,
+            Line("汉字紧挨着井号", "见#12"),
+            Line("汉字紧挨着井号，一行两处", "修了#6和#10"),
+            Line("汉字后面是 ASCII 名字：名字照旧算", f"修了{ref(REPO, 6)}和#10", ("project 1",)),
+        ), "--rules-only")
+
+    def test_urls_are_not_refs_but_a_one_slash_path_is(self):
+        check_lines(self, (
+            self.CONTROL,
+            Line("网址，路径里两个斜杠", "https://docs.example.com/team/repo#12"),
+            Line("不带协议的网址，三个斜杠", "docs.example.com/a/b/c#12"),
+            Line("网址，紧跟在 :// 的主机后面只有一个斜杠", "https://docs.example.com/page#3"),
+            Line("相对路径，两个斜杠", "src/docs/guide.md#12"),
+            Line("一个斜杠的相对路径加数字锚点", ref("docs/guide.md", 12), ("project 1",)),
+        ), "--rules-only")
+
+    def test_examples_file_lets_through_exactly_what_it_lists(self):
+        checkout = examples_checkout()
+        table = (
+            self.CONTROL,
+            Line("列了光名字：不带组织的写法不报", ref(LISTED, 123)),
+            Line("列了光名字：大小写不同也不报", ref(LISTED.upper(), 7)),
+            Line("列了光名字：前面带了组织照报", ref(f"{ORG}/{LISTED}", 3), ("project 1",)),
+            Line("列了整条「组织/名字」：这个写法不报", ref(LISTED_PAIR, 8)),
+            Line("列了整条「组织/名字」：大小写不同也不报", ref(LISTED_PAIR.upper(), 8)),
+            Line("同名但别的组织的照报", ref(f"{OTHER_ORG}/{LISTED_PAIR_NAME}", 8), ("project 1",)),
+            Line("更长的名字不是列出的那个名字", ref(f"{LISTED}-fork", 5), ("project 1",)),
+            Line("只写在注释里的名字照报", ref(COMMENTED, 5), ("project 1",)),
+            Line("内置通用词照旧放行", "PR#4"),
+            Line("内置通用词前面带了组织照报", ref(f"{ORG}/issues", 3), ("project 1",)),
+        )
+        runs = (
+            ("在检出里跑", (), {"cwd": checkout}),
+            ("用 --repo-dir 指到检出", ("--repo-dir", checkout), {}),
+            ("--rules-only", ("--rules-only",), {"cwd": checkout}),
+        )
+        for name, args, how in runs:
+            with self.subTest(name):
+                check_lines(self, table, *args, **how)
+
+    def test_text_outside_a_checkout_knows_only_the_builtin_words(self):
+        examples_checkout()  # 示例文件在别处的检出里：这一次不在检出里跑，读不到它
+        table = (
+            self.CONTROL,
+            Line("内置通用词照旧放行", "PR#4 issue#7 Fixes#12 PKCS#8"),
+            Line("别处的示例文件里列的名字，这里照报", ref(LISTED, 123), ("project 1",)),
+            Line("别处整条列出的「组织/名字」，这里照报", ref(LISTED_PAIR, 8), ("project 1",)),
+        )
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+
+    def test_a_ref_in_a_file_name_is_masked_up_to_the_hash(self):
+        """命中的范围是井号前面那一段（带组织时连组织一起），所以文件名里那一段整个打成 `***`。"""
+        repo = named_checkout()
+        runs = (
+            ("tree", ("tree", "--rules-only", "--repo-dir", repo), ""),
+            ("commits", ("commits", "--rules-only", "--repo-dir", repo, "HEAD"), "<提交>/"),
+        )
+        for command, args, prefix in runs:
+            with self.subTest(command):
+                res = scan(*args)
+                rows = normal(self, lines_of(res.stdout))
+                self.assertEqual({row for row in rows if row.startswith("project ")},
+                                 {f"project {prefix}***#123.md:0 1", f"project {prefix}***#45.txt:0 1"},
+                                 f"`{command}`：文件名里的命中打成 ***，行号写 0" + shown(res))
+                self.assertEqual(res.returncode, 1, shown(res))
+                assert_no_new_values(self, res, f"`{command}`")
+
+
+class InternalHostTests(unittest.TestCase):
+    """要做的事第 5 条、验收「内网后缀的主机名」：新的 `machine` 通用规则，规则序号 `4`。"""
+
+    CONTROL = Line("对照：内网后缀的主机名", f"http://{host(BOX, 'corp')}/x", ("machine 4",))
+
+    def test_hosts_with_an_internal_suffix_are_reported_as_machine_rule_4(self):
+        table = (
+            self.CONTROL,
+            Line("光主机名", host(BOX, "lan"), ("machine 4",)),
+            Line("多一级", host("db", BOX, "intranet"), ("machine 4",)),
+            Line("两段的后缀", host(BOX, "home", "arpa"), ("machine 4",)),
+            Line("localdomain", host(BOX, "localdomain"), ("machine 4",)),
+            Line("带端口，写在句子里", f"部署在 {host(BOX, 'lan')}:8080 上", ("machine 4",)),
+            Line("两边紧挨着汉字", f"登到{host(BOX, 'lan')}上再看", ("machine 4",)),
+            Line("后缀只是更长的词的开头：语料", "from nltk.corpus import words"),
+            Line("后缀只是更长的词的开头：语言", "i18n.lang"),
+            Line("只写后缀，前面没有名字", "后缀 .lan、.corp、.home.arpa 都算内网"),
+            Line("公开的示例域名", "foo.example.com"),
+        )
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+
+    def test_local_and_internal_count_only_right_after_a_scheme(self):
+        table = (
+            self.CONTROL,
+            Line("local，紧跟在 :// 后面", f"http://{host(BOX, 'local')}/", ("machine 4",)),
+            Line("internal，紧跟在 :// 后面，带端口", f"https://{host(BOX, 'internal')}:8443/x", ("machine 4",)),
+            Line("internal，多一级", f"http://{host('api', BOX, 'internal')}/v1", ("machine 4",)),
+            Line("local，前面没有 ://", f"ping {host(BOX, 'local')}"),
+            Line("internal，前面没有 ://", f"连 {host(BOX, 'internal')} 的库"),
+            Line("代码：线程局部变量", "state = threading.local()"),
+            Line("代码：本机的设置文件", "settings.local.json"),
+            Line("代码：本机的环境文件", ".env.local"),
+            Line("代码：内置模块的写法", "at node:internal/modules/cjs/loader"),
+            Line("代码：装饰器", "@pytest.mark.internal"),
+            Line("现有放行的示例域名", "http://test.local/"),
+            Line("公共的固定名字 host", "http://host.docker.internal:3000"),
+            Line("公共的固定名字 gateway", "http://gateway.docker.internal:8080/health"),
+            Line("公开的示例域名", "foo.example.com"),
+        )
+        for flags in ((), ("--rules-only",)):
+            with self.subTest(flags=" ".join(flags)):
+                check_lines(self, table, *flags)
+        # `<用户>@<名>.internal` 现在就报 email，照旧；不要求这条新规则再报一次 machine。
+        found = found_by_line(self, scan("text", stdin=f"ssh {at(LOGIN, host(BOX, 'internal'))}\n"))
+        classes = {cls for cls, _rule in found.get(1, ())}
+        self.assertIn("email", classes, "带用户的内网主机照旧报 email")
+        self.assertLessEqual(classes, {"email", "machine"})
+
+    def test_examples_file_lets_listed_hosts_through(self):
+        checkout = examples_checkout()
+        table = (
+            self.CONTROL,
+            Line("示例文件里列的主机", f"挂在 {host(LISTED_BOX, 'lan')} 上"),
+            Line("示例文件里列的主机，紧跟在 :// 后面", f"http://{host(LISTED_BOX, 'internal')}/"),
+            Line("没列的主机照报", f"http://{host(BOX, 'internal')}/", ("machine 4",)),
+            Line("示例文件里列的私网地址（现有行为）", f"连 {LISTED_IP} 的端口"),
+            Line("没列的私网地址照报（现有行为）", f"连 {PRIVATE_IP} 的端口", ("machine 1",)),
+        )
+        for name, args, how in (("在检出里跑", (), {"cwd": checkout}),
+                                ("--rules-only，用 --repo-dir 指到检出", ("--rules-only", "--repo-dir", checkout), {})):
+            with self.subTest(name):
+                check_lines(self, table, *args, **how)
+        with self.subTest("不在检出里跑：没有示例文件，列过的也照报"):
+            check_lines(self, (self.CONTROL, Line("别处列的主机", host(LISTED_BOX, "lan"), ("machine 4",))))
+
+
+class NewRuleOutputTests(unittest.TestCase):
+    """验收「整体」第 2、3 条和不变式第 2 条：新规则命中时输出行还是 `类别 文件:行 规则序号`，任何输出都不带命中的值；
+    退出码的规矩不变。"""
+
+    def test_tree_rows_keep_the_shape_and_hide_the_values(self):
+        repo = fresh_checkout()
+        for name, flags in (("带名单", ()), ("--rules-only", ("--rules-only",)), ("--strict", ("--strict",))):
+            with self.subTest(name):
+                res = scan("tree", *flags, "--repo-dir", repo)
+                self.assertEqual(normal(self, lines_of(res.stdout)), FRESH_TREE, shown(res))
+                self.assertEqual(res.returncode, 1, shown(res))
+                assert_no_new_values(self, res, "`tree`")
+
+    def test_commits_rows_cover_message_emails_and_added_lines(self):
+        repo = fresh_checkout()
+        for name, flags in (("带名单", ()), ("--rules-only", ("--rules-only",))):
+            with self.subTest(name):
+                res = scan("commits", *flags, "--repo-dir", repo, RANGE)
+                self.assertEqual(normal(self, lines_of(res.stdout)), FRESH_COMMITS, shown(res))
+                self.assertEqual(res.returncode, 1, shown(res))
+                assert_no_new_values(self, res, "`commits`")
+        with self.subTest("干净的一段提交照旧退出 0"):
+            res = scan("commits", "--rules-only", "--repo-dir", World.clean, RANGE)
+            self.assertEqual((res.returncode, lines_of(res.stdout)), (0, []), shown(res))
+
+    def test_exit_codes_stay_0_1_2(self):
+        hit = "".join(f"{line}\n" for line in (ref(REPO, 123), f"http://{host(BOX, 'corp')}/x"))
+        cases = (
+            ("新规则有命中，带名单", ("text",), {"stdin": hit}, 1),
+            ("新规则有命中，`--rules-only`", ("text", "--rules-only"), {"stdin": hit}, 1),
+            ("新规则有命中，只打印条数", ("text", "--rules-only", "--counts"), {"stdin": hit}, 1),
+            ("干净，`--rules-only`", ("text", "--rules-only"), {"stdin": World.clean_text}, 0),
+            ("干净的仓库，`--rules-only`", ("tree", "--rules-only", "--repo-dir", World.clean), {}, 0),
+            ("没有名单、也没带 `--rules-only`", ("text",), {"stdin": hit, "terms": None}, 2),
+            ("不认识的类别", ("text", "--rules-only", "--classes", "project,weather"), {"stdin": hit}, 2),
+        )
+        for name, args, how, code in cases:
+            with self.subTest(name):
+                res = scan(*args, **how)
+                self.assertEqual(res.returncode, code, f"{name}，要退出 {code}" + shown(res))
+                assert_no_new_values(self, res, name)
+
+
+class ExistingRulesTests(unittest.TestCase):
+    """不变式第 1 条：现有规则一条不放松，现在会报的改完还报；唯一的例外是带实例的单元名。"""
+
+    def test_existing_rules_still_report_and_only_unit_names_are_let_go(self):
+        quote = glue("Own", "er", " 说", "「先把东边那块地翻一遍」")
+        table = [
+            Line("邮箱", f"发给 {at(LOGIN, COMPANY)}", ("email",)),
+            Line("用户目录", f"cd {HOME_DIR}/work", ("path",)),
+            Line("挂进来的另一个系统的用户目录", f"/mnt/c{USERS_DIR}/work", ("path",)),
+            Line("数据盘上的用户目录", f"/Volumes/Data{USERS_DIR}", ("path",)),
+            Line("写成目录名的用户目录", f"-home-{LOGIN}-proj", ("path",)),
+            Line("转义过的用户目录", f"%2Fhome%2F{LOGIN}", ("path",)),
+            Line("私网地址", f"连 {PRIVATE_IP} 的端口", ("machine 1",)),
+            Line("本地 IPv6 地址", glue("fd", "12:3456:789a::1"), ("machine 2",)),
+            Line("组网域名", host(BOX, "tail1234", "ts", "net"), ("machine 3",)),
+            Line("引了交办人的原话", quote, ("speech",)),
+            Line("题号", glue("Q", "-", "RIVER7"), ("qid",)),
+            Line("名单里的词", tagged(World.rows[6], ACCOUNT), ("account L1",)),
+            Line("现有的放行：倍率图的文件名", "icon@2x.png"),
+            Line("现有的放行：示例域名的邮箱", "lead-test@example.invalid 和 user@example.com"),
+            Line("现有的放行：目录名 runner", "/home/runner/work"),
+            Line("现有的放行：公网地址", "8.8.8.8"),
+            Line("现有的放行：示例题号", "Q-DEMO-1"),
+        ]
+        table += [Line(f"唯一的例外：带实例的单元名（{kind}）", at("shed-sync", host("east", kind))) for kind in UNIT_KINDS]
+        check_lines(self, table)
+
+    def test_quoted_words_in_json_are_still_reported(self):
+        """`said` 只查 .json、.jsonl 文件，走 `tree`。同一个仓库里放一个带实例的单元名，它是唯一不再报的。"""
+        def build() -> Path:
+            return new_repo("legacy", (("add the log", {
+                "notes/log.json": ['{"at": "2026-11-02", "said": "先把东边那块地翻一遍再播种"}',
+                                   '{"at": "2026-11-03", "note": "watered"}'],
+                "notes/units.txt": [f"systemctl restart {at('getty', host('tty1', 'service'))}"],
+            }),))
+        res = scan("tree", "--rules-only", "--repo-dir", once("legacy", build))
+        self.assertEqual(lines_of(res.stdout), ["said notes/log.json:1 1"], shown(res))
+        self.assertEqual(res.returncode, 1, shown(res))
+
+
+class ExamplesFileTests(unittest.TestCase):
+    """要做的事第 7 条、验收「整体」第 1 条：检出里新建 `config/privacy-examples.txt`；这张单动到的文件和仓库里
+    现有的几处写法，带着它用 `--rules-only` 扫是干净的。"""
+
+    def test_examples_file_is_in_the_checkout_and_opens_with_a_comment(self):
+        self.assertTrue(REAL_EXAMPLES.is_file(), f"检出里要有 {EXAMPLES_PATH}")
+        lines = [line.strip() for line in REAL_EXAMPLES.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(lines and lines[0].startswith("#"), "文件开头要用注释写明规矩")
+        entries = [line for line in lines if not line.startswith("#")]
+        self.assertTrue(entries, "注释后面要有放行的名字，一行一个")
+        for entry in entries:
+            self.assertNotRegex(entry, r"\s", "一行一个，中间没有空白")
+
+    def test_files_this_ticket_touches_scan_clean_with_the_examples_file(self):
+        self.assertTrue(REAL_EXAMPLES.is_file(), f"检出里要有 {EXAMPLES_PATH}")
+        # 这张单动到的三个文件，加上仓库里现有的「名字加井号加数字」所在的文件（挪走了的不管）。
+        touched = ("skills/lead/scripts/privacy_scan.py", "tests/lead/test_lead_privacy_scan.py", EXAMPLES_PATH)
+        known = ("docs/lead-reply-format.md", "jobs/timing.py", "redaction.py")
+        repo = World.tmp / "selfscan"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        for relative in touched + tuple(name for name in known if (REPO_ROOT / name).is_file()):
+            (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO_ROOT / relative, repo / relative)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "copy the files to scan")
+        res = scan("tree", "--rules-only", "--repo-dir", repo)
+        self.assertEqual((res.returncode, lines_of(res.stdout)), (0, []),
+                         "这些文件带着检出里的示例文件扫，要一行都不报" + shown(res))
+        # 对照：同一个检出里，没列进示例文件的名字照报。上面那次干净不是因为规则没在跑。
+        control = scan("text", "--rules-only", "--repo-dir", repo, stdin=f"{ref(REPO, 123)}\n")
+        self.assertEqual((control.returncode, lines_of(control.stdout)), (1, ["project stdin:1 1"]), shown(control))
+
+
+class HeaderTextTests(unittest.TestCase):
+    """要做的事第 8 条：文件头的说明同步，写明示例文件的新用途。"""
+
+    def test_file_header_says_the_examples_file_also_serves_the_project_rule(self):
+        header = (ast.get_docstring(ast.parse(SCAN.read_text(encoding="utf-8"))) or "").splitlines()
+        mentions = [index for index, line in enumerate(header) if "privacy-examples.txt" in line]
+        self.assertTrue(mentions, f"文件头要照旧讲到 {EXAMPLES_PATH}")
+        # 旧说法只讲「machine 的通用规则遇到它们放行」。讲示例文件的那几行（连同上一行、下两行）里要讲到 project。
+        near = "\n".join(line for at_line in mentions for line in header[max(at_line - 1, 0):at_line + 3])
+        self.assertIn("project", near, "文件头讲示例文件的地方还是旧用途：`project` 的通用规则也看它")
+
+
+# 照 skills/lead/scripts/gh_guard.py:278-287 的原样：导入模块，按当前目录找检出的根，自己建 Scanner 和 Report。
+LIBRARY_USE_IN_PLACE = """\
+import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import privacy_scan
+probe = subprocess.run(privacy_scan.git_argv(Path("."), "rev-parse", "--show-toplevel"),
+                       stdin=subprocess.DEVNULL, capture_output=True, env=privacy_scan.git_env())
+root = Path(os.fsdecode(probe.stdout.removesuffix(b"\\n"))) if probe.returncode == 0 else None
+scanner = privacy_scan.Scanner(privacy_scan.CLASSES, privacy_scan.load_terms(), root)
+report = privacy_scan.Report(scanner)
+report.add_text(sys.stdin.buffer.read().decode("utf-8"), "body")
+print(json.dumps([list(row) for row in report.rows]))
+"""
+
+# 不变式第 4 条点名的、别的程序按名字引用的东西；`quotePath` 指 git_argv 里那一项设置，调用者靠后写的同名设置盖过它。
+NAMES_OTHERS_USE = ("Scanner", "Report", "CLASSES", "load_terms", "Refuse", "Parser", "git", "git_argv", "git_env",
+                    "toplevel", "tracked", "read_tracked", "is_binary", "in_checkout", "HAN_RE", "NOT_WORD_RE", "_WHO")
+NAMES_CHECK = """\
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import privacy_scan
+argv = privacy_scan.git_argv(Path("."), "-c", "core.quotePath=true", "diff")
+print(json.dumps({
+    "missing": [name for name in sys.argv[2:] if not hasattr(privacy_scan, name)],
+    "quote_path": [item for item in argv if "quotePath" in item],
+    "tail": argv[-3:],
+}))
+"""
+
+
+class SameRuleElsewhereNewRulesTests(unittest.TestCase):
+    """单子「同一规则的其他地方」列的五处调用，加上合进目标分支后搜索命令多出来的一处（tools/public_audit.py）：
+    新规则对每一处都自动生效。每一处照它自己的用法跑一次。"""
+
+    def test_library_use_sees_the_new_rules(self):
+        """skills/lead/scripts/gh_guard.py:278-287：导入模块自己建 Scanner，看 report.rows。"""
+        text = "".join(f"{line}\n" for line in (
+            ref(REPO, 123),
+            f"wiki: http://{host(BOX, 'corp')}/x",
+            f"{at('git', CODE_HOST)}:team/repo.git",
+            f"gcc,-I{HOME_DIR}/x",
+            ref(LISTED, 9),
+            tagged(World.rows[6], ACCOUNT),
+            f"systemctl restart {at('getty', host('tty1', 'service'))}",
+        ))
+        everywhere = [("project", 1, "1"), ("machine", 2, "4"), ("email", 3, ""), ("path", 4, ""), ("account", 6, "L1")]
+        cases = (
+            ("不在检出里：没有示例文件", World.tmp, everywhere + [("project", 5, "1")]),
+            ("在带示例文件的检出里：列出的名字不报", examples_checkout(), everywhere),
+        )
+        for name, cwd, expected in cases:
+            with self.subTest(name):
+                res = run_python("-B", "-c", LIBRARY_USE_IN_PLACE, SCRIPTS, cwd=cwd, stdin=text)
+                self.assertEqual(res.returncode, 0, shown(res))
+                rows = json.loads(res.stdout)
+                self.assertEqual({where for _cls, where, _line, _rule in rows} - {"body"}, set(), shown(res))
+                found = sorted((cls, line, "" if cls in LOOSE_CLASSES else rule) for cls, _where, line, rule in rows)
+                self.assertEqual(found, sorted(expected), shown(res))
+                assert_no_new_values(self, res, name)
+
+    def test_corpus_check_still_loads_its_names_and_masks_new_hits_in_file_names(self):
+        """skills/lead/scripts/privacy_corpus.py:33-34：把扫描程序当工具库用，打印文件名前先过 `safe_name`。"""
+        names = run_python("-B", "-c", NAMES_CHECK, SCRIPTS, *NAMES_OTHERS_USE)
+        self.assertEqual(names.returncode, 0, shown(names))
+        answer = json.loads(names.stdout)
+        self.assertEqual(answer["missing"], [], "别的程序按名字引用的东西不改名、不删")
+        self.assertEqual(answer["quote_path"], ["core.quotePath=false", "core.quotePath=true"],
+                         "git_argv 自己的 quotePath 设置在前，调用者的在后")
+        self.assertEqual(answer["tail"], ["-c", "core.quotePath=true", "diff"], "调用者的参数原样接在后面")
+        rows = World.rows
+        extract = World.tmp / "extract-named.jsonl"
+        extract.write_text("".join(
+            json.dumps({"kind": "message", "at": f"2026-11-0{day}", "text": text}, ensure_ascii=False) + "\n"
+            for day, text in enumerate((rows[3], rows[9]), 1)), encoding="utf-8")
+        extract.chmod(0o600)
+        res = run_python(CORPUS, "check", "--against", extract, "--repo-dir", named_checkout(), terms=None)
+        self.assertEqual(res.returncode, 1, shown(res))
+        printed = [line for line in lines_of(res.stdout) if line.startswith("corpus ")]
+        self.assertEqual(printed, ["corpus ***#123.md:1"], "原话比对打印的文件名里，新规则的命中也要打成 ***" + shown(res))
+        assert_no_new_values(self, res, "原话比对")
+
+    def test_ticket_scan_reports_the_new_classes(self):
+        """skills/lead/scripts/ticket-gate.py:86、1134：`text` 读「标题、空行、正文」，不给别的参数，只认类别。"""
+        cases = (
+            ("新规则都有命中", f"跟进 {ref(ORG_REPO, 45)}\n\nwiki 在 http://{host(BOX, 'corp')}/x\n"
+                               f"拉代码：{at('git', CODE_HOST)}:team/repo.git\n编译参数：`-I{HOME_DIR}/include`\n",
+             1, ["project", "machine", "email", "path"]),
+            ("只有放行的写法", f"合入了 PR#4\n\n拉代码：{at('git', 'github.com')}:a/b.git\n"
+                               f"重启 {at('getty', host('tty1', 'service'))}\n见 http://host.docker.internal:3000\n",
+             0, []),
+        )
+        for name, text, code, classes in cases:
+            with self.subTest(name):
+                res = scan("text", stdin=text)
+                found = list(dict.fromkeys(line.split()[0] for line in lines_of(res.stdout)))
+                self.assertEqual((res.returncode, found), (code, classes), shown(res))
+                assert_no_new_values(self, res, name)
+
+    def test_public_audit_scan_reports_the_new_classes(self):
+        """tools/public_audit.py:31、652-674：在检出根下跑 `text --repo-dir <检出>`，几段文字用换行连起来、末尾
+        不带换行；有命中就对半拆，拆到只剩一段时那一段就在文字的最开头。它只认退出码和类别。"""
+        checkout = examples_checkout()
+        units = (ref(REPO, 123), f"wiki: http://{host(BOX, 'corp')}/x", f"{at('git', CODE_HOST)}:team/repo.git",
+                 f"-I{HOME_DIR}/include")
+        cases = [("拆到只剩一段：" + cls, (unit,), 1, [cls])
+                 for unit, cls in zip(units, ("project", "machine", "email", "path"))]
+        cases += [
+            ("几段连在一起", units, 1, ["project", "machine", "email", "path"]),
+            ("示例文件里列的名字和主机", (ref(LISTED, 9), f"挂在 {host(LISTED_BOX, 'lan')} 上"), 0, []),
+            ("只有放行的写法", ("合入了 PR#4", f"重启 {at('getty', host('tty1', 'service'))}"), 0, []),
+            ("一段都没有（它开工前的自检）", (), 0, []),
+        ]
+        for name, chunk, code, classes in cases:
+            with self.subTest(name):
+                res = scan("text", "--repo-dir", checkout, cwd=checkout, stdin="\n".join(chunk))
+                found = list(dict.fromkeys(line.split()[0] for line in lines_of(res.stdout)))
+                self.assertEqual((res.returncode, found), (code, classes), shown(res))
+                assert_no_new_values(self, res, name)
+
+    def test_commit_gate_blocks_what_the_new_rules_find(self):
+        """tools/privacy_gate.py:37：真跑一次提交前的闸，它起子进程扫受版本控制的文件。"""
+        cases = (
+            ("新规则有命中", fresh_checkout(), 1, FRESH_TREE),
+            ("只有单元文件", units_checkout(), 0, frozenset()),
+        )
+        for name, repo, code, expected in cases:
+            with self.subTest(name):
+                checkout = World.tmp / f"gate-{repo.name}"
+                shutil.copytree(repo, checkout)
+                # 闸跑的是检出里的那一份扫描程序。放进去不提交，所以不在被扫的文件里。
+                (checkout / "skills" / "lead" / "scripts").mkdir(parents=True)
+                shutil.copyfile(SCAN, checkout / "skills" / "lead" / "scripts" / SCAN.name)
+                res = run_python(GATE, cwd=checkout)
+                self.assertEqual(res.returncode, code, f"提交前的隐私闸，{name}，要退出 {code}" + shown(res))
+                printed = [line for line in lines_of(res.stdout + res.stderr) if ROW_RE.fullmatch(line)]
+                self.assertEqual(normal(self, printed), expected, "闸拦下时要把新规则的命中行原样转出来" + shown(res))
+                assert_no_new_values(self, res, "提交前的隐私闸")
+
+    def test_export_scan_counts_the_new_rules(self):
+        """tools/export_fresh.py:36、134：`tree --strict --counts`，它只看退出码是 0 还是 1。"""
+        cases = (
+            ("内容里有新规则的命中", fresh_checkout(), 1, {"email", "path", "machine", "project"}),
+            ("只有文件名里有新规则的命中", named_checkout(), 1, {"machine", "project"}),
+            ("只有单元文件", units_checkout(), 0, set()),
+        )
+        for name, repo, code, classes in cases:
+            with self.subTest(name):
+                res = scan("tree", "--strict", "--counts", "--repo-dir", repo)
+                self.assertEqual(res.returncode, code, f"{name}，要退出 {code}" + shown(res))
+                counts = dict(COUNT_RE.fullmatch(row).groups() for row in lines_of(res.stdout))
+                self.assertEqual({cls for cls, count in counts.items() if count != "0"}, classes, shown(res))
 
 
 if __name__ == "__main__":
