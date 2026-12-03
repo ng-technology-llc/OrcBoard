@@ -1146,15 +1146,33 @@ def _redact_path_value(text, args=()):
     env_path = os.environ.get("PATH", "")
     if os.pathsep in env_path:
         text = text.replace(env_path, "<略>")
-    return re.sub(r"PATH=[^\s'\"]+", "PATH=<略>", text)
+    return re.sub(r"PATH=.*?(?=['\"\n]| --|$)", "PATH=<略>", text)
 
 
 def herdr(*args):
-    out = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=90)
+    label = " ".join(("herdr", *(str(a) for a in args[:2] if not str(a).startswith("-"))))
+    try:
+        out = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"{label} 超时（90 秒）") from None
+    except subprocess.CalledProcessError as exc:
+        raw = exc.stderr or exc.output or ""
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        detail = _redact_path_value(raw.strip(), args)[:300]
+        msg = f"{label} 失败：{detail}" if detail else f"{label} 失败（退出码 {exc.returncode}）"
+        raise SystemExit(msg) from None
+    except subprocess.SubprocessError:
+        raise SystemExit(f"{label} 失败：子进程调用异常") from None
+    except OSError as exc:
+        raise SystemExit(f"{label} 失败：{type(exc).__name__}（{exc.strerror or '无法执行'}）") from None
     if out.returncode != 0:
         detail = _redact_path_value((out.stderr or out.stdout).strip(), args)[:300]
-        raise SystemExit(f"herdr {' '.join(args[:2])} 失败：{detail}")
-    return json.loads(out.stdout) if out.stdout.strip().startswith("{") else out.stdout
+        raise SystemExit(f"{label} 失败：{detail}")
+    try:
+        return json.loads(out.stdout) if out.stdout.strip().startswith("{") else out.stdout
+    except ValueError:
+        raise SystemExit(f"{label} 返回了无法解析的 JSON") from None
 
 
 def _workspace_checkouts(ws, panes):
@@ -1195,7 +1213,10 @@ def _guard_args_for_checkouts(checkouts):
 def _fallback_tab_cwd(ws, panes):
     """Original tab cwd fallback when no main checkout could be resolved."""
     cwd = next((p.get("cwd") for p in panes if p.get("cwd")), None) or str(Path.home() / "project" / ws["label"])
-    top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    try:
+        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return cwd
     return (top.stdout.strip() or cwd) if top.returncode == 0 else cwd
 
 
@@ -1210,8 +1231,12 @@ def lead(project):
             print(f"Herdr 里没有叫 {project} 的 workspace，{repo} 也不存在。"
                   f"先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
             return 1
-        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True)
+        try:
+            top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                                 capture_output=True, text=True)
+        except (OSError, subprocess.SubprocessError):
+            print(f"{repo} 无法检查 Git 仓库状态。先确认 git 可用，再运行 orcboard lead {project}。")
+            return 1
         if top.returncode != 0:
             print(f"{repo} 不是 Git 仓库。先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
             return 1
@@ -1243,8 +1268,6 @@ def lead(project):
                 print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
                 return 1
             lead_mc = pane_checkouts.get(current.get("pane_id")) if current else None
-            if lead_mc is None and current and current.get("cwd"):
-                lead_mc = main_checkout_of(current["cwd"])
             cwd = str(lead_mc or checkouts[0])
         else:
             cwd = _fallback_tab_cwd(ws, panes)
@@ -1268,8 +1291,15 @@ def lead(project):
         print(f"正在用 {_lead_args_label(args)} 启动 Claude Code…")
     else:
         print(f"在 {ws['label']} 新开了 tab（{pane}），正在用 {_lead_args_label(args)} 启动 Claude Code…")
-    started = subprocess.run(["herdr", "agent", "start", name, "--kind", "claude", "--pane", pane,
-                              "--timeout", "90000", "--", *args], capture_output=True, text=True)
+    try:
+        started = subprocess.run(["herdr", "agent", "start", name, "--kind", "claude", "--pane", pane,
+                                  "--timeout", "90000", "--", *args], capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        print(f"启动 {name}（{pane}）超时。")
+        return 1
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"启动 {name}（{pane}）失败：{type(exc).__name__}。")
+        return 1
     if started.returncode != 0:
         detail = _redact_path_value((started.stderr or started.stdout).strip(), args)[:300]
         print(f"Claude Code 没有进入可输入状态（可能在等你确认信任这个目录）。去 {pane} 看一眼，"
