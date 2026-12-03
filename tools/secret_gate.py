@@ -295,7 +295,9 @@ def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
     all_findings: list[dict[str, object]] = []
     for start in range(0, len(pending), PUSH_BATCH_SIZE):
         batch = pending[start : start + PUSH_BATCH_SIZE]
-        log_opts = "--no-walk=unsorted " + " ".join(batch)
+        # `--remerge-diff` 只比对合并提交相对双亲自动合并结果的净改动：既拦住合并本身新增或解决冲突写入的密钥，
+        # 也不把目的地早已存在的旁支旧提交重报一遍（需要 git 2.36+）。
+        log_opts = "--no-walk=unsorted --remerge-diff " + " ".join(batch)
         code, findings = run_gitleaks(binary, repo_root, config, [f"--log-opts={log_opts}"])
         if code == 2:
             return 2
