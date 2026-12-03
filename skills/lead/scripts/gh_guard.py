@@ -5,7 +5,7 @@
   gh_guard.py git-push <真 git> <push 前的参数个数> <参数…>  推往网络地址的先确认推送钩子在
 
 放行就用 exec 换成真的程序，退出码、输出、信号都是它的。主动拒发一律退出 3；本程序自己出错也退出 3。
-输出里只有类别、第几行和固定的提示，不打印命中的值，也不打印参数和文件名。扫描只调 `privacy_scan.py`。
+输出里只有类别、规则名、第几行和固定的提示，不打印命中的值，也不打印参数和文件名。隐私扫描调 `privacy_scan.py`，密钥扫描调固定版本的 gitleaks。
 
 默认拒发：表外的子命令、写命令里认不出的选项都拒。加命令时照 `gh help <命令>` 补进下面的表。
 """
@@ -15,7 +15,7 @@ import os
 import re
 import signal
 import sys
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, Iterable, NamedTuple, NoReturn
 
 sys.dont_write_bytecode = True  # 技能副本里不留 __pycache__
 
@@ -190,16 +190,26 @@ def parse_options(options: str, args: list[str]) -> Parsed:
 KNOWN_KEYS = frozenset("body title name description message comment comments query variables labels labels[] note".split())
 
 
+def _sanitize_text(text: str) -> str:
+    """参数或文件里的坏字节按替换字符处理，避免传给扫描工具时编码失败。"""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 class Texts:
     """要发布的文字，连同它从哪来；标准输入读过就留着，放行时原样还给真的程序。"""
 
     def __init__(self) -> None:
         self.items: list[tuple[str, str]] = []
+        self.secret_items: list[tuple[str, str]] = []
         self.stdin: bytes | None = None
 
     def add(self, where: str, text: str) -> None:
         # 参数里的坏字节按替换字符扫；转发用的是原来的参数，不受影响。
-        self.items.append((where, text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")))
+        self.items.append((where, _sanitize_text(text)))
+
+    def add_secret(self, where: str, text: str) -> None:
+        """只交给密钥检查的附加段（键=值原样、--input/--json 原始全文）。"""
+        self.secret_items.append((where, _sanitize_text(text)))
 
     def read(self, name: str) -> str:
         """文件或标准输入（`-`）的全文。读不全、不是文本都拒。"""
@@ -236,12 +246,14 @@ class Texts:
         found = []
         for name, kind, value in parsed.given:
             if kind in ("raw", "field"):
-                key, _, text = value.partition("=")
+                key, sep, text = value.partition("=")
                 if kind == "field" and text.startswith("@"):
                     text = self.read(text[1:])
                 found.append((key, text))
                 self.add(f"--{name} 的键", key)
                 self.add(f"--{name} {key}" if key in KNOWN_KEYS else f"--{name} 的值", text)
+                if sep:
+                    self.add_secret(f"--{name} {key}" if key in KNOWN_KEYS else f"--{name} 的字段", f"{key}={text}")
         return found
 
 
@@ -268,9 +280,203 @@ HINTS = {
     "account": "账号只写序号或角色",
 }
 
+GITLEAKS_VERSION = "8.30.1"
+GITLEAKS_ENV = "ORCBOARD_GITLEAKS"
+GITLEAKS_LEAKS_EXIT = 10
+GITLEAKS_VERSION_TIMEOUT = 15
+GITLEAKS_SCAN_TIMEOUT = 300
+GITLEAKS_RULES = "[extend]\nuseDefault = true\n"
+RE_REVIEW_TOKEN_LINE = re.compile(
+    r"^Review token: ([0-9a-f]{32})(?:\s*[.。,，])?\s*$"
+)
+REVIEW_TOKEN_PLACEHOLDER = "<review-token>"
+GITLEAKS_UNAVAILABLE = (
+    f"找不到固定版本（{GITLEAKS_VERSION}）的 gitleaks 或运行失败；"
+    "请在本仓库的检出里运行 python3 tools/get_gitleaks.py 安装"
+)
+
+
+def _cache_gitleaks_path():
+    """固定版本 gitleaks 的缓存安装路径。"""
+    from pathlib import Path
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    cache_root = Path(os.path.abspath(os.path.expanduser(xdg))) if xdg else (Path.home() / ".cache")
+    return cache_root / "orcboard" / "gitleaks" / GITLEAKS_VERSION / "gitleaks"
+
+
+def _is_pinned_gitleaks(binary) -> bool:
+    """确认可执行文件存在、可执行且版本报告与 GITLEAKS_VERSION 相符。"""
+    import subprocess
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        return False
+    try:
+        res = subprocess.run(
+            [str(binary), "version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GITLEAKS_VERSION_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if res.returncode != 0:
+        return False
+    return bool(re.search(rf"(?<!\d){re.escape(GITLEAKS_VERSION)}(?!\d)", res.stdout))
+
+
+def _resolve_gitleaks():
+    """先看 ORCBOARD_GITLEAKS，再看固定缓存路径；不走 PATH，两处都要核对版本。"""
+    from pathlib import Path
+    override = os.environ.get(GITLEAKS_ENV, "").strip()
+    if override:
+        candidate = Path(os.path.abspath(os.path.expanduser(override)))
+        if _is_pinned_gitleaks(candidate):
+            return candidate
+        raise Refuse(GITLEAKS_UNAVAILABLE)
+    cache_bin = _cache_gitleaks_path()
+    if _is_pinned_gitleaks(cache_bin):
+        return cache_bin
+    raise Refuse(GITLEAKS_UNAVAILABLE)
+
+
+def _stderr_has_error(stderr: str) -> bool:
+    """gitleaks 遇到异常时可能只打 ERR 或 FTL 日志而退出 0；有就判工具出错。"""
+    for line in stderr.splitlines():
+        tokens = line.split()
+        if tokens and tokens[0] in ("ERR", "FTL"):
+            return True
+        if len(tokens) >= 2 and tokens[1] in ("ERR", "FTL"):
+            return True
+    return False
+
+
+def _prepare_gitleaks_input(segments: list[tuple[str, str]]) -> tuple[bytes, list[tuple[str, int]]]:
+    """把各段文字拼成一次 stdin 扫描的内容，并记住每个全局行号（从 1 起）对应的（来自哪里, 段内行号）。"""
+    out_lines: list[str] = []
+    line_map: list[tuple[str, int]] = []
+    for where, text in segments:
+        if not text.strip():
+            continue
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        for line_no, line in enumerate(lines, 1):
+            out_lines.append(REVIEW_TOKEN_PLACEHOLDER if RE_REVIEW_TOKEN_LINE.fullmatch(line) else line)
+            line_map.append((where, line_no))
+    if not out_lines:
+        return b"", []
+    return ("\n".join(out_lines) + "\n").encode("utf-8", "replace"), line_map
+
+
+def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
+    """在新建的空临时目录里运行 gitleaks stdin，用完即删；出错一律拒发。"""
+    import json
+    from pathlib import Path
+    import subprocess
+    import tempfile
+
+    child_env = {k: v for k, v in os.environ.items() if k not in ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")}
+    with tempfile.TemporaryDirectory(prefix="gh-guard-gitleaks-") as tmpdir:
+        rules_path = Path(tmpdir) / "gitleaks.toml"
+        rules_path.write_text(GITLEAKS_RULES, encoding="utf-8")
+        argv = [
+            str(binary),
+            "stdin",
+            "--no-banner",
+            "--no-color",
+            "--redact",
+            "--ignore-gitleaks-allow",
+            "--exit-code",
+            str(GITLEAKS_LEAKS_EXIT),
+            "-c",
+            str(rules_path),
+            "-i",
+            tmpdir,
+            "-f",
+            "json",
+            "-r",
+            "-",
+        ]
+        try:
+            res = subprocess.run(
+                argv,
+                cwd=tmpdir,
+                env=child_env,
+                input=payload,
+                capture_output=True,
+                timeout=GITLEAKS_SCAN_TIMEOUT,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise Refuse(GITLEAKS_UNAVAILABLE) from None
+
+    stdout = res.stdout.decode("utf-8", "replace")
+    stderr = res.stderr.decode("utf-8", "replace")
+    if res.returncode == GITLEAKS_LEAKS_EXIT:
+        try:
+            data = json.loads(stdout)
+        except ValueError:
+            raise Refuse(GITLEAKS_UNAVAILABLE) from None
+        if not isinstance(data, list) or not data or not all(isinstance(item, dict) for item in data):
+            raise Refuse(GITLEAKS_UNAVAILABLE)
+        return data
+    if res.returncode == 0 and not _stderr_has_error(stderr):
+        try:
+            data = json.loads(stdout)
+        except ValueError:
+            raise Refuse(GITLEAKS_UNAVAILABLE) from None
+        if data in ([], None):
+            return []
+    raise Refuse(GITLEAKS_UNAVAILABLE)
+
+
+def _scan_secrets(texts: Texts) -> None:
+    """把各段文字拼成一份交给固定版本的 gitleaks；有命中就拒发，绝不打印命中值。"""
+    payload, line_map = _prepare_gitleaks_input([*texts.items, *texts.secret_items])
+    if not payload:
+        return
+    binary = _resolve_gitleaks()
+    findings = _run_gitleaks_stdin(binary, payload)
+    if not findings:
+        return
+
+    def sort_key(item: dict[str, Any]) -> tuple[int, str]:
+        raw_line = item.get("StartLine")
+        return (raw_line if isinstance(raw_line, int) else 0, str(item.get("RuleID") or "unknown"))
+
+    grouped: dict[tuple[str, int], list[str]] = {}
+    all_rules: list[str] = []
+    for item in sorted(findings, key=sort_key):
+        rule = str(item.get("RuleID") or "unknown")
+        start_line = item.get("StartLine")
+        if isinstance(start_line, int) and 1 <= start_line <= len(line_map):
+            where, local_line = line_map[start_line - 1]
+        else:
+            where, local_line = "文本", start_line if isinstance(start_line, int) and start_line > 0 else 1
+        grouped.setdefault((where, local_line), []).append(rule)
+        all_rules.append(rule)
+
+    _raise_scan_refusal(
+        "密钥扫描拦下",
+        (f"  {'、'.join(dict.fromkeys(rules))}：{where}，第 {line} 行" for (where, line), rules in grouped.items()),
+        ("密钥、令牌、密码不写进文字；要举例就写「一个令牌」",),
+        list(dict.fromkeys(all_rules)),
+    )
+
+
+def _raise_scan_refusal(header: str, hit_rows: Iterable[str], hints: Iterable[str], found: list[str]) -> NoReturn:
+    """统一拼出拦截提示并拒发，不带命中原文、参数和文件路径。"""
+    lines = [f"{header}："]
+    lines += dict.fromkeys(hit_rows)
+    lines.append("改法（按提示改了再发，不换办法绕开）：")
+    lines += dict.fromkeys(f"  {hint}" for hint in hints)
+    lines.append(f"连续两次被拦仍写不出来，就发一条只有这一行的评论：BLOCKED {header}：{'、'.join(found)}")
+    raise Refuse("\n".join(lines))
+
 
 def scan(texts: Texts) -> None:
-    """有命中就拒发。名单缺失、扫描程序坏了也会抛出来，同样不发。"""
+    """有命中就拒发。名单缺失、扫描程序或 gitleaks 坏了也会抛出来，同样不发。"""
     if not any(text.strip() for _where, text in texts.items):
         return
     import subprocess
@@ -287,15 +493,15 @@ def scan(texts: Texts) -> None:
     report = privacy_scan.Report(scanner)
     for where, text in texts.items:
         report.add_text(text, where)
-    if not report.rows:
-        return
-    lines = ["隐私扫描拦下："]
-    lines += dict.fromkeys(f"  {cls}：{where}，第 {line} 行" for cls, where, line, _rule in report.rows)
-    found = list(dict.fromkeys(row[0] for row in report.rows))
-    lines.append("改法（按提示改了再发，不换办法绕开）：")
-    lines += dict.fromkeys(f"  {HINTS.get(cls, '删掉这一处')}" for cls in found)
-    lines.append(f"连续两次被拦仍写不出来，就发一条只有这一行的评论：BLOCKED 隐私扫描拦下：{'、'.join(found)}")
-    raise Refuse("\n".join(lines))
+    if report.rows:
+        found = list(dict.fromkeys(row[0] for row in report.rows))
+        _raise_scan_refusal(
+            "隐私扫描拦下",
+            (f"  {cls}：{where}，第 {line} 行" for cls, where, line, _rule in report.rows),
+            (HINTS.get(cls, "删掉这一处") for cls in found),
+            found,
+        )
+    _scan_secrets(texts)
 
 
 # ---------- gh api ----------
@@ -337,13 +543,15 @@ def check_graphql(texts: Texts, parsed: Parsed) -> bool:
     queries = [text for key, text in texts.fields(parsed) if re.match(r"query(?:\[|$)", key)]
     source = parsed.last("input")
     if source is not None:
-        body = load_json(texts.read(source))
+        raw_input = texts.read(source)
+        body = load_json(raw_input)
         pairs = [pair for pair in body if isinstance(pair, tuple)] if isinstance(body, list) else []
         found = [value for key, value in pairs if key == "query"]
         if not found or not all(isinstance(value, str) for value in found):
             raise Refuse("--input 里取不出 query，分不清是不是 mutation")
         queries += found
         texts.add_json(body)
+        texts.add_secret("--input", raw_input)
     if not queries:
         raise Refuse("取不出 query，分不清是不是 mutation")
     # 先认出字符串再去注释，字符串里的 # 不算注释。
@@ -390,6 +598,7 @@ def check_api(args: list[str], texts: Texts) -> None:
         body = texts.read(source)
         if body.strip():
             texts.add_json(load_json(body))
+            texts.add_secret("--input", body)
     scan(texts)
 
 
@@ -432,7 +641,9 @@ def check_text_command(pair: tuple[str, str], args: list[str], texts: Texts) -> 
         elif kind == "file":
             texts.add(f"--{name}", texts.read(value))
         elif kind == "json" and value not in FALSE_WORDS:
-            texts.add_json(load_json(texts.read("-")))
+            raw_json = texts.read("-")
+            texts.add_json(load_json(raw_json))
+            texts.add_secret("--json", raw_json)
     texts.fields(parsed)
     names = {name for name, kind, value in parsed.given if kind != "bool" or value not in FALSE_WORDS}
     if not all(names & set(group) for group in command.need):
