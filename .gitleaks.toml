@@ -1,5 +1,176 @@
-# OrcBoard gitleaks 配置：沿用 gitleaks 自带默认规则。
-# 放行项只按路径或按规则加，且每条须写明理由。
+# OrcBoard gitleaks 配置：沿用 gitleaks 自带的默认规则，另补默认规则不认、redaction.py 的 RULES 认的 17 类写法。
+# 被误拦了怎么办：先把测试和文档里的假值改成运行时拼接，不在文件里写出完整的一串。
+# 确实要放行，就在这份文件里给那条规则加放行项，写明是哪条规则、哪个路径、那一段文字的正则，并写理由；不许整文件、整目录放行。
+# 不在源文件里写行内放行记号，不加 .gitleaksignore。
 
 [extend]
 useDefault = true
+
+# ── 带固定前缀的令牌 ──
+
+[[rules]]
+id = "orcboard-sk-rk-pk-key"
+description = "sk-、rk-、pk- 加 16 位以上的长串（对应 redaction.py RULES 第 1 条）"
+regex = '''\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b'''
+keywords = ["sk-", "rk-", "pk-"]
+
+[[rules]]
+id = "orcboard-aws-access-key-id"
+description = "AKIA 加 16 位大写字母或数字，含默认规则不认的 0、1、8、9（对应 redaction.py RULES 第 4 条）"
+regex = '''\bAKIA[0-9A-Z]{16}\b'''
+keywords = ["akia"]
+
+[[rules]]
+id = "orcboard-bearer-token"
+description = "Bearer 加 20 位以上的长串，值在同一行（对应 redaction.py RULES 第 5 条）"
+regex = '''(?i)\bBearer[ \t]+([A-Za-z0-9._~+/=-]{20,})'''
+secretGroup = 1
+keywords = ["bearer"]
+
+# ── 私钥 ──
+
+[[rules]]
+id = "orcboard-private-key-begin"
+description = "只有 BEGIN 行、没有 END 行的 PEM 私钥：BEGIN 行加后面的正文（对应 redaction.py RULES 第 8 条）"
+regex = '''-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z0-9+/=]{16,}(?:\s|\\[nr])*)+'''
+keywords = ["-----begin"]
+
+[[rules]]
+id = "orcboard-private-key-end"
+description = "BEGIN 行被去掉的 PEM 私钥：正文加 END 行（对应 redaction.py RULES 第 9 条）"
+regex = '''[A-Za-z0-9+/=]{16,}(?:(?:\s|\\[nr])+[A-Za-z0-9+/=]{16,})*(?:\s|\\[nr])+-----END [A-Z0-9 ]*PRIVATE KEY-----'''
+keywords = ["private key-----"]
+
+[[rules]]
+id = "orcboard-private-key-body"
+description = "两行 PEM 标记都没有、只剩正文的私钥，按 base64 固定的开头认（对应 redaction.py RULES 第 10 条）"
+regex = '''(?m)(?:^|[^A-Za-z0-9+/=\n])((?:MII[A-Za-z0-9+/]{3}IBADANBgkqhkiG9w0BAQEF|MII[A-Za-z0-9+/]{3}IBAAKC|MI[GH][A-Za-z0-9+/]AgEAMB[AM]GByqGSM49AgEG|MHcCAQEEI|MIGkAgEBBDA|MIHcAgEBBEI|MC4CAQAwBQYDK2V[uw]|b3BlbnNzaC1rZXktdjEA)[A-Za-z0-9+/=]{20,})'''
+secretGroup = 1
+keywords = ["mii", "mig", "mih", "mhcc", "mc4c", "b3blbnnzac1rzxktdjea"]
+
+# ── 其他服务的令牌 ──
+
+[[rules]]
+id = "orcboard-convex-deploy-key"
+description = "Convex 部署钥，如 prod:<名字>|<钥匙>（对应 redaction.py RULES 第 11 条）"
+regex = '''\b(?:prod|dev|preview|project):[A-Za-z0-9_-]{1,128}(?::[A-Za-z0-9_-]{1,128}){0,6}\|([A-Za-z0-9+/=_-]{20,})'''
+secretGroup = 1
+keywords = ["prod:", "dev:", "preview:", "project:"]
+
+[[rules]]
+id = "orcboard-webhook-signing-secret"
+description = "whsec_ 开头的回调签名钥（对应 redaction.py RULES 第 14 条）"
+regex = '''\bwhsec_[A-Za-z0-9+/=]{24,}'''
+keywords = ["whsec_"]
+
+[[rules]]
+id = "orcboard-google-oauth-client-secret"
+description = "GOCSPX- 开头的 Google OAuth 客户端密钥（对应 redaction.py RULES 第 18 条）"
+regex = '''\bGOCSPX-[A-Za-z0-9_-]{20,}'''
+keywords = ["gocspx-"]
+
+[[rules]]
+id = "orcboard-huggingface-token"
+description = "hf_ 加 30 位以上字母或数字，含默认规则不认的带数字的形状（对应 redaction.py RULES 第 23 条）"
+regex = '''\bhf_[A-Za-z0-9]{30,}\b'''
+keywords = ["hf_"]
+
+[[rules]]
+id = "orcboard-notion-token"
+description = "secret_ 或 ntn_ 加 40 位以上字母或数字（对应 redaction.py RULES 第 26 条）"
+regex = '''\b(?:secret|ntn)_[A-Za-z0-9]{40,}\b'''
+keywords = ["secret_", "ntn_"]
+
+[[rules]]
+id = "orcboard-supabase-token"
+description = "sbp_ 加 40 位十六进制（对应 redaction.py RULES 第 28 条）"
+regex = '''\bsbp_[a-f0-9]{40}\b'''
+keywords = ["sbp_"]
+
+[[rules]]
+id = "orcboard-telegram-bot-token"
+description = "Telegram 机器人令牌：8 到 10 位编号、冒号、AA 加 33 位（对应 redaction.py RULES 第 32 条）"
+regex = '''\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b'''
+keywords = [":aa"]
+
+# ── 夹在文字里的口令 ──
+
+[[rules]]
+id = "orcboard-url-password"
+description = "连接地址里夹着的密码，如 <协议>://<用户>:<密码>@<主机>（对应 redaction.py RULES 第 21 条）"
+regex = '''(?i)[a-z][a-z0-9+.-]{0,31}://[^\s:@/"']+:([^\s@/"']{8,})@'''
+secretGroup = 1
+keywords = ["://"]
+
+[[rules]]
+id = "orcboard-keychain-password"
+description = "macOS 钥匙串命令里的口令：add-*-password 的 -w、unlock-keychain 和 create-keychain 的 -p，值在同一行（对应 redaction.py RULES 第 22 条）"
+regex = '''\bsecurity[ \t]+(?:add-(?:generic|internet)-password\b[^\n]{0,500}?[ \t]-w|(?:unlock|create)-keychain\b[^\n]{0,500}?[ \t]-p)[ \t]+(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"'-][^\s"']*))'''
+keywords = ["security"]
+
+[[rules.allowlists]]
+description = "redaction.py 的注释在说明命令的写法，<password> 是占位符，不是口令"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^redaction\.py$''']
+regexes = ['''^\s*# security add-generic-password \.\.\. -w <password>, or unlock-keychain -p <password>\.''']
+
+[[rules]]
+id = "orcboard-http-basic"
+description = "HTTP Basic 凭据：Basic 加同一行 16 位以上的 base64（对应 redaction.py RULES 第 33 条）"
+regex = '''\bBasic[ \t]+([A-Za-z0-9+/]{16,}={0,2})'''
+secretGroup = 1
+keywords = ["basic"]
+
+[[rules]]
+id = "orcboard-assigned-secret"
+description = "名字像密钥的赋值或字段，值是普通口令：名字的最后一个词是 secret、password、token 这类，值写在同一行（对应 redaction.py RULES 第 34 条 _assignments）"
+regex = '''(?m)(?:^|[^A-Za-z0-9_.\n])["']?(?:(?:[A-Za-z][A-Za-z0-9_.-]{0,80}[_.-])?(?:(?i:secret|password|passwd|passphrase|token|dsn|apikey)|(?i:private|api|secret|signing|access|encryption)[_.-](?i:key))|[A-Za-z][A-Za-z0-9_.-]{0,80}[a-z0-9](?:Secret|SECRET|Password|PASSWORD|Passwd|PASSWD|Passphrase|PASSPHRASE|Token|TOKEN|Dsn|DSN|Apikey|APIKEY|ApiKey|(?:Private|Api|Secret|Signing|Access|Encryption)(?:Key|KEY))|(?:private|api|secret|signing|access|encryption)(?:Key|KEY))["']?[ \t]*[:=][ \t]*(?:"((?:[^"\\\n]|\\.){6,})"|'([^'\n]{6,})'|\\"([^"\\\n]{6,})\\"|([^\s"'`,;(){}\[\]<>\\$][^\s"'`,;(){}\[\]<>\\]{5,}))'''
+keywords = ["secret", "password", "passwd", "passphrase", "token", "dsn", "apikey", "key"]
+
+# 本仓库里的放行项：规则 + 路径 + 那一行的文字。
+[[rules.allowlists]]
+description = "act/web_push_send.mjs 里把函数的返回值赋给变量，值是函数名，不是口令"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^act/web_push_send\.mjs$''']
+regexes = ['''^\s*const authSecret = decodeB64UrlStrict\(''']
+
+[[rules.allowlists]]
+description = "redaction.py 的注释在说明口令长度的下限，举的是常见的示例口令"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^redaction\.py$''']
+regexes = ['''^\s*# DB_PASSWORD= on the page \(PASSWORD=hunter2\), so the floor sits lower\.''']
+
+[[rules.allowlists]]
+description = "web/show.py 里把函数的返回值赋给变量，值是以下划线开头的函数名，不是口令"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^web/show\.py$''']
+regexes = ['''^\s*real_token = _resolve_token_dir\(''']
+
+# 值指向别处、不是口令本身的不算（对应 redaction.py 的 refers_to_secret）。每条在测试的反例里都有对应的一行。
+[[rules.allowlists]]
+description = "值是纯字母的单词、下划线连起来的小写标识符、全大写的变量名、数字、尖括号占位符"
+regexes = [
+    '''^[A-Za-z]+$''',
+    '''^[a-z]+(?:_[a-z]+)+$''',
+    '''^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$''',
+    '''^\d+$''',
+    '''^<[^>]*>$''',
+]
+
+[[rules.allowlists]]
+description = "值是不带引号的成员访问，如 process.env.API_KEY、args.password"
+regexTarget = "match"
+regexes = [
+    '''[:=][ \t]*[A-Za-z_$][\w$]*\??\.[A-Za-z_$]''',
+]
+
+[[rules.allowlists]]
+description = "名字里有 public 这个词：EXPO_PUBLIC_*、NEXT_PUBLIC_* 的值会进客户端，不是密钥"
+regexTarget = "match"
+regexes = [
+    '''(?:^|[^A-Za-z0-9])(?:public|Public|PUBLIC)[_.-]|[a-z0-9]Public[A-Z_.-]''',
+]
