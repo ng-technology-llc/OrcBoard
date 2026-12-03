@@ -6,6 +6,17 @@
   check --against <摘录文件> --repo-dir <检出> [路径…]  比受版本控制的文件（读工作树里的内容）；
                                                         `--base <提交>` 时只比这之后新增的行
 
+提取规则（build）：只收对话里未被派工模板或非人工格式占掉的句子。第一条带文字的用户记录（isMeta、
+isSidechain、压缩摘要、工具结果不算）因 DISPATCH_MARK 不收时，整份对话不收；其余对话里按单条排除开头带
+领队任务书路径的消息，按文字块排除约定里的非人工格式（auto、lead_skill_message、
+recommendation_request）、带通知词的方括号标题（reserved_prefix 除外）与 Another Claude session sent a
+message: 外壳；答题卡回执（answer_numbered、answer_quoted，不含 recommendation_request）在开头那对
+`「` 与随后的第一个 `」` 紧跟 `：` 时去掉从开头到该 `：` 的部分，只收后面的回答，否则整条照收。格式约定从
+../contract/docs/contract/schemas/board-message.schema.json 读取，读不到或缺少所需定义时退出 2。
+两处取舍：一、交办人直接打进干活窗口的话（第一条带文字的用户记录是固定模板的对话）不再收，统计行的
+里面本来会收的消息条数用来盯这件事；二、交办人自己打的话若正好以任务书路径、上述约定格式、带通知词的
+方括号标题或会话转发外壳开头，这一条或这一块也不收。
+
 算命中：两边都按行去掉标点和空白后，连续 10 个以上汉字相同，或连续 8 个以上英文词相同（不分大小写；数字和汉字会断开英文）。
 命中行是 `corpus 文件:行`，任何情况下都不打印内容。退出码同 privacy_scan.py：0 干净，1 有命中，2 用法或来源问题。
 
@@ -16,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
@@ -25,7 +37,7 @@ import re
 import stat
 import sys
 import tempfile
-from typing import Iterable, Iterator, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I 不带脚本所在目录
@@ -34,18 +46,113 @@ import privacy_scan as core  # noqa: E402
 from privacy_scan import Refuse  # noqa: E402
 
 ALLOW_FILE = Path(".local/state/lead/corpus-allow.tsv")
+CONTRACT_SCHEMA = (
+    Path(__file__).resolve().parent.parent / "contract" / "docs" / "contract" / "schemas" / "board-message.schema.json"
+)
 HAN_RUN = 10
 WORD_RUN = 8
 LONG_MESSAGE = 3000
 LONG_KEEP = 500
 DISPATCH_HEAD = 400
 DISPATCH_MARK = "Read and follow"
+BRIEF_PATH_RE = re.compile(r"skills/lead/briefs/[A-Za-z0-9_-]+\.md")
+RELAYED_PREFIX = "Another Claude session sent a message:"
+BRACKET_WORDS = ("程序", "领队", "通知", "来自", "转告", "转达", "lead")
+BRACKET_MAX_END = 60
 
 
 class Said(NamedTuple):
     kind: str  # message，或结构化文件名
     at: str  # 消息的日期（本机时间）；结构化文件不记
     text: str
+
+
+class ContractRules(NamedTuple):
+    non_owner: tuple[Callable[[str], bool], ...]
+    reserved_prefix: Callable[[str], bool]
+    answer_card: tuple[Callable[[str], bool], ...]
+
+
+@dataclass
+class Stats:
+    summaries: int = 0
+    whole: int = 0
+    inside: int = 0
+    brief: int = 0
+    contract: int = 0
+    bracket: int = 0
+    relayed: int = 0
+    answers: int = 0
+
+
+# ---------- 约定格式 ----------
+
+
+def _compile_schema_node(
+    node: object, defs: dict[str, object], seen: frozenset[str] = frozenset()
+) -> Callable[[str], bool]:
+    """把 board-message.schema.json 里的一条定义编译成文本匹配函数。"""
+    if not isinstance(node, dict):
+        raise ValueError("schema node must be a dict")
+    checks: list[Callable[[str], bool]] = []
+    if "$ref" in node:
+        ref = node["$ref"]
+        if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
+            raise ValueError("unsupported $ref")
+        name = ref[len("#/$defs/"):]
+        if name in seen or name not in defs:
+            raise ValueError("invalid $ref target")
+        checks.append(_compile_schema_node(defs[name], defs, seen | {name}))
+    if "pattern" in node:
+        pattern = node["pattern"]
+        if not isinstance(pattern, str):
+            raise ValueError("pattern must be a str")
+        regex = re.compile(pattern)
+        checks.append(lambda text, rx=regex: rx.search(text) is not None)
+    for key, combiner in (("anyOf", any), ("allOf", all)):
+        if key in node:
+            items = node[key]
+            if not isinstance(items, list) or not items:
+                raise ValueError(f"{key} must be a non-empty list")
+            branches = tuple(_compile_schema_node(item, defs, seen) for item in items)
+            checks.append(lambda text, branches=branches, comb=combiner: comb(fn(text) for fn in branches))
+    if not checks:
+        raise ValueError("empty schema rule")
+    if "not" in node:
+        neg = _compile_schema_node(node["not"], defs, seen)
+        checks.append(lambda text, neg=neg: not neg(text))
+    return lambda text, checks=tuple(checks): all(fn(text) for fn in checks)
+
+
+def load_contract(path: Path = CONTRACT_SCHEMA) -> ContractRules:
+    """读取并编译领队工具自带的那份看板消息格式约定；读不到或缺少所需定义时抛出 Refuse。"""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Refuse("约定文件缺失") from None
+    except (OSError, UnicodeDecodeError):
+        raise Refuse("约定文件读不了") from None
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        raise Refuse("约定文件不是合法的 JSON") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("$defs"), dict):
+        raise Refuse("约定文件格式不对")
+    defs = doc["$defs"]
+    needed = ("auto", "lead_skill_message", "recommendation_request", "reserved_prefix", "answer_numbered", "answer_quoted")
+    compiled: dict[str, Callable[[str], bool]] = {}
+    for key in needed:
+        if key not in defs:
+            raise Refuse(f"约定文件缺 {key}")
+        try:
+            compiled[key] = _compile_schema_node(defs[key], defs)
+        except (ValueError, TypeError, re.error):
+            raise Refuse(f"约定文件里的 {key} 格式不对") from None
+    return ContractRules(
+        non_owner=(compiled["auto"], compiled["lead_skill_message"], compiled["recommendation_request"]),
+        reserved_prefix=compiled["reserved_prefix"],
+        answer_card=(compiled["answer_numbered"], compiled["answer_quoted"]),
+    )
 
 
 # ---------- 对话记录 ----------
@@ -65,35 +172,78 @@ def split_owner_part(text: str) -> tuple[bool, str]:
     return False, "" if SYSTEM_RE.match(text) else text
 
 
-def owner_message(row: object) -> str:
-    """这条记录里交办人说的话；不是交办人说的给空串。"""
+def user_blocks(row: object) -> list[dict] | None:
+    """是人发且带文字的用户记录（不含 tool_result）时返回块列表，否则返回 None。"""
     if not isinstance(row, dict) or row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain"):
-        return ""
+        return None
     if row.get("isCompactSummary") is True:  # 会话压缩后程序写的摘要
-        return ""
+        return None
     origin = row.get("origin")
     if isinstance(origin, dict) and origin.get("kind", "human") != "human":
-        return ""
+        return None
     if row.get("promptSource", "typed") not in ("typed", "queued"):
-        return ""
+        return None
     message = row.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
     if not isinstance(blocks, list):
-        return ""
+        return None
     blocks = [block for block in blocks if isinstance(block, dict)]
     if any(block.get("type") == "tool_result" for block in blocks):
-        return ""
-    # 先去粘贴块再看开头；没闭合粘贴标签起头的新增部分单独记，不能把同一条消息里别的块的话挤掉或按派工标记整条丢掉。
-    parts = [split_owner_part(block["text"]) for block in blocks if isinstance(block.get("text"), str)]
-    kept_text = "\n".join(part for unclosed, part in parts if part and not unclosed)
-    if DISPATCH_MARK in kept_text[:DISPATCH_HEAD]:
-        return ""
+        return None
+    if not any(isinstance(block.get("text"), str) and block["text"].strip() for block in blocks):
+        return None
+    return blocks
+
+
+def is_bracket_notice(text: str, reserved_prefix: Callable[[str], bool]) -> bool:
+    """去掉开头空白后以【开头、第一个】在 60 以内且中间无换行、标题含通知词，且不是 reserved_prefix。"""
+    stripped = text.lstrip()
+    if reserved_prefix(stripped) or not stripped.startswith("【"):
+        return False
+    end = stripped.find("】")
+    if end == -1 or end > BRACKET_MAX_END:
+        return False
+    title = stripped[1:end]
+    if "\n" in title:
+        return False
+    lowered = title.lower()
+    return any(word in lowered for word in BRACKET_WORDS)
+
+
+def filter_parts(parts: list[tuple[bool, str]], contract: ContractRules) -> tuple[str, int, int, int, int]:
+    """按第 3 至 7 条逐块筛选文字块并做长消息截短；返回 `(留下的文字, 按约定, 方括号标题, 别的会话转来, 回执)`。"""
+    kept: list[tuple[bool, str]] = []
+    n_contract = n_bracket = n_relayed = n_answers = 0
+    for unclosed, part in parts:
+        if not part:
+            continue
+        if unclosed:
+            kept.append((True, part))
+            continue
+        if any(match(part) for match in contract.non_owner):
+            n_contract += 1
+            continue
+        if is_bracket_notice(part, contract.reserved_prefix):
+            n_bracket += 1
+            continue
+        if part.startswith(RELAYED_PREFIX):
+            n_relayed += 1
+            continue
+        if any(match(part) for match in contract.answer_card):
+            open_q = part.find("「")
+            close_q = part.find("」", open_q + 1) if open_q != -1 else -1
+            if close_q != -1 and part.startswith("：", close_q + 1):
+                part = part[close_q + 2:]
+                n_answers += 1
+        if part.strip():
+            kept.append((False, part))
+    kept_text = "\n".join(part for unclosed, part in kept if not unclosed)
     if len(kept_text) <= LONG_MESSAGE:
-        return "\n".join(part for _, part in parts if part)
+        return "\n".join(part for _, part in kept), n_contract, n_bracket, n_relayed, n_answers
     kept_text = f"{kept_text[:LONG_KEEP]}\n{kept_text[-LONG_KEEP:]}"
-    extra = [part for unclosed, part in parts if part and unclosed]
-    return "\n".join((kept_text, *extra))
+    extra = [part for unclosed, part in kept if unclosed]
+    return "\n".join((kept_text, *extra)), n_contract, n_bracket, n_relayed, n_answers
 
 
 def local_date(value: object) -> str:
@@ -103,9 +253,12 @@ def local_date(value: object) -> str:
         return ""
 
 
-def read_conversation(path: Path) -> tuple[list[Said], int]:
-    """这份对话里交办人的话，和压缩摘要的条数（别的规则本来也会挡掉的照样算）。"""
-    said, summaries = [], 0
+def read_conversation(path: Path, contract: ContractRules) -> tuple[list[Said], Stats]:
+    """这份对话里交办人的话，和排除／回执统计（边读边筛，不把整份对话读进内存）。"""
+    said: list[Said] = []
+    stats = Stats()
+    first_seen = False
+    dispatched = False
     with open(path, "rb") as handle:
         for line in handle:
             # 语料有几十 GB，先按字节排除。字符串里的引号是转义过的，不会误中第二、三个条件。
@@ -116,10 +269,38 @@ def read_conversation(path: Path) -> tuple[list[Said], int]:
             except ValueError:  # 会话中断时最后一行会写一半
                 continue
             if isinstance(row, dict) and row.get("isCompactSummary") is True:
-                summaries += 1
-            elif text := owner_message(row):
+                stats.summaries += 1
+                continue
+            blocks = user_blocks(row)
+            if blocks is None:
+                continue
+            # 先去粘贴块再看开头；没闭合粘贴标签起头的新增部分单独记，不能把同一条消息里别的块的话挤掉或按派工标记整条丢掉。
+            parts = [split_owner_part(block["text"]) for block in blocks if isinstance(block.get("text"), str)]
+            raw_kept = "\n".join(part for unclosed, part in parts if part and not unclosed)
+            if not first_seen:
+                first_seen = True
+                if DISPATCH_MARK in raw_kept[:DISPATCH_HEAD]:
+                    dispatched = True
+                    stats.whole += 1
+                    continue
+            if DISPATCH_MARK in raw_kept[:DISPATCH_HEAD]:
+                continue
+            if BRIEF_PATH_RE.search(raw_kept[:DISPATCH_HEAD]):
+                if not dispatched:
+                    stats.brief += 1
+                continue
+            text, n_contract, n_bracket, n_relayed, n_answers = filter_parts(parts, contract)
+            if dispatched:
+                if text:
+                    stats.inside += 1
+                continue
+            stats.contract += n_contract
+            stats.bracket += n_bracket
+            stats.relayed += n_relayed
+            stats.answers += n_answers
+            if text:
                 said.append(Said("message", local_date(row.get("timestamp")), text))
-    return said, summaries
+    return said, stats
 
 
 # ---------- 结构化文件 ----------
@@ -168,7 +349,18 @@ def span(rows: Iterable[Said]) -> str:
     return f"{dates[0]} 至 {dates[-1]}" if dates else "没有日期"
 
 
-def read_source(source: Path) -> tuple[int, list[Said], int]:
+def merge_stats(total: Stats, part: Stats) -> None:
+    total.summaries += part.summaries
+    total.whole += part.whole
+    total.inside += part.inside
+    total.brief += part.brief
+    total.contract += part.contract
+    total.bracket += part.bracket
+    total.relayed += part.relayed
+    total.answers += part.answers
+
+
+def read_source(source: Path, contract: ContractRules) -> tuple[int, list[Said], Stats]:
     if not source.is_dir():
         raise Refuse("语料目录缺失")
     conversations = sorted(path for path in (source / "projects").rglob("*.jsonl") if path.is_file())
@@ -182,15 +374,15 @@ def read_source(source: Path) -> tuple[int, list[Said], int]:
             raise Refuse(f"语料里缺 {name}，或者读不了") from None
         except (ValueError, KeyError, TypeError):
             raise Refuse(f"语料里的 {name} 格式不对") from None
-    summaries = 0
+    total = Stats()
     for path in conversations:
         try:
-            said, skipped = read_conversation(path)
+            said, conv_stats = read_conversation(path, contract)
         except OSError:
             raise Refuse("有一份对话读不了") from None
         rows += said
-        summaries += skipped
-    return len(conversations), rows, summaries
+        merge_stats(total, conv_stats)
+    return len(conversations), rows, total
 
 
 def write_private(path: Path, rows: list[Said]) -> None:
@@ -219,16 +411,18 @@ def build(sources: list[Path], out: Path) -> None:
     refuse_checkout(out, "摘录文件")
     if any(source.resolve() in (out.resolve(), *out.resolve().parents) for source in sources):
         raise Refuse("摘录文件不能写进语料目录：语料只读")
+    contract = load_contract()
     everything: list[Said] = []
-    total = summaries = 0
+    total = 0
+    total_stats = Stats()
     report = []
     for source in sources:
-        conversations, rows, skipped = read_source(source)
+        conversations, rows, src_stats = read_source(source, contract)
         messages = [row for row in rows if row.kind == "message"]
         report.append(f"来源 {source}：{span(messages)}，对话 {conversations} 份，有效消息 {len(messages)} 条，"
-                      f"排除压缩摘要 {skipped} 条")
+                      f"排除压缩摘要 {src_stats.summaries} 条")
         total += conversations
-        summaries += skipped
+        merge_stats(total_stats, src_stats)
         everything += rows
     if not everything:
         raise Refuse("语料里没有交办人的话")
@@ -236,7 +430,12 @@ def build(sources: list[Path], out: Path) -> None:
     for line in report:
         print(line)
     messages = [row for row in everything if row.kind == "message"]
-    print(f"合计 {span(messages)}，对话 {total} 份，有效消息 {len(messages)} 条，排除压缩摘要 {summaries} 条")
+    print(f"合计 {span(messages)}，对话 {total} 份，有效消息 {len(messages)} 条，排除压缩摘要 {total_stats.summaries} 条")
+    dropped = total_stats.brief + total_stats.contract + total_stats.bracket + total_stats.relayed
+    print(f"整份不收的对话 {total_stats.whole} 份，里面本来会收的消息 {total_stats.inside} 条")
+    print(f"不收的 {dropped} 处：任务书路径 {total_stats.brief}，按约定 {total_stats.contract}，"
+          f"方括号标题 {total_stats.bracket}，别的会话转来 {total_stats.relayed}")
+    print(f"只收回答的回执 {total_stats.answers} 条")
     print(f"结构化文件：{counts(everything)}")
 
 
