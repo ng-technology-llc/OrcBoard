@@ -2,7 +2,7 @@
 """对外写 GitHub 的把关程序（issue #2752），由 `shim/gh`、`shim/git` 在 LEAD_PRIVACY=required 时调用。
 
   gh_guard.py gh <真 gh> <参数…>                      认识的命令才放行；要发布的文字先取全、扫干净
-  gh_guard.py git-push <真 git> <push 前的参数个数> <参数…>  推往 github.com 的先确认推送钩子在
+  gh_guard.py git-push <真 git> <push 前的参数个数> <参数…>  推往网络地址的先确认推送钩子在
 
 放行就用 exec 换成真的程序，退出码、输出、信号都是它的。主动拒发一律退出 3；本程序自己出错也退出 3。
 输出里只有类别、第几行和固定的提示，不打印命中的值，也不打印参数和文件名。扫描只调 `privacy_scan.py`。
@@ -538,11 +538,13 @@ def parse_push(args: list[str]) -> tuple[str | None, bool]:
     return (rest[0] if rest else repo), skips
 
 
-def is_github(url: str) -> bool:
-    url = re.sub(r"^[A-Za-z0-9]+::", "", url)
-    match = re.match(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^/@]*@)?([^/:]+)", url) or re.match(r"(?:[^/@:]*@)?([^/:]+):", url)
-    host = match[1].lower().rstrip(".") if match else ""
-    return host == "github.com" or host.endswith(".github.com")
+def is_local(url: str) -> bool:
+    """只把认得出是本地的去处当本地；其余（包括主机别名、方括号、ext:: 等）一律按网络地址查。"""
+    if url.lower().startswith("file://"):
+        return True
+    if url in (".", "..") or url.startswith(("/", "./", "../", "~/")):
+        return True
+    return "/" in url.split(":", 1)[0]
 
 
 def push_urls(config: list[tuple[str, str]], dest: str) -> list[str]:
@@ -592,12 +594,12 @@ def check_push(real: str, before: list[str], args: list[str]) -> None:
         remotes = {match[1] for match in (re.fullmatch(r"remote\.(.+)\.(?:push)?url", key) for key in last) if match}
         dest = (last.get(f"branch.{branch}.pushremote") or last.get("remote.pushdefault")
                 or last.get(f"branch.{branch}.remote") or (remotes.pop() if len(remotes) == 1 else "origin"))
-    if not any(is_github(url) for url in push_urls(config, dest)):
+    if all(is_local(url) for url in push_urls(config, dest)):
         return
     if skips:
-        raise Refuse("推往 github.com 不许带 --no-verify；去掉它再推")
+        raise Refuse("推往网络地址不许带 --no-verify；去掉它再推")
     if any(re.match(r"(?:--config-env=)?core\.hookspath(?:=|$)", arg, re.IGNORECASE) for arg in before):
-        raise Refuse("推往 github.com 不许临时改 core.hooksPath；去掉它再推")
+        raise Refuse("推往网络地址不许临时改 core.hooksPath；去掉它再推")
     hooks = last.get("core.hookspath")
     if hooks:
         hooks = os.path.expanduser(hooks)
@@ -606,7 +608,7 @@ def check_push(real: str, before: list[str], args: list[str]) -> None:
         hook = os.path.join(hooks, "pre-push")
         if os.path.isfile(hook) and os.access(hook, os.X_OK):
             return
-    raise Refuse("推往 github.com 要有可执行的 pre-push 钩子。先运行：git config core.hooksPath .githooks")
+    raise Refuse("推往网络地址要有可执行的 pre-push 钩子。先运行：git config core.hooksPath .githooks")
 
 
 # ---------- 入口 ----------
@@ -643,7 +645,7 @@ def main(argv: list[str]) -> int:
         raise Refuse("只由 shim/gh、shim/git 调用")
     except Refuse as problem:
         print(f"gh_guard 没有放行（退出 {REFUSED}）：{problem}", file=sys.stderr)
-    except Exception as problem:  # 异常信息可能带着要发的文字，只说类型
+    except BaseException as problem:  # 检查阶段任何非正常退出或异常都拒发，只说类型避免带出原文
         print(f"gh_guard 自己出错，没有放行（退出 {REFUSED}）：{type(problem).__name__}", file=sys.stderr)
     return REFUSED
 
