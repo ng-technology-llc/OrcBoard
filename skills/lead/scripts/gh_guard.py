@@ -290,6 +290,12 @@ RE_REVIEW_TOKEN_LINE = re.compile(
     r"^Review token: ([0-9a-f]{32})(?:\s*[.。,，])?\s*$"
 )
 REVIEW_TOKEN_PLACEHOLDER = "<review-token>"
+# gitleaks 的 stdin 用法先看开头一块像不像某种二进制文件（看开头的字节，也看第 128、257、32769 字节起的那几种），
+# 像就整份跳过：退出 0、报告是空表、日志里 `scanned ~0 bytes`。送检的文字前面先垫这一块固定的普通文字（64 KiB），
+# 它认的那块就只有垫的内容；命中的行号减去垫的行数再对回原文。
+GITLEAKS_PAD_LINES = 1024
+GITLEAKS_PAD = ("." * 63 + "\n") * GITLEAKS_PAD_LINES
+RE_GITLEAKS_SCANNED = re.compile(r"\bscanned ~(\d+) bytes\b")
 GITLEAKS_UNAVAILABLE = (
     f"找不到固定版本（{GITLEAKS_VERSION}）的 gitleaks 或运行失败；"
     "请在本仓库的检出里运行 python3 tools/get_gitleaks.py 安装"
@@ -367,7 +373,7 @@ def _prepare_gitleaks_input(segments: list[tuple[str, str]]) -> tuple[bytes, lis
             line_map.append((where, line_no))
     if not out_lines:
         return b"", []
-    return ("\n".join(out_lines) + "\n").encode("utf-8", "replace"), line_map
+    return (GITLEAKS_PAD + "\n".join(out_lines) + "\n").encode("utf-8", "replace"), line_map
 
 
 def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
@@ -377,7 +383,8 @@ def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
     import subprocess
     import tempfile
 
-    child_env = {k: v for k, v in os.environ.items() if k not in ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")}
+    # GITLEAKS_CONFIG、GITLEAKS_CONFIG_TOML 之外的 GITLEAKS_* 也一并去掉：要用的开关都在下面显式给出。
+    child_env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")}
     with tempfile.TemporaryDirectory(prefix="gh-guard-gitleaks-") as tmpdir:
         rules_path = Path(tmpdir) / "gitleaks.toml"
         rules_path.write_text(GITLEAKS_RULES, encoding="utf-8")
@@ -388,6 +395,8 @@ def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
             "--no-color",
             "--redact",
             "--ignore-gitleaks-allow",
+            "--log-level",
+            "info",
             "--exit-code",
             str(GITLEAKS_LEAKS_EXIT),
             "-c",
@@ -426,7 +435,9 @@ def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
             data = json.loads(stdout)
         except ValueError:
             raise Refuse(GITLEAKS_UNAVAILABLE) from None
-        if data in ([], None):
+        # 「干净」只在它真的读过文字时才算：整份被当成二进制文件跳过时日志里是 `scanned ~0 bytes`。
+        scanned = RE_GITLEAKS_SCANNED.search(stderr)
+        if data in ([], None) and scanned and int(scanned.group(1)) > 0:
             return []
     raise Refuse(GITLEAKS_UNAVAILABLE)
 
@@ -450,6 +461,8 @@ def _scan_secrets(texts: Texts) -> None:
     for item in sorted(findings, key=sort_key):
         rule = str(item.get("RuleID") or "unknown")
         start_line = item.get("StartLine")
+        if isinstance(start_line, int):
+            start_line -= GITLEAKS_PAD_LINES
         if isinstance(start_line, int) and 1 <= start_line <= len(line_map):
             where, local_line = line_map[start_line - 1]
         else:
