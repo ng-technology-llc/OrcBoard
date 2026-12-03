@@ -42,6 +42,7 @@
   defaultBranchRef、id。
 """
 
+import ast
 import base64
 import hashlib
 import itertools
@@ -1619,6 +1620,22 @@ class AllNormalTest(AuditCase):
         kinds = {call.get("kind") for call in run.calls}
         self.assertIn("rest", kinds, "工具没有读 REST 接口（设置、强推记录、提交）")
         self.assertIn("graphql", kinds, "工具没有读 GraphQL（内容和历史版本）")
+
+
+class StandardLibraryTest(AuditCase):
+    def test_tool_imports_only_the_standard_library(self):
+        """不变式「只用标准库」：工具里每一条 import 的顶层模块都是标准库的。"""
+        tree = ast.parse(TOOL.read_text(encoding="utf-8"), filename=str(TOOL))
+        outside = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = ["." * node.level + (node.module or "")]
+            else:
+                continue
+            outside.update(name for name in names if name.split(".")[0] not in sys.stdlib_module_names)
+        self.assertEqual(sorted(outside), [], "tools/public_audit.py 只能用标准库")
 
 
 class ForcePushTest(AuditCase):
