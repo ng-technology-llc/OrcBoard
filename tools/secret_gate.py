@@ -198,14 +198,34 @@ def run_gitleaks(
     return 2, []
 
 
-def report_findings(findings: list[dict[str, object]]) -> None:
+def path_in_target(repo_root: Path, commit: str, path: str) -> bool:
+    """判断路径是否存在于指定提交（commit 非空）或暂存区（commit 为空）中。"""
+    spec = f"{commit}:{path}" if commit else f":{path}"
+    res = run_git(repo_root, "cat-file", "-t", "--", spec)
+    return res.returncode == 0 and res.stdout.strip() == "blob"
+
+
+def plain_finding_path(repo_root: Path, commit: str, file_path: str) -> str:
+    """去掉 diff 解析留下的 a/、b/ 前缀；先核对原路径是否真在提交或暂存区里，避免误削真实目录名。"""
+    if not file_path.startswith(("a/", "b/")) or len(file_path) <= 2:
+        return file_path
+    if path_in_target(repo_root, commit, file_path):
+        return file_path
+    stripped = file_path[2:]
+    if path_in_target(repo_root, commit, stripped):
+        return stripped
+    return file_path
+
+
+def report_findings(repo_root: Path, findings: list[dict[str, object]]) -> None:
     """只打印规则名、文件路径、行号（及提交短 sha），绝不打印命中内容。"""
     print("secret_gate: 发现疑似密钥，已拦截（规则名 文件 行号）：", file=sys.stderr)
     for item in findings:
         rule = str(item.get("RuleID") or "unknown")
-        file_path = str(item.get("File") or "<unknown>")
+        raw_path = str(item.get("File") or "<unknown>")
         line = item.get("StartLine")
         commit = str(item.get("Commit") or "").strip()
+        file_path = plain_finding_path(repo_root, commit, raw_path)
         loc = f"{file_path}:{line}" if line is not None else file_path
         suffix = f" ({commit[:12]})" if commit else ""
         print(f"  {rule}: {loc}{suffix}", file=sys.stderr)
@@ -230,7 +250,7 @@ def scan_staged(repo_root: Path) -> int:
     binary, config = resolved
     code, findings = run_gitleaks(binary, repo_root, config, ["--pre-commit", "--staged"])
     if code == 1:
-        report_findings(findings)
+        report_findings(repo_root, findings)
     return code
 
 
@@ -257,6 +277,22 @@ def destination_commits(repo_root: Path, dest: str) -> list[str] | None:
     if known.returncode != 0:
         return None
     return [line.split(" ", 1)[0] for line in known.stdout.splitlines() if line.endswith(" commit")]
+
+
+def has_octopus_merge(repo_root: Path, commits: list[str]) -> bool | None:
+    """待推送提交里是否有三个及以上双亲的合并；git 出错返回 None。"""
+    res = run_git(
+        repo_root,
+        "--no-replace-objects",
+        "rev-list",
+        "--no-walk",
+        "--min-parents=3",
+        "--stdin",
+        stdin="".join(f"{sha}\n" for sha in commits),
+    )
+    if res.returncode != 0:
+        return None
+    return bool(res.stdout.strip())
 
 
 def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
@@ -292,6 +328,14 @@ def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
     if not pending:
         return 0
 
+    octopus = has_octopus_merge(repo_root, pending)
+    if octopus is None:
+        print("secret_gate: 检查待推送提交的双亲数量失败（git rev-list 失败），推不了", file=sys.stderr)
+        return 2
+    if octopus:
+        print("secret_gate: 待推送的提交包含三个及以上双亲的合并，无法扫描净改动，请改用两个双亲的合并", file=sys.stderr)
+        return 2
+
     all_findings: list[dict[str, object]] = []
     for start in range(0, len(pending), PUSH_BATCH_SIZE):
         batch = pending[start : start + PUSH_BATCH_SIZE]
@@ -305,7 +349,7 @@ def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
             all_findings.extend(findings)
 
     if all_findings:
-        report_findings(all_findings)
+        report_findings(repo_root, all_findings)
         return 1
     return 0
 
