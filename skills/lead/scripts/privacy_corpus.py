@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import datetime
 import hashlib
 import json
@@ -52,11 +53,23 @@ class Said(NamedTuple):
 # 粘贴块的结尾标签也带 id；优先配同一个 id 的，免得粘贴内容里自带的结尾标签提前收尾。没有结尾的不删，宁可多报。
 PASTE_RE = re.compile(r"<pasted_content(?P<attrs>[^>]*)>(?:.*?</pasted_content(?P=attrs)>|.*?</pasted_content>)", re.DOTALL)
 SYSTEM_RE = re.compile(r"<[A-Za-z]")
+# 去掉闭合的粘贴块以后还以粘贴开头标签起头的，就是没闭合的：分不清后面哪些是粘贴、哪些是交办人的话，只去标签、全收。
+OPEN_PASTE_RE = re.compile(r"<pasted_content[^>]*>")
+
+
+def owner_part(text: str) -> str:
+    """一个文字块里交办人的话：去掉闭合的粘贴块；以别的标签开头的是程序插进来的，整块不收。"""
+    text = PASTE_RE.sub("\n", text).strip()
+    if opened := OPEN_PASTE_RE.match(text):
+        return text[opened.end():].strip()
+    return "" if SYSTEM_RE.match(text) else text
 
 
 def owner_message(row: object) -> str:
     """这条记录里交办人说的话；不是交办人说的给空串。"""
     if not isinstance(row, dict) or row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain"):
+        return ""
+    if row.get("isCompactSummary") is True:  # 会话压缩后程序写的摘要
         return ""
     origin = row.get("origin")
     if isinstance(origin, dict) and origin.get("kind", "human") != "human":
@@ -72,8 +85,8 @@ def owner_message(row: object) -> str:
     if any(block.get("type") == "tool_result" for block in blocks):
         return ""
     # 先去粘贴块再看开头：以粘贴块开头的消息，后面可能跟着交办人自己的话。
-    texts = [PASTE_RE.sub("\n", block["text"]).strip() for block in blocks if isinstance(block.get("text"), str)]
-    text = "\n".join(part for part in texts if part and not SYSTEM_RE.match(part))
+    parts = [owner_part(block["text"]) for block in blocks if isinstance(block.get("text"), str)]
+    text = "\n".join(part for part in parts if part)
     if DISPATCH_MARK in text[:DISPATCH_HEAD]:
         return ""
     return text if len(text) <= LONG_MESSAGE else f"{text[:LONG_KEEP]}\n{text[-LONG_KEEP:]}"
@@ -86,18 +99,23 @@ def local_date(value: object) -> str:
         return ""
 
 
-def read_conversation(path: Path) -> Iterator[Said]:
+def read_conversation(path: Path) -> tuple[list[Said], int]:
+    """这份对话里交办人的话，和压缩摘要的条数（别的规则本来也会挡掉的照样算）。"""
+    said, summaries = [], 0
     with open(path, "rb") as handle:
         for line in handle:
-            # 语料有几十 GB，先按字节排除。字符串里的引号是转义过的，不会误中第二个条件。
-            if b'"user"' not in line or b'"type":"tool_result"' in line:
+            # 语料有几十 GB，先按字节排除。字符串里的引号是转义过的，不会误中第二、三个条件。
+            if b'"isCompactSummary"' not in line and (b'"user"' not in line or b'"type":"tool_result"' in line):
                 continue
             try:
                 row = json.loads(line)
             except ValueError:  # 会话中断时最后一行会写一半
                 continue
-            if text := owner_message(row):
-                yield Said("message", local_date(row.get("timestamp")), text)
+            if isinstance(row, dict) and row.get("isCompactSummary") is True:
+                summaries += 1
+            elif text := owner_message(row):
+                said.append(Said("message", local_date(row.get("timestamp")), text))
+    return said, summaries
 
 
 # ---------- 结构化文件 ----------
@@ -146,7 +164,7 @@ def span(rows: Iterable[Said]) -> str:
     return f"{dates[0]} 至 {dates[-1]}" if dates else "没有日期"
 
 
-def read_source(source: Path) -> tuple[int, list[Said]]:
+def read_source(source: Path) -> tuple[int, list[Said], int]:
     if not source.is_dir():
         raise Refuse("语料目录缺失")
     conversations = sorted(path for path in (source / "projects").rglob("*.jsonl") if path.is_file())
@@ -160,26 +178,33 @@ def read_source(source: Path) -> tuple[int, list[Said]]:
             raise Refuse(f"语料里缺 {name}，或者读不了") from None
         except (ValueError, KeyError, TypeError):
             raise Refuse(f"语料里的 {name} 格式不对") from None
+    summaries = 0
     for path in conversations:
         try:
-            rows += read_conversation(path)
+            said, skipped = read_conversation(path)
         except OSError:
             raise Refuse("有一份对话读不了") from None
-    return len(conversations), rows
+        rows += said
+        summaries += skipped
+    return len(conversations), rows, summaries
 
 
 def write_private(path: Path, rows: list[Said]) -> None:
     temp = None
     try:
         handle, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # mkstemp 建的就是 600
-        with open(handle, "w", encoding="utf-8") as out:
+        # 孤立的代理字符（半个表情符号）写成 \ud83d 这样的转义：一个字不丢，读回来还是原样，文件仍是合法的 UTF-8。
+        with open(handle, "w", encoding="utf-8", errors="backslashreplace") as out:
             for row in rows:
                 out.write(json.dumps(row._asdict(), ensure_ascii=False) + "\n")
         os.replace(temp, path)
-    except OSError:
-        if temp:
-            Path(temp).unlink(missing_ok=True)
+        temp = None
+    except Exception:  # 不管出什么错都不留带原话的临时文件；异常信息可能带着语料内容，不往外带
         raise Refuse("摘录文件写不了") from None
+    finally:
+        if temp:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
 
 
 def counts(rows: list[Said]) -> str:
@@ -191,13 +216,15 @@ def build(sources: list[Path], out: Path) -> None:
     if any(source.resolve() in (out.resolve(), *out.resolve().parents) for source in sources):
         raise Refuse("摘录文件不能写进语料目录：语料只读")
     everything: list[Said] = []
-    total = 0
+    total = summaries = 0
     report = []
     for source in sources:
-        conversations, rows = read_source(source)
+        conversations, rows, skipped = read_source(source)
         messages = [row for row in rows if row.kind == "message"]
-        report.append(f"来源 {source}：{span(messages)}，对话 {conversations} 份，有效消息 {len(messages)} 条")
+        report.append(f"来源 {source}：{span(messages)}，对话 {conversations} 份，有效消息 {len(messages)} 条，"
+                      f"排除压缩摘要 {skipped} 条")
         total += conversations
+        summaries += skipped
         everything += rows
     if not everything:
         raise Refuse("语料里没有交办人的话")
@@ -205,7 +232,7 @@ def build(sources: list[Path], out: Path) -> None:
     for line in report:
         print(line)
     messages = [row for row in everything if row.kind == "message"]
-    print(f"合计 {span(messages)}，对话 {total} 份，有效消息 {len(messages)} 条")
+    print(f"合计 {span(messages)}，对话 {total} 份，有效消息 {len(messages)} 条，排除压缩摘要 {summaries} 条")
     print(f"结构化文件：{counts(everything)}")
 
 
