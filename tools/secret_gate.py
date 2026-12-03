@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""提交前和推送前用 gitleaks 拦密钥（#1）。
+"""提交前和推送前用 gitleaks 拦密钥（#1、#2）。
 
 用法（在检出根下跑）：
   python3 -I tools/secret_gate.py                  扫暂存区里将要提交的内容（提交前钩子）
-  python3 -I tools/secret_gate.py push <推送地址>  扫将要推往 GitHub 的提交（推送钩子），标准输入是 git 给的引用行
+  python3 -I tools/secret_gate.py push <推送地址>  扫将要推往网络地址的提交（推送钩子），标准输入是 git 给的引用行
 
 退出码：
-  0  通过（或非 GitHub 推送、仅删除引用、无新提交）
+  0  通过（或本地去处、仅删除引用、无新提交）
   1  有命中（仅输出规则名、文件、行号，绝不输出命中值）
-  2  找不到固定版本的 gitleaks、配置缺失、工具或 git 出错、参数错误（出错不放行）
+  2  找不到固定版本的 gitleaks、配置缺失、带传输前缀或认不出的推送地址、非提交引用、工具或 git 出错、参数错误（出错不放行）
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -102,16 +103,15 @@ def run_git(
     )
 
 
-def is_github(dest: str) -> bool:
-    """推送地址的主机是不是 GitHub（含 ssh.github.com）；本地路径与 file:// 返回 False。"""
-    value = dest.strip().lower()
-    if "://" in value:
-        host = value.split("://", 1)[1].split("/", 1)[0].rpartition("@")[2].split(":", 1)[0]
-    else:
-        scp = re.match(r"^(?:[^/:]*@)?([^/:]+):", value)
-        host = scp[1] if scp else ""
-    host = host.rstrip(".")
-    return host == "github.com" or host.endswith(".github.com")
+def load_privacy_gate():
+    """加载同目录下的 privacy_gate.py，两道闸共用同一个推送地址判断。"""
+    path = Path(__file__).resolve().parent / "privacy_gate.py"
+    spec = importlib.util.spec_from_file_location("privacy_gate", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载 {path.name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def stderr_has_error(stderr: str) -> bool:
@@ -295,9 +295,32 @@ def has_octopus_merge(repo_root: Path, commits: list[str]) -> bool | None:
     return bool(res.stdout.strip())
 
 
+def all_refs_peel_to_commits(repo_root: Path, shas: list[str]) -> bool:
+    """待推引用剥开附注标签后是否全部指向提交对象。"""
+    res = run_git(
+        repo_root,
+        "--no-replace-objects",
+        "cat-file",
+        "--batch-check=%(objecttype)",
+        stdin="".join(f"{sha}^{{commit}}\n" for sha in shas),
+    )
+    if res.returncode != 0:
+        return False
+    lines = res.stdout.splitlines()
+    return len(lines) == len(shas) and all(line == "commit" for line in lines)
+
+
 def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
-    if not is_github(dest):
+    try:
+        dest_kind = load_privacy_gate().push_destination(dest)
+    except Exception as exc:
+        print(f"secret_gate: 无法加载隐私闸的推送地址判断（{type(exc).__name__}），推不了", file=sys.stderr)
+        return 2
+    if dest_kind == "local":
         return 0
+    if dest_kind != "network":
+        print("secret_gate: 不支持带传输前缀或认不出的推送地址，推不了", file=sys.stderr)
+        return 2
     pushed = []
     for row in rows:
         match = PUSH_ROW.fullmatch(row)
@@ -317,6 +340,10 @@ def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
     present = destination_commits(repo_root, dest)
     if present is None:
         print("secret_gate: 读不到目的地现在的引用（git ls-remote 失败），不知道哪些提交要扫，推不了", file=sys.stderr)
+        return 2
+
+    if not all_refs_peel_to_commits(repo_root, [match["new"] for match in pushed]):
+        print("secret_gate: 推送的引用对象缺失或剥开标签后不是提交，推不了", file=sys.stderr)
         return 2
 
     revs = [match["new"] for match in pushed] + [f"^{sha}" for sha in present]
