@@ -772,6 +772,8 @@ sys.exit(how)
 '''
 # 真 gitleaks 扫完没有命中时的日志（8.30.1 实测的样子）。
 CLEAN_LOG = "12:37PM INF scanned ~94 bytes (94 bytes) in 66.9ms\n12:37PM INF no leaks found"
+# 真 gitleaks 把送来的文字整份当成二进制文件跳过时的日志（8.30.1 实测的样子）：同样退出 0、报告是空表、没有 ERR。
+SKIPPED_LOG = "12:37PM INF scanned ~0 bytes (0) in 64.9ms\n12:37PM INF no leaks found"
 
 # 在子进程里调 gh_guard.main，记下隐私扫描收到的每一段文字（privacy_scan.Scanner.find 被叫一次就是一段），
 # 写进 sys.argv[2] 指的文件。放行那一步换成空操作，不真的换成别的程序。
@@ -1421,6 +1423,33 @@ class RealGitleaksKeyedSecretTest(RealGitleaksCase):
                               f"实际输出：{self.shown(sent.printed.strip())}")
                 self.assert_nothing_left(label)
 
+    def test_secret_without_a_vendor_prefix_is_caught_in_a_graphql_input(self):
+        """要做的事 1 的「`--input` 另加原始全文」在 graphql 那条路上也一样：`gh api graphql --input` 的 JSON 里，
+        变量的键和值在一起才认得出的密钥被拦。解开以后是键一行、值一行，真 gitleaks 认不出，拦得住靠的是原始全文。"""
+        value = self.keyed_value()
+        request = {"query": MUTATION, "variables": {"id": NODE_ID, "body": NOTE_ROWS[4], FIELD: value}}
+        one_line = json.dumps(request, ensure_ascii=False)
+        pretty_text = json.dumps(request, ensure_ascii=False, indent=2) + "\n"
+        pretty = self.write("add-comment.json", pretty_text)
+        apart = "\n".join(("query", MUTATION, "variables", "id", NODE_ID, "body", NOTE_ROWS[4], FIELD, value)) + "\n"
+        together = [self.raw(text) for text in (one_line + "\n", pretty_text)]
+        if not all(rows and {name for name, _line in rows} == {GENERIC_RULE} for rows in together) \
+                or self.raw(apart) != []:
+            self.fail("夹具不对：这份 GraphQL 请求原样喂给真 gitleaks 应当只报「键和值在一起」的那一条，"
+                      "键和每个字符串各占一行时应当一处都不报")
+        rows = {
+            "gh api graphql --input -（整份 JSON 一行）": (["api", "graphql", "--input", "-"], one_line.encode("utf-8")),
+            "gh api graphql --input 文件（键和值在同一行）": (["api", "graphql", "--input", str(pretty)], b""),
+        }
+        for label, (argv, stdin) in rows.items():
+            with self.subTest(命令=label):
+                sent = self.send(argv, stdin=stdin, gitleaks=self.gitleaks)
+                self.assert_secret_refusal(sent, [], label, (FIELD, pretty.name, NOTE_ROWS[4]))
+                if not any(GENERIC_RULE in row for row in hit_lines(sent.printed)):
+                    self.fail(f"{label}：提示里要有一行写着规则名 {GENERIC_RULE} 和第几行。"
+                              f"实际输出：{self.shown(sent.printed.strip())}")
+                self.assert_nothing_left(label)
+
 
 # ═══ 用真 gitleaks：拒发时的提示 ═══════════════════════════════════════
 
@@ -1504,6 +1533,135 @@ class RealGitleaksReportTest(RealGitleaksCase):
                  "-f", "body=" + note(leak_line(gitlab), at=4)], b"",
                 [(gitlab_rule, "--raw-field body", 4)], (*NOTE_ROWS, NOTE_TITLE)),
         }, exact=False)
+
+
+# ═══ 用真 gitleaks：开头像二进制文件的文字 ═══════════════════════════════════════
+
+# gitleaks 8.30.1 的 stdin 用法先看送来的头一块像不像某种二进制文件，像就整份不查：退出 0、报告是空表、日志里是
+# `scanned ~0 bytes`。它认的写法里能用键盘打出来的有下面这些：说法 → 打头的文字，都是正常会写出来的字。
+BINARY_LOOKING_STARTS = {
+    "SQLite": "SQLite 备份脚本的记录",
+    "MZ": "MZ 开头的安装包校验不过",
+    "FWS": "FWS 格式的旧动画转换记录",
+    "CWS": "CWS 上架审核的记录",
+    "BZh": "BZh 开头的压缩包解不开",
+    "%PDF": "%PDF 开头的附件打不开",
+    "%!": "%! 开头的打印任务卡住了",
+    "LZIP": "LZIP 归档的校验记录",
+    "MSCF": "MSCF 安装包的签名记录",
+    "ISc(": "ISc( 开头的安装包解不开",
+    "{\\rtf": "{\\rtf1 开头的文档转换记录",
+    "!<arch>": "!<arch> 开头的静态库链接不上",
+    "Cr24": "Cr24 扩展包的上架记录",
+    # 这一种还要第 4 个字节是换行、第 37 个字节是 p：一行 dex，一行 31 个等号，下一行以 p 打头。
+    "dex": "dex\n" + "=" * 31 + "\npackages 清单照原样贴在下面。",
+}
+# 不在开头、在固定位置上认的两种：（按 UTF-8 的字节从 0 数第几个字节起, 那几个字）。
+BINARY_MARKERS_AT_AN_OFFSET = ((128, "DICM"), (257, "ustar"))
+# 一段文字放进命令的四种位置。
+TEXT_PLACES = ("标题", "正文", "--body-file 指的文件", "标准输入")
+
+
+def marker_text(offset, marker):
+    """打头的几行，按 UTF-8 的字节从 0 数，第 offset 个字节起正好是 marker：一行说明，一行凑数的分隔线，
+    再是 marker 打头的一行。"""
+    first = "导出记录的附录"
+    rule = "-" * (offset - len(first.encode("utf-8")) - 2)
+    return f"{first}\n{rule}\n{marker} 打头的那一段照原样贴在下面。"
+
+
+def rotated_place(index, start):
+    """第 index 段文字轮到四种位置里的哪一种；不止一行的文字放不进标题，改放正文。"""
+    where = TEXT_PLACES[index % len(TEXT_PLACES)]
+    return "正文" if where == "标题" and "\n" in start else where
+
+
+class RealGitleaksBinaryLookingTextTest(RealGitleaksCase):
+    """要做的事 6 的同一个意思：gitleaks 没有真的读过的文字不放行；开头像二进制文件的干净文字照常查、照常发。
+    带假令牌的每段文字先直接跑真 gitleaks 核对「原样喂给它，里面的假令牌查不出来」，再看外发拦截照样拦、报对地方。
+    开头和位置不是每一对都发：文字取到以后走的是同一条路，开头是什么只有 gitleaks 在乎。每种开头至少发一次，
+    轮着放四种位置；排在最前的 SQLite 四种位置都发。"""
+
+    def assert_unread_as_is(self, text, what):
+        """夹具：text 里有一串真 gitleaks 认得的假令牌，原样喂给它却一处都不报——它整份没查。"""
+        if self.raw(text) != []:
+            self.fail(f"夹具不对：{what}，原样喂给真 gitleaks 时它应当整份不查、认不出里面的假令牌")
+
+    def place(self, where, start, rest, name):
+        """start 打头、后面接 rest 的文字放到 where 这个位置上发。返回（参数, 标准输入, rest 所在的那一段报成
+        哪个选项, 那一段的全文）。放在标题时标题是 start，rest 是正文；放在文件里时文件名是 name。"""
+        text = start + "\n" + rest
+        if where == "标题":
+            return ["issue", "create", "--title", start, "--body", rest], b"", "--body", rest
+        if where == "正文":
+            return ["pr", "comment", "7", "--body", text], b"", "--body", text
+        if where == "标准输入":
+            return ["issue", "comment", "12", "--body-file", "-"], text.encode("utf-8"), "--body-file", text
+        return ["issue", "comment", "12", "--body-file", str(self.write(name, text))], b"", "--body-file", text
+
+    def refusals(self, label, start, leak, rule, at, name, places):
+        """start 打头、后面接一段发布记录（leak 插成记录的第 at 行），在 places 的每种位置上各发一次：
+        都要拒发，报对来自哪里和第几行。"""
+        rest = note(leak, at=at)
+        self.assert_unread_as_is(start + "\n" + rest, label)
+        rows = {}
+        for where in places:
+            argv, stdin, option, segment = self.place(where, start, rest, name)
+            rows[f"{label}，放在{where}"] = (argv, stdin, [(rule, option, line_of(segment, leak))],
+                                          (*NOTE_ROWS, max(start.split("\n"), key=len), name))
+        self.check_refusals(rows)
+
+    def test_fake_token_after_a_binary_looking_start_is_refused(self):
+        """标题、正文、`--body-file` 指的文件、标准输入以这些字开头，后面带假令牌：拒发，退出 3，报对来自哪里和
+        第几行。标题以这些字开头时假令牌在后面的正文里；另有一行假令牌就在打头的那一行里。"""
+        tokens = (self.token("github"), self.token("gitlab"))
+        for index, (name, start) in enumerate(BINARY_LOOKING_STARTS.items()):
+            token, rule = tokens[index % 2]
+            places = TEXT_PLACES if index == 0 else (rotated_place(index, start),)
+            with self.subTest(开头=name):
+                self.refusals(f"{name} 打头的文字", start, leak_line(token), rule, 1 + index % 6,
+                              f"binary-looking-{index + 1}.md", places)
+        with self.subTest(开头="SQLite", 假令牌="就在打头的那一行里"):
+            token, rule = tokens[0]
+            body = f"{BINARY_LOOKING_STARTS['SQLite']}：登录用的 {token} 过期了\n" + note()
+            self.assert_unread_as_is(body, "假令牌就在 SQLite 打头的那一行里")
+            self.check_refusals({"假令牌就在 SQLite 打头的那一行里": (
+                ["issue", "comment", "12", "--body", body], b"", [(rule, "--body", 1)], NOTE_ROWS)})
+
+    def test_fake_token_is_caught_when_the_marker_sits_at_an_offset(self):
+        """不只看开头：第 128 个字节起是 DICM、第 257 个字节起是 ustar 的文字，真 gitleaks 同样整份不查。带假令牌：
+        拒发，报对来自哪里和第几行。位置是对送去查的整份文字算的，所以只用单独一段文字的命令。"""
+        tokens = (self.token("github"), self.token("gitlab"))
+        for index, (offset, marker) in enumerate(BINARY_MARKERS_AT_AN_OFFSET):
+            token, rule = tokens[index % 2]
+            with self.subTest(位置=offset, 字样=marker):
+                self.refusals(f"第 {offset} 个字节起是 {marker} 的文字", marker_text(offset, marker),
+                              leak_line(token), rule, 2 + index, f"marker-at-{offset}.md", TEXT_PLACES[1:])
+
+    def test_clean_text_with_a_binary_looking_start_is_read_and_forwarded_untouched(self):
+        """同样开头的干净文字：放行，替身 gh 收到的参数和标准输入与原来一字不差。放行之前 gitleaks 要真的读过它：
+        把外发拦截交给 gitleaks 的那一份接上一行假令牌，再直接喂给真 gitleaks，认得出才算读过。固定位置上有那两种
+        字样的干净文字同一条规矩。这些开头和位置真 gitleaks 原样不查，由上面两条核对。gitleaks 是真的，外面套一层
+        只记调用的壳。"""
+        wrapper, log = self.gitleaks_stub(real=str(self.gitleaks))
+        token, rule = self.token()
+        leak = ("\n" + leak_line(token) + "\n").encode("utf-8")
+        starts = {f"{name} 打头": start for name, start in BINARY_LOOKING_STARTS.items()}
+        starts.update({f"第 {offset} 个字节起是 {marker}": marker_text(offset, marker)
+                       for offset, marker in BINARY_MARKERS_AT_AN_OFFSET})
+        for index, (label, start) in enumerate(starts.items()):
+            where = rotated_place(index, start)
+            what = f"{label}的干净文字，放在{where}"
+            with self.subTest(开头=label, 位置=where):
+                argv, stdin, _option, _segment = self.place(where, start, note(), f"clean-{index + 1}.md")
+                log.unlink(missing_ok=True)
+                sent = self.send(argv, stdin=stdin, gitleaks=wrapper)
+                self.assert_forwarded(sent, argv, stdin, what)
+                self.assert_nothing_left(what)
+                fed = bytes.fromhex(self.assert_scanned_once(log, what)["stdin"])
+                if rule not in [name for name, _line in self.raw(fed + leak)]:
+                    self.fail(f"{what}：放行之前 gitleaks 要真的读过这段文字。把外发拦截交给它的那一份接上一行"
+                              "假令牌再喂给真 gitleaks，它却认不出：那一份它整份没查")
 
 
 # ═══ 用替身 gitleaks：找工具 ═══════════════════════════════════════
@@ -1623,6 +1781,24 @@ class GitleaksLookupTest(SecretScanCase):
                 self.assert_tool_refusal(sent, f"替身的版本：{label}", NOTE_ROWS)
                 self.assertEqual(calls_in(log, "scan"), [], "版本不对的 gitleaks 不许拿来扫")
 
+    def test_wrong_version_named_by_the_environment_does_not_fall_back_to_the_cache(self):
+        """ORCBOARD_GITLEAKS 指的那一份版本不对时直接拒发，不退回缓存位置上的那一份，哪怕缓存里的是固定的版本。
+        对照行不设环境变量，同一个缓存位置上的那一份照常拿来用，所以拒的是环境变量指的那一份。"""
+        argv = self.comment()
+        _, cached_log = self.gitleaks_stub(at=self.cache_place(self.cache, self.pinned))
+        with self.subTest(环境变量="没设（对照）"):
+            sent = self.send(argv)
+            self.assert_forwarded(sent, argv, b"", "只有缓存位置上的那一份")
+            self.assert_scanned_once(cached_log, "只有缓存位置上的那一份")
+        with self.subTest(环境变量="指的那一份版本不对"):
+            cached_log.unlink(missing_ok=True)
+            named, named_log = self.gitleaks_stub(version=self.pinned + "0")
+            sent = self.send(argv, gitleaks=named)
+            self.assert_tool_refusal(sent, "环境变量指的那一份版本不对，缓存位置上有固定的版本", NOTE_ROWS)
+            self.assertEqual(calls_in(named_log, "scan"), [], "版本不对的 gitleaks 不许拿来扫")
+            self.assertEqual(calls_in(cached_log, "scan"), [],
+                             "环境变量指的那一份版本不对时不退回缓存位置上的那一份")
+
 
 # ═══ 用替身 gitleaks：跑工具 ═══════════════════════════════════════
 
@@ -1669,6 +1845,27 @@ class GitleaksRunTest(SecretScanCase):
             sent = self.send(argv, gitleaks=stub)
             self.assert_refused(sent, "gitleaks 说有命中却没交报告")
             self.assert_prints_nothing_private(sent, "gitleaks 说有命中却没交报告", NOTE_ROWS)
+
+    def test_empty_report_counts_as_clean_only_when_gitleaks_read_the_text(self):
+        """gitleaks 把送来的文字整份当成二进制文件跳过时，同样是退出 0、报告空表、日志里没有 ERR，只是日志写着
+        `scanned ~0 bytes`。这不算查过：拒发，打印那行固定的提示。日志里没写读了多少的同样不算。
+        对照行的日志写着读了 94 个字节，照常放行。"""
+        argv = self.comment()
+        with self.subTest(日志="scanned ~94 bytes（对照）"):
+            stub, log = self.gitleaks_stub(stderr=CLEAN_LOG)
+            sent = self.send(argv, gitleaks=stub)
+            self.assert_forwarded(sent, argv, b"", "替身说读了 94 个字节、没有命中")
+            self.assert_scanned_once(log, "替身说读了 94 个字节、没有命中")
+        unread = {
+            "scanned ~0 bytes": SKIPPED_LOG,
+            "没写读了多少": "12:37PM INF no leaks found",
+        }
+        for label, stderr in unread.items():
+            with self.subTest(日志=label):
+                stub, log = self.gitleaks_stub(stderr=stderr)
+                sent = self.send(argv, gitleaks=stub)
+                self.assert_tool_refusal(sent, f"gitleaks 退出 0、报告空表，日志{label}", (*NOTE_ROWS, "scanned"))
+                self.assert_scanned_once(log, f"gitleaks 退出 0、报告空表，日志{label}")
 
     def test_whitespace_only_text_does_not_start_gitleaks(self):
         """验收：只有空白的文字：不起 gitleaks，放行（现有行为：空文字不扫）。对照行的文字不是空白，要起一次。"""
