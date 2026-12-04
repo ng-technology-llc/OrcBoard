@@ -264,6 +264,24 @@ def check_link(home, repo, runner):
     return [missing("orcboard link", f"{link} 指向 {linked}，不是本仓库的 {target}；改指过来")]
 
 
+def check_path_orcboard(which_fn, repo, runner):
+    """`orcboard` on PATH must resolve to this repository's main checkout, not a worktree."""
+    path = which_fn("orcboard")
+    if not path:
+        return [warn("orcboard on PATH", "PATH 上找不到 orcboard；领队脚本会改去找家目录下的链接（docs/setup.md 第 2 步）")]
+    found = Path(os.path.realpath(path)).parent
+    ours = git_common_dir(repo, runner)
+    if ours is None or ours.name != ".git":
+        return [warn("orcboard on PATH", "算不出主检出")]
+    main_checkout = ours.parent
+    if found == main_checkout:
+        return [ok("orcboard on PATH", str(found))]
+    if git_common_dir(found, runner) == ours:
+        return [warn("orcboard on PATH",
+                     f"PATH 上的 orcboard 指向工作树 {found}，不是主检出 {main_checkout}；领队脚本会用这个工作树里的底座")]
+    return [missing("orcboard on PATH", f"PATH 上的 orcboard 指向 {found}，不是本仓库")]
+
+
 def check_hooks_path(repo, runner):
     """#2760: the board checkout must run the repository's hooks, or commits and pushes skip the privacy gate.
 
@@ -642,6 +660,7 @@ def check_all(*, home, repo, which_fn, runner, python, version_info, quiet_runne
     results += check_commands(which_fn, platform)
     results += check_gh_auth(which_fn, runner)
     results += check_link(home, repo, runner)
+    results += check_path_orcboard(which_fn, repo, runner)
     results += check_hooks_path(repo, runner)
     if platform == "linux":
         results += check_systemd(home, repo, python, runner, which_fn)
