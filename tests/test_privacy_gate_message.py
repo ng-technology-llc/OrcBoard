@@ -6,8 +6,14 @@ skills/lead/scripts/privacy_scan.py 不打桩。仓库在临时目录里现建�
 
 每条用例是一张表，表里每一行是一个 subTest。标着「保持」的行和用例今天就是通过的，是不许改坏的现有行为；
 其余的今天不通过，等实现。推送那一半在 tests/test_privacy_gate_push.py。
+
+#49 以后 .githooks/commit-msg 先跑隐私闸、再跑密钥闸（`tools/secret_gate.py message <说明文件>`）。真钩子的用例因此
+要把密钥闸和它要用的文件一并拷进临时仓库，gitleaks 换成报「扫了 N 字节、没有命中」的替身（install_real_hook）；
+那两条原有的真钩子用例照旧只验隐私那一道。密钥那一道自己的用例在 tests/test_secret_gate.py，这里只有一条：真钩子
+真的把说明交给了密钥闸（RealHookSecretGateTest）。
 """
 
+import ast
 import json
 import os
 import re
@@ -25,6 +31,9 @@ SCAN = ROOT / "skills" / "lead" / "scripts" / "privacy_scan.py"
 SCAN_REL = Path("skills") / "lead" / "scripts" / "privacy_scan.py"
 FICTION = ROOT / "config" / "privacy-fiction" / "2.txt"
 HOOK = ROOT / ".githooks" / "commit-msg"
+SECRET_GATE = ROOT / "tools" / "secret_gate.py"
+GH_GUARD = ROOT / "skills" / "lead" / "scripts" / "gh_guard.py"
+GITLEAKS_CONFIG = ROOT / ".gitleaks.toml"
 
 # 只防卡死：结论不看跑得快慢。
 TIMEOUT = 300
@@ -103,6 +112,51 @@ def child_env(tmp, terms=TERMS_JSON):
     if terms is not None:
         env["PRIVACY_TERMS"] = terms
     return env
+
+
+def load_time_neighbours(path):
+    """path 这份 Python 源码载入时（模块最外层的 import）要用到的同目录 .py，连同它们自己要用到的。函数里面才 import
+    的不算：那要到调用时才用得到。"""
+    found, queue = [], [path]
+    while queue:
+        tree = ast.parse(queue.pop().read_text(encoding="utf-8"))
+        names = []
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                names += [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names.append(node.module.split(".")[0])
+        for name in names:
+            neighbour = path.parent / f"{name}.py"
+            if neighbour.is_file() and neighbour != path and neighbour not in found:
+                found.append(neighbour)
+                queue.append(neighbour)
+    return found
+
+
+def make_gitleaks_stub(directory, log, fail_on_stdin=False):
+    """假 gitleaks（写法照 tests/test_secret_gate.py 的干净桩）：每次被调在 log 里记一行参数，照真 gitleaks「没有命中」
+    的样子往标准输出写一个空的 JSON 列表、往日志里写「扫了 N 字节」和「没有命中」两行，退出 0。
+    fail_on_stdin=True 时，按 stdin 用法被调就照真 gitleaks 自己出错的样子写一行 FTL、退出 1。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "gitleaks"
+    broken = ("if [ \"$1\" = stdin ]; then\n"
+              "  echo '9:41AM FTL unable to load gitleaks config, err: permission denied' >&2\n"
+              "  exit 1\n"
+              "fi\n") if fail_on_stdin else ""
+    path.write_text("#!/bin/sh\n"
+                    f"printf '%s\\n' \"$*\" >> {shlex.quote(str(log))}\n"
+                    "if [ \"$1\" = version ]; then\n"
+                    "  echo 8.30.1\n"
+                    "  exit 0\n"
+                    "fi\n"
+                    f"{broken}"
+                    "printf '[]\\n'\n"
+                    "echo '9:41AM INF scanned ~4096 bytes (4.10 KB) in 1.2ms' >&2\n"
+                    "echo '9:41AM INF no leaks found' >&2\n"
+                    "exit 0\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 def run(argv, cwd, env, stdin="", check=True):
@@ -191,15 +245,33 @@ class MessageCase(unittest.TestCase):
         self.assertIn("邮箱", res.stdout + res.stderr, f"{what}：提示里没说是邮箱的事" + shown(res))
         self.assertSilent(res, email)
 
-    def install_real_hook(self):
-        """把检出里真的 .githooks/commit-msg 和 tools/privacy_gate.py 拷进仓库并启用：`git commit` 走的就是它们。"""
+    def install_real_hook(self, fail_on_stdin=False):
+        """把检出里真的 .githooks/commit-msg 和它调的两道闸拷进仓库并启用：`git commit` 走的就是它们。
+        隐私闸：tools/privacy_gate.py（扫描核心 make_repo 已经拷了）。密钥闸（#49）：tools/secret_gate.py、它载入的
+        skills/lead/scripts/gh_guard.py（连同 gh_guard.py 载入时要用到的同目录文件）、.gitleaks.toml；gitleaks 经
+        ORCBOARD_GITLEAKS 换成报「扫了 N 字节、没有命中」的替身（fail_on_stdin=True 时替身在 stdin 用法下出错），
+        账本在 self.gitleaks_log。拷进去的都不提交、不让 git 看见。"""
         self.assertTrue(HOOK.is_file(), ".githooks/commit-msg 不在")
-        for source in (HOOK, GATE):
+        for needed in (SECRET_GATE, GH_GUARD, GITLEAKS_CONFIG):
+            self.assertTrue(needed.is_file(), f"{needed.relative_to(ROOT)} 不在")
+        for source in (HOOK, GATE, SECRET_GATE, GH_GUARD, *load_time_neighbours(GH_GUARD), GITLEAKS_CONFIG):
             target = self.repo / source.relative_to(ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
+        with open(self.repo / ".git" / "info" / "exclude", "a", encoding="utf-8") as handle:
+            handle.write("/.gitleaks.toml\n")
         (self.repo / HOOK.relative_to(ROOT)).chmod(0o755)
         self.git("config", "core.hooksPath", ".githooks")
+        self.gitleaks_log = self.tmp / "gitleaks-calls.log"
+        stub = make_gitleaks_stub(self.tmp / "gitleaks-bin", self.gitleaks_log, fail_on_stdin=fail_on_stdin)
+        self.env = {**self.env, "ORCBOARD_GITLEAKS": str(stub)}
+
+    def gitleaks_usages(self):
+        """真钩子跑下来，gitleaks 替身每次被调用的是哪种用法（第一个参数），按先后；`version` 不算。"""
+        if not self.gitleaks_log.is_file():
+            return []
+        rows = [row.split() for row in self.gitleaks_log.read_text(encoding="utf-8").splitlines() if row.strip()]
+        return [row[0] for row in rows if row[0] != "version"]
 
     def staged_change(self, line):
         with open(self.repo / "notes" / "schedule.txt", "a", encoding="utf-8") as handle:
@@ -376,6 +448,48 @@ class EmailRuleTest(MessageCase):
             self.assertEqual(self.head(), start, "被拦的提交进了历史")
             self.assertIn("邮箱", res.stdout + res.stderr, "提示里没说是邮箱的事" + shown(res))
             self.assertSilent(res, COMPANY_NOREPLY)
+
+
+# ═══ 真钩子也把说明交给密钥闸（#49） ═══════════════════════════════════════
+
+
+class RealHookSecretGateTest(MessageCase):
+    def test_real_commit_message_also_goes_through_the_secret_gate(self):
+        """#49（要做的事 2）：`.githooks/commit-msg` 先跑隐私闸，再跑密钥闸，两道都过才算过。真走一次 `git commit -m`
+        （检出里真的钩子调真的两道闸，只有 gitleaks 是替身）：
+        - 说明干净、替身报干净：提交成功，而且密钥闸真的按 stdin 用法调过 gitleaks（说明被扫过）。
+        - 说明干净、隐私闸放行，替身在 stdin 用法下出错：提交不了，历史不动（密钥那一道出错不放行）。
+        - 标题带名单词（隐私闸拦下）：提交不了，密钥闸不再跑（gitleaks 没被调）。"""
+        with self.subTest(情形="两道都过"):
+            self.install_real_hook()
+            start = self.head()
+            self.staged_change(self.rows[14])
+            res = self.git("commit", "-q", "-m", self.rows[15], "-m", self.rows[18], check=False)
+            self.assertEqual(res.returncode, 0, "干净的提交没提交成" + shown(res))
+            self.assertNotEqual(self.head(), start)
+            self.assertTrue("stdin" in self.gitleaks_usages(),
+                            f"真钩子没有把说明交给密钥闸去扫：gitleaks 被调的用法是 {self.gitleaks_usages()}")
+        with self.subTest(情形="隐私闸拦下，密钥闸不再跑"):
+            self.gitleaks_log.write_text("", encoding="utf-8")
+            start = self.head()
+            self.staged_change(self.rows[16])
+            res = self.git("commit", "-q", "-m", f"#12 {self.dirty}", check=False)
+            self.assertNotEqual(res.returncode, 0, "带名单词的标题没被拦" + shown(res))
+            self.assertEqual(self.head(), start, "带名单词的提交进了历史")
+            self.assertEqual(self.gitleaks_usages(), [], "隐私闸拦下以后还跑了密钥闸")
+            self.assertSilent(res)
+        with self.subTest(情形="密钥闸出错"):
+            self.git("reset", "-q", "--hard", "HEAD")
+            self.install_real_hook(fail_on_stdin=True)
+            start = self.head()
+            self.staged_change(self.rows[17])
+            res = self.git("commit", "-q", "-m", self.rows[19], "-m", self.rows[20], check=False)
+            self.assertTrue("stdin" in self.gitleaks_usages(),
+                            f"真钩子没有把说明交给密钥闸去扫：gitleaks 被调的用法是 {self.gitleaks_usages()}")
+            self.assertNotEqual(res.returncode, 0, "密钥闸出错时提交没被拦" + shown(res))
+            self.assertEqual(self.head(), start, "密钥闸出错时提交进了历史")
+            self.assertNotIn("permission denied", res.stdout + res.stderr, "把 gitleaks 的原文转出来了")
+            self.assertSilent(res)
 
 
 if __name__ == "__main__":

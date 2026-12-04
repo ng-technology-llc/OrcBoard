@@ -17,9 +17,14 @@
 #31 以后密钥检查不认文件里自带的放行记号和放行清单（.gitleaksignore），放行只认 .gitleaks.toml：提交前、推送前两个入口的
 用例在「不认文件里自带的放行记号和放行清单（#31）」一节，tree、refs、range 三个入口的在 tests/test_secret_sweep.py。
 那一节里今天不通过的用例都用真 gitleaks；标着「保持」的今天就通过，是实现不许改坏的现有行为。
+
+#49 以后三道密钥检查除了改动的内容，也扫提交说明、附注标签说明和推送的引用名：提交时（`secret_gate.py message`）和
+推送前（`secret_gate.py push`）的用例在「提交说明、附注标签说明、分支名和标签名也查密钥（#49）」一节，GitHub 上
+（range、refs）的在 tests/test_secret_sweep.py。这一节里除了标着「保持」的，今天都不通过，等实现。
 """
 
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -812,14 +817,29 @@ def network_cases():
     return cases + [(AT_IN_PASSWORD_LABEL, at_address, True)]
 
 
+# 真 gitleaks 8.30.1 没有命中时往日志（标准错误）里写的两行的样子。
+CLEAN_LOG_ROWS = ("9:41AM INF scanned ~4096 bytes (4.10 KB) in 1.2ms", "9:41AM INF no leaks found")
+
+
+def gitleaks_modes(log):
+    """账本里每一次调 gitleaks 用的是哪种用法（第一个参数：git、stdin、dir……），按先后；`version` 不算。"""
+    if not log.is_file():
+        return []
+    modes = [row.split()[0] for row in log.read_text(encoding="utf-8").splitlines() if row.strip()]
+    return [mode for mode in modes if mode != "version"]
+
+
 def make_clean_gitleaks(directory, log):
-    """假 gitleaks：每次被调在 log 里记一行，照真 gitleaks「没有命中」的样子往标准输出写一个空的 JSON 列表，退出 0。
-    闸调没调它，就是这次推送扫没扫。"""
+    """假 gitleaks：每次被调在 log 里记一行，照真 gitleaks「没有命中」的样子往标准输出写一个空的 JSON 列表、往日志里写
+    「扫了多少字节」和「没有命中」两行，退出 0。闸调没调它，就是这次推送扫没扫。
+    日志里 `scanned ~N bytes`（N 大于 0）那一行是 #49 补的：扫文字的那个共用函数只在日志里看到这一行时才算干净。"""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "gitleaks"
     path.write_text("#!/bin/sh\n"
                     f"printf '%s\\n' \"$*\" >> {shlex.quote(str(log))}\n"
                     "printf '[]\\n'\n"
+                    f"echo {shlex.quote(CLEAN_LOG_ROWS[0])} >&2\n"
+                    f"echo {shlex.quote(CLEAN_LOG_ROWS[1])} >&2\n"
                     "exit 0\n", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
@@ -1494,8 +1514,10 @@ class RealGitleaksIgnoreFileKeptTest(OwnAllowanceTestCase):
 class EarlyExitWithIgnoreFileTest(GateTestCase):
     def test_pushes_that_need_no_scan_still_exit_0_when_the_root_holds_an_ignore_list(self):
         """要做的事 2（保持）：检查只放在调 gitleaks 的那个函数里，入口里现有的提前返回不变。推送的去处不用扫（本地
-        裸仓库）、只删除引用、目的地已经有这些提交：都不调 gitleaks，直接退出 0，根下有没有 .gitleaksignore 都一样。
-        gitleaks 换成只记账、报「没有命中」的桩。"""
+        裸仓库）、只删除引用：都不调 gitleaks，直接退出 0，根下有没有 .gitleaksignore 都一样。
+        gitleaks 换成只记账、报「没有命中」的桩。
+        「目的地已经有这些提交」那一条 #49 有意改掉了一半：没有新提交要推时不扫补丁照旧（不按 git 用法调 gitleaks），
+        引用名和标签说明还是新的，照扫——只按 stdin 用法调 gitleaks，桩报干净时退出 0。这一条今天不通过，等实现。"""
         log = self.tmp / "gitleaks-calls.log"
         env = self.env_with(make_clean_gitleaks(self.tmp / "stub-bin", log))
         work, bare = self.make_push_world()
@@ -1514,11 +1536,800 @@ class EarlyExitWithIgnoreFileTest(GateTestCase):
                                 env=env)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertFalse(called(log), "只删除引用时调了 gitleaks")
-        with self.subTest("目的地已经有这些提交"):
+        with self.subTest("目的地已经有这些提交：不扫补丁，引用名照扫"):
             self.push_direct(work, bare, "main")
+            log.write_text("", encoding="utf-8")
             res = self.run_gate(work, "push", GITHUB_HTTPS, stdin=update, env=env)
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertFalse(called(log), "没有新提交要推时调了 gitleaks")
+            self.assertEqual(res.returncode, 0, f"桩报的是干净，应退出 0\n{res.stdout}{res.stderr}")
+            modes = gitleaks_modes(log)
+            self.assertIn("stdin", modes, "没有新提交要推时引用名还是新的：应按 stdin 用法调 gitleaks 扫引用名")
+            self.assertEqual(set(modes), {"stdin"}, f"没有新提交要推时不该按 git 用法扫补丁：{modes}")
+
+
+# ═══ 提交说明、附注标签说明、分支名和标签名也查密钥（#49） ═══════════════════════════════════════
+#
+# 三道密钥检查原来只扫改动的内容。#49 以后也扫文字：
+# - 提交时：`secret_gate.py message <说明文件>` 扫提交说明（剪刀线以下不算，井号开头的行照扫）；.githooks/commit-msg
+#   先跑隐私闸再跑它（钩子的先后在 HookOrderTest）。
+# - 推送前：待推提交的说明、附注标签每一层的说明、每条不是删除的引用行里目的地那一侧的引用名；没有新提交要推时也扫。
+# - GitHub 上（tools/secret_sweep.py 的 range、refs）：用例在 tests/test_secret_sweep.py。
+# 扫文字只有一个函数，在 tools/secret_gate.py 里；它调的是 skills/lead/scripts/gh_guard.py 的 run_gitleaks_stdin
+# （gitleaks 的 stdin 用法），规则是扫改动内容时的同一份 .gitleaks.toml。
+# 命中只打印规则名和位置：`提交说明:<行号>`、`提交 <短号> 的说明:<行号>`、`标签 <标签对象短号> 的说明:<行号>`、
+# `推送的第 <k> 个引用名`（k 从 1 数）。引用名和标签名本身可能就是密钥，一律不打印。
+#
+# 用真 gitleaks 的类名以 RealGitleaks 开头，规矩和上面一样。除了标着「保持」的，今天都不通过，等实现。
+
+# 一次 stdin 扫描最多读这么多字节（skills/lead/scripts/gh_guard.py 的 GITLEAKS_TEXT_LIMIT）。
+TEXT_LIMIT = 100_000
+SAMPLE_TABLE_FILE = ROOT / "tests" / "test_secret_rules_parity.py"
+# 样本表里「地址里夹着的密码」是第 21 行：仓库的 .gitleaks.toml 补的一类，gitleaks 自带的默认规则不认。
+URL_PASSWORD_ROW = 21
+# 评审回执那一行用仓库的规则扫，报的是认「名字=值」的这一条。
+ASSIGNED_RULE = "orcboard-assigned-secret"
+GH_GUARD = ROOT / "skills" / "lead" / "scripts" / "gh_guard.py"
+PRIVACY_GATE = ROOT / "tools" / "privacy_gate.py"
+SWEEP = ROOT / "tools" / "secret_sweep.py"
+TESTING_DOC = ROOT / "docs" / "testing.md"
+# 命中的位置：`提交 <短号> 的说明:<行号>`、`标签 <标签对象短号> 的说明:<行号>`。短号是对象名的开头，至少 7 位。
+OBJECT_HIT = re.compile(r"(?P<kind>提交|标签) (?P<short>[0-9a-f]{7,64}) 的说明:(?P<line>\d+)(?!\d)")
+# 只有 config_with_marker_rule 那份配置里才有的一条规则，和它认的记号（一串普通的字，不是密钥）。
+MARKER_RULE = "demo-batch-marker"
+MARKER = "quince-ledger-7731"
+CLEAN_MESSAGE = "tune workers\n\nraise the worker count for the staging board\nkeep the log level at info\n"
+
+_sample_table = []
+
+
+def repository_rule_sample(test):
+    """（规则名, 样本那一行, 输出里不许出现的值）：tests/test_secret_rules_parity.py 样本表第 21 行「地址里夹着的密码」的
+    第一个样本。按路径载入那个文件，只取它的样本表；样本在那边运行时拼出来，本文件里没有。"""
+    if not _sample_table:
+        spec = importlib.util.spec_from_file_location("secret_rules_parity_samples", SAMPLE_TABLE_FILE)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _sample_table.append(module)
+    row = next(row for row in _sample_table[0].SAMPLE_TABLE if row.number == URL_PASSWORD_ROW)
+    sample = row.samples[0]
+    test.assertFalse(row.default, "夹具不对：这一行应当是默认规则不认、仓库补的一类")
+    test.assertTrue(row.rule.startswith("orcboard-"), "夹具不对：仓库补的规则名都以 orcboard- 开头")
+    test.assertEqual(len(sample.lines), 1, "夹具不对：这个样本应当只有一行")
+    return row.rule, sample.text, sample.hidden
+
+
+def review_token_line():
+    """（评审回执那一行, 里面的 32 位十六进制）。运行时拼出来：名字、分隔和值分开写，本文件里没有整行。"""
+    value = "".join(secrets.choice("0123456789abcdef") for _ in range(32))
+    return "Review " + "token" + ": " + value, value
+
+
+def long_message(size, subject="import the reconciled ledger"):
+    """一份很长的说明：标题、空行，后面一行一条普通的记录，凑到至少 size 个字节（全是 ASCII）。末尾有换行。"""
+    rows = [subject, ""]
+    total = len(subject) + 2
+    index = 0
+    while total < size:
+        index += 1
+        row = f"- batch {index:05d}: moved {index % 97 + 3} rows from the first sheet to the second sheet"
+        rows.append(row)
+        total += len(row) + 1
+    return "\n".join(rows) + "\n"
+
+
+def config_with_marker_rule():
+    """一份 .gitleaks.toml：沿用 gitleaks 自带默认规则，外加一条只有这份配置里才有的规则 demo-batch-marker，
+    认「quince-ledger-」加四位数字这种记号。"""
+    return "\n".join((
+        "# 沿用 gitleaks 自带默认规则，外加一条只有这份配置里才有的规则。",
+        "[extend]",
+        "useDefault = true",
+        "",
+        "[[rules]]",
+        f'id = "{MARKER_RULE}"',
+        'description = "对账批次的记号"',
+        "regex = '''quince-ledger-[0-9]{4}'''",
+    )) + "\n"
+
+
+def make_stdin_failing_gitleaks(directory, log, complaint):
+    """假 gitleaks：每次被调在 log 里记一行参数。按 stdin 用法被调时照真 gitleaks 自己出错的样子往日志里写一行 FTL
+    （带着 complaint）、退出 1；别的用法（扫补丁的 git）照「没有命中」的样子交空报告、退出 0。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "gitleaks"
+    path.write_text("#!/bin/sh\n"
+                    f"printf '%s\\n' \"$*\" >> {shlex.quote(str(log))}\n"
+                    "if [ \"$1\" = stdin ]; then\n"
+                    f"  echo {shlex.quote('9:41AM FTL ' + complaint)} >&2\n"
+                    "  exit 1\n"
+                    "fi\n"
+                    "printf '[]\\n'\n"
+                    f"echo {shlex.quote(CLEAN_LOG_ROWS[0])} >&2\n"
+                    f"echo {shlex.quote(CLEAN_LOG_ROWS[1])} >&2\n"
+                    "exit 0\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def string_constants(path):
+    """源码里的字符串常量。"""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+
+
+def names_used(path):
+    """源码里用到的名字：变量名、函数名，和「.名字」这种取属性的写法里的名字。注释和说明文字里提到的不算。"""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    return names | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+
+
+class TextScanCase(GateTestCase):
+    """#49 的夹具和断言。"""
+
+    def commit_with(self, repo, files, *paragraphs):
+        """提交一次：files 是（相对路径 → 内容）；说明由 paragraphs 各段拼成，段和段之间空一行（`git commit -m 甲 -m 乙`
+        的拼法），所以第二段的第一行是说明的第 3 行。返回新提交。"""
+        for rel, content in files.items():
+            self.write(repo, rel, content)
+        self.git(repo, "add", "-A")
+        argv = ["commit", "-q"]
+        for paragraph in paragraphs:
+            argv += ["-m", paragraph]
+        self.git(repo, *argv)
+        return self.head(repo)
+
+    def commit_with_text(self, repo, files, text):
+        """提交一次，说明是 text 整份（经 `git commit -F`）。返回新提交。"""
+        for rel, content in files.items():
+            self.write(repo, rel, content)
+        self.git(repo, "add", "-A")
+        source = self.tmp / "message-to-commit.txt"
+        source.write_text(text, encoding="utf-8")
+        self.git(repo, "commit", "-q", "-F", str(source))
+        return self.head(repo)
+
+    def annotated_tag(self, repo, name, target, *paragraphs):
+        """打一个附注标签，说明由 paragraphs 各段拼成；返回标签对象。target 可以是提交，也可以是另一个标签对象。"""
+        argv = ["tag", "-a"]
+        for paragraph in paragraphs:
+            argv += ["-m", paragraph]
+        self.git(repo, *argv, name, target)
+        return self.git(repo, "rev-parse", f"refs/tags/{name}").stdout.strip()
+
+    def message_of(self, repo, rev):
+        return self.git(repo, "--no-replace-objects", "log", "-1", "--format=%B", rev).stdout
+
+    def tag_message_of(self, repo, tag):
+        return self.git(repo, "cat-file", "tag", tag).stdout.partition("\n\n")[2]
+
+    def push(self, work, *rows, env=None):
+        """把这些引用行交给 `secret_gate.py push <GitHub 地址>`（地址改写到本地裸仓库）。"""
+        return self.run_gate(work, "push", GITHUB_HTTPS, stdin=push_rows(*rows), env=env)
+
+    def copied_tools(self, name, *extra):
+        """把检出里的 tools/secret_gate.py、tools/privacy_gate.py（和 extra 里的文件）按原来的相对路径拷到临时目录 name
+        下，返回那个目录。那里没有 skills/，除非 extra 里给了。"""
+        root = self.tmp / name
+        for source in (GATE, PRIVACY_GATE, *extra):
+            self.assertTrue(source.is_file(), f"{source.relative_to(ROOT)} 不在")
+            target = root / source.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        return root
+
+    def assertLineHolds(self, text, line, value):
+        """夹具自检：text 的第 line 行里有 value。"""
+        rows = text.splitlines()
+        self.assertTrue(len(rows) >= line and value in rows[line - 1], f"夹具不对：第 {line} 行不是要放的那一行")
+
+    def assertNothingPending(self, work, sha, *present):
+        """夹具自检：sha（提交，或剥得到提交的标签对象）能到的提交，目的地都已经有了（present 是目的地有的提交）。"""
+        listed = self.git(work, "rev-list", sha, *(f"^{have}" for have in present)).stdout.split()
+        self.assertEqual(listed, [], "夹具不对：这次推送不该带新提交")
+
+    def assertObjectHit(self, res, rule, kind, sha, line):
+        """有命中：退出 1；输出里有一行同时写着规则名和 `<提交|标签> <短号> 的说明:<行号>`，短号是 sha 的开头。"""
+        output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 1, f"有命中应退出 1\n{output}")
+        found = [(match["kind"], match["short"], int(match["line"]))
+                 for row in output.splitlines() if rule in row for match in OBJECT_HIT.finditer(row)]
+        self.assertTrue(any(k == kind and sha.startswith(short) and n == line for k, short, n in found),
+                        f"输出里没有一行同时写着规则名 {rule} 和「{kind} {sha[:12]} 的说明:{line}」\n{output}")
+
+    def assertNoObjectHit(self, res, *shas):
+        """这些对象的说明没有被报出。"""
+        output = res.stdout + res.stderr
+        for sha in shas:
+            wrong = [match[0] for match in OBJECT_HIT.finditer(output) if sha.startswith(match["short"])]
+            self.assertEqual(wrong, [], f"说明干净的对象 {sha[:12]} 被报出了\n{output}")
+
+    def assertRefNameHit(self, res, rule, position):
+        """有命中：退出 1；输出里有一行同时写着规则名和 `推送的第 <position> 个引用名`。"""
+        output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 1, f"有命中应退出 1\n{output}")
+        rows = [row for row in output.splitlines() if rule in row and f"推送的第 {position} 个引用名" in row]
+        self.assertTrue(rows, f"输出里没有一行同时写着规则名 {rule} 和「推送的第 {position} 个引用名」\n{output}")
+
+    def assertNamesNotPrinted(self, res, *names):
+        """引用名和标签名一律不打印。"""
+        output = res.stdout + res.stderr
+        for name in names:
+            self.assertNotIn(name, output, "输出里带出了引用名或标签名")
+
+    def assertErrorExit(self, res, *forbidden):
+        """出错不放行：退出 2；打印的只有 secret_gate 自己的提示（每一行都以 `secret_gate:` 开头），没有 Python 的出错
+        回溯，没有测试临时目录的路径，forbidden 里的字样（gitleaks 自己的原文）一个都没有。"""
+        output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 2, f"出错应退出 2（不放行，也不当成有命中）\n{output}")
+        rows = [row for row in output.splitlines() if row.strip()]
+        self.assertTrue(rows, "出错时应打印一行提示")
+        foreign = [row for row in rows if not row.startswith("secret_gate:")]
+        self.assertEqual(foreign, [], f"打印的应当只有 secret_gate 自己的固定提示\n{output}")
+        self.assertNotIn("Traceback", output, "把 Python 的出错回溯转出来了")
+        self.assertNotIn(str(self.tmp), output, "提示里带出了路径")
+        for text in forbidden:
+            self.assertNotIn(text, output, "把 gitleaks 的原文转出来了")
+
+
+# ── 提交时：真走一次 git commit ──────────────────────────────────────────────
+
+
+class RealGitleaksMessageTest(TextScanCase):
+    """验收（#49，提交时）：真走一次 `git commit`，钩子里调 `secret_gate.py message "$1"`。"""
+
+    def setUp(self):
+        super().setUp()
+        self.gitleaks = real_gitleaks(self)
+        self.env = self.env_with(self.gitleaks)
+        self.seen = self.tmp / "seen-message.txt"
+
+    def hooked_repo(self, name="work", config=None):
+        """一个仓库：commit-msg 钩子先把 git 给它的说明文件原样抄到 self.seen（夹具自检用），再调
+        `secret_gate.py message "$1"`；暂存区里有一处干净的改动。config 给了的话，仓库的 .gitleaks.toml 先换成它并提交
+        （在装钩子之前）。返回（仓库，现在的提交）。"""
+        self.assertTrue(GATE.is_file(), "tools/secret_gate.py 还不存在")
+        repo = self.make_repo(name)
+        if config is not None:
+            self.write(repo, ".gitleaks.toml", config)
+            self.commit(repo, "add a rule for batch markers")
+        hooks = self.tmp / f"hooks-{name}"
+        hooks.mkdir()
+        hook = hooks / "commit-msg"
+        hook.write_text("#!/bin/sh\n"
+                        f"cp \"$1\" {shlex.quote(str(self.seen))}\n"
+                        f"exec {shlex.quote(sys.executable)} -I {shlex.quote(str(GATE))} message \"$1\"\n",
+                        encoding="utf-8")
+        hook.chmod(0o755)
+        self.git(repo, "config", "core.hooksPath", str(hooks))
+        self.write(repo, LEAK_FILE, env_text(workers="7"))
+        self.git(repo, "add", LEAK_FILE)
+        return repo, self.head(repo)
+
+    def try_commit(self, repo, *paragraphs):
+        argv = ["commit", "-q"]
+        for paragraph in paragraphs:
+            argv += ["-m", paragraph]
+        return self.git(repo, *argv, check=False)
+
+    def seen_message(self):
+        self.assertTrue(self.seen.is_file(), "夹具不对：git 没有调 commit-msg 钩子")
+        return self.seen.read_text(encoding="utf-8")
+
+    def assertRefused(self, res, repo, start, rule, line):
+        """提交被拒：`git commit` 退出非 0，HEAD 没动，输出里有一行同时写着规则名和 `提交说明:<行号>`。"""
+        output = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0, f"提交没被拒\n{output}")
+        self.assertEqual(self.head(repo), start, "被拒的提交进了历史")
+        rows = [row for row in output.splitlines() if rule in row and re.search(rf"提交说明:{line}(?!\d)", row)]
+        self.assertTrue(rows, f"输出里没有一行同时写着规则名 {rule} 和「提交说明:{line}」\n{output}")
+
+    def assertCommitted(self, res, repo, start):
+        self.assertEqual(res.returncode, 0, f"提交没通过\n{res.stdout}{res.stderr}")
+        self.assertNotEqual(self.head(repo), start, "提交没进历史")
+
+    def test_token_on_line_3_of_the_message_refuses_the_commit(self):
+        """验收：说明第 3 行带假 GitHub 令牌：提交被拒，HEAD 没动，输出里有 github-pat 和 `提交说明:3`，没有假令牌。"""
+        repo, start = self.hooked_repo()
+        token = fake_token()
+        res = self.try_commit(repo, "tune workers", f"retried with {token} after the first timeout")
+        self.assertLineHolds(self.seen_message(), 3, token)
+        self.assertRefused(res, repo, start, RULE, 3)
+        self.assertNoSecret(res, token)
+
+    def test_secret_that_only_the_repository_rules_know_refuses_the_commit(self):
+        """验收：说明里是仓库补的一类写法（样本表里「地址里夹着的密码」的一个样本，gitleaks 自带的默认规则不认）：同样
+        被拒，报的是仓库补的那条规则。这一条证明扫说明用的是仓库的 .gitleaks.toml，不只是默认规则。"""
+        rule, line, hidden = repository_rule_sample(self)
+        repo, start = self.hooked_repo()
+        res = self.try_commit(repo, "point the worker at the staging database", line)
+        self.assertLineHolds(self.seen_message(), 3, line)
+        self.assertRefused(res, repo, start, rule, 3)
+        for value in hidden:
+            self.assertNotIn(value, res.stdout + res.stderr, "输出里带出了样本的值")
+
+    def test_inline_allow_mark_on_the_same_line_does_not_let_the_token_through(self):
+        """验收：同一行带行内放行记号：照样被拒（说明里的记号和文件里的一样不认）。"""
+        repo, start = self.hooked_repo()
+        token = fake_token()
+        res = self.try_commit(repo, "tune workers", f"retried with {token} after the first timeout  # {ALLOW_MARK}")
+        self.assertLineHolds(self.seen_message(), 3, token)
+        self.assertLineHolds(self.seen_message(), 3, ALLOW_MARK)
+        self.assertRefused(res, repo, start, RULE, 3)
+        self.assertNoSecret(res, token)
+
+    def test_token_only_below_the_scissors_line_passes(self):
+        """验收：假令牌只出现在剪刀线以下：通过。真走 `git commit -v`：git 把剪刀线和整份改动接在说明文件后面再调钩子。
+        暂存的改动里带着假令牌（这个仓库没装提交前钩子；改动的内容归 pre-commit 那一道管），写的说明本身是干净的。
+        对照：同一种提交，同一串假令牌也写进了说明的第 3 行（剪刀线以上），被拒。"""
+        editor = self.tmp / "editor.sh"
+        editor.write_text("#!/bin/sh\ncat \"$MESSAGE_HEAD\" \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n", encoding="utf-8")
+        editor.chmod(0o755)
+        head_file = self.tmp / "message-head.txt"
+        cases = (
+            ("假令牌只在剪刀线以下", "below", "tune workers\n\nraise the worker count for the staging board\n", True),
+            ("对照：假令牌也在剪刀线以上的第 3 行", "above", "tune workers\n\nretried with {token} after the first timeout\n",
+             False),
+        )
+        for label, name, head, passes in cases:
+            with self.subTest(label):
+                repo, start = self.hooked_repo(name)
+                token = fake_token()
+                self.write(repo, LEAK_FILE, env_text(token, workers="7"))
+                self.git(repo, "add", LEAK_FILE)
+                head_file.write_text(head.format(token=token), encoding="utf-8")
+                self.env = self.env_with(GIT_EDITOR=str(editor), MESSAGE_HEAD=str(head_file))
+                res = self.git(repo, "commit", "-q", "-v", check=False)
+                seen = self.seen_message()
+                cut = re.search(r"^# -+ >8 -+$", seen, re.MULTILINE)
+                self.assertIsNotNone(cut, "夹具不对：git 给钩子的说明文件里没有剪刀线")
+                self.assertIn(token, seen[cut.end():], "夹具不对：剪刀线以下的改动里应当有假令牌")
+                self.assertEqual(token in seen[:cut.start()], not passes, "夹具不对：剪刀线以上的内容不是要的样子")
+                if passes:
+                    self.assertCommitted(res, repo, start)
+                else:
+                    self.assertRefused(res, repo, start, RULE, 3)
+                self.assertNoSecret(res, token)
+
+    def test_same_commit_passes_once_the_token_is_removed(self):
+        """验收：去掉假令牌后同一次提交通过。"""
+        repo, start = self.hooked_repo()
+        token = fake_token()
+        res = self.try_commit(repo, "tune workers", f"retried with {token} after the first timeout")
+        self.assertRefused(res, repo, start, RULE, 3)
+        res = self.try_commit(repo, "tune workers", "retried after the first timeout")
+        self.assertCommitted(res, repo, start)
+
+    def test_token_on_a_comment_line_of_the_message_refuses_the_commit(self):
+        """要做的事 2：扫的文字取 `privacy_gate.message_text`——井号开头的行照扫（git 调钩子时这种行还在说明文件里）。"""
+        repo, start = self.hooked_repo()
+        token = fake_token()
+        res = self.try_commit(repo, "tune workers", f"# retried with {token} after the first timeout")
+        self.assertLineHolds(self.seen_message(), 3, f"# retried with {token}")
+        self.assertRefused(res, repo, start, RULE, 3)
+        self.assertNoSecret(res, token)
+
+    def test_review_token_line_in_the_message_refuses_the_commit(self):
+        """验收：评审回执那一行写进提交说明（运行时拼出来）：被拒，不换成占位。发工单和评论之前的那道检查会把这一行
+        换成占位再扫（评审必须发它）；提交说明里没有理由写它，照常拦，报的是认「名字=值」的那条规则。"""
+        repo, start = self.hooked_repo()
+        line, value = review_token_line()
+        res = self.try_commit(repo, "address the review", line)
+        self.assertEqual(self.seen_message().splitlines()[2], line, "夹具不对：说明的第 3 行应当正好是评审回执那一行")
+        self.assertRefused(res, repo, start, ASSIGNED_RULE, 3)
+        self.assertNotIn(value, res.stdout + res.stderr, "输出里带出了评审令牌")
+
+    def test_message_scan_reads_the_rules_of_the_checkout(self):
+        """要做的事 1（规则是 `require_gitleaks_and_config` 找到的那份配置文件，和扫改动内容时用的是同一份）：检出里的
+        .gitleaks.toml 多了一条别处没有的规则，说明里对上这条规则的记号被它报出。领队工具带的那份规则拷贝里没有这一条：
+        拿那份拷贝去扫就报不出来。"""
+        repo, start = self.hooked_repo(config=config_with_marker_rule())
+        res = self.try_commit(repo, "reconcile the first sheet", f"batch {MARKER} stays in the first sheet")
+        self.assertLineHolds(self.seen_message(), 3, MARKER)
+        self.assertRefused(res, repo, start, MARKER_RULE, 3)
+
+
+# ── 提交时：出错不放行（gitleaks 换成替身） ──────────────────────────────────────────────
+
+
+class MessageErrorTest(TextScanCase):
+    """验收（#49，出错不放行）：`message` 这种用法。不走 git commit，直接跑 `secret_gate.py message <说明文件>`；
+    gitleaks 换成替身，不用真 gitleaks。每条都带一个对照（同样的摆法、不出错时退出 0）：退出 2 不是因为调用写错了。"""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.tmp / "gitleaks-calls.log"
+        self.clean_env = self.env_with(make_clean_gitleaks(self.tmp / "clean-bin", self.log))
+
+    def check(self, repo, text, gate=GATE, env=None):
+        """把 text 写成 git 给提交说明钩子的那个文件，跑一次 `secret_gate.py message <文件>`。"""
+        self.assertTrue(GATE.is_file(), "tools/secret_gate.py 还不存在")
+        path = Path(repo) / ".git" / "COMMIT_EDITMSG"
+        path.write_text(text, encoding="utf-8")
+        return run([sys.executable, "-I", str(gate), "message", str(path)], cwd=repo, env=env or self.clean_env,
+                   check=False)
+
+    def assertPasses(self, res, what):
+        self.assertEqual(res.returncode, 0, f"{what}：应退出 0\n{res.stdout}{res.stderr}")
+        self.assertIn("stdin", gitleaks_modes(self.log), f"{what}：扫说明没有按 stdin 用法调 gitleaks")
+
+    def test_message_exits_2_when_gitleaks_fails_in_the_stdin_usage(self):
+        """验收：gitleaks 替身在 stdin 用法下出错（写一行 FTL、退出 1，和真 gitleaks 出错时一样）：退出 2，不转出 gitleaks
+        的原文。"""
+        complaint = "unable to load gitleaks config, err: permission denied for vault-shelf-4417"
+        broken = make_stdin_failing_gitleaks(self.tmp / "broken-bin", self.log, complaint)
+        repo = self.make_repo()
+        with self.subTest("对照：gitleaks 报干净"):
+            self.assertPasses(self.check(repo, CLEAN_MESSAGE), "干净的说明")
+        with self.subTest("gitleaks 在 stdin 用法下出错"):
+            self.log.write_text("", encoding="utf-8")
+            res = self.check(repo, CLEAN_MESSAGE, env=self.env_with(broken))
+            self.assertIn("stdin", gitleaks_modes(self.log), "扫说明没有按 stdin 用法调 ORCBOARD_GITLEAKS 给的 gitleaks")
+            self.assertErrorExit(res, complaint, "vault-shelf-4417", "FTL")
+
+    def test_message_exits_2_when_gh_guard_cannot_be_loaded(self):
+        """验收：把 tools/secret_gate.py、tools/privacy_gate.py 拷到一个没有 skills/ 的临时目录里跑，载入不了
+        gh_guard.py：退出 2，不转出异常的文字。对照：同样拷法再带上 skills/lead/scripts/gh_guard.py，退出 0。"""
+        repo = self.make_repo()
+        with self.subTest("对照：旁边有 skills/lead/scripts/gh_guard.py"):
+            whole = self.copied_tools("tools-and-guard", GH_GUARD)
+            self.assertPasses(self.check(repo, CLEAN_MESSAGE, gate=whole / "tools" / "secret_gate.py"), "干净的说明")
+        with self.subTest("没有 skills/"):
+            alone = self.copied_tools("tools-only")
+            self.assertFalse((alone / "skills").exists(), "夹具不对：这个目录里不该有 skills/")
+            res = self.check(repo, CLEAN_MESSAGE, gate=alone / "tools" / "secret_gate.py")
+            self.assertErrorExit(res)
+
+    def test_message_exits_2_when_the_message_does_not_fit_one_scan(self):
+        """验收：单独一段说明超过 100,000 字节：退出 2（说明太长扫不了），不截断、不跳过——截掉或跳过的话替身报干净，
+        会退出 0。对照：同样写法、不到上限的说明，退出 0。"""
+        repo = self.make_repo()
+        with self.subTest("对照：不到上限"):
+            self.assertPasses(self.check(repo, long_message(60_000)), "60,000 字节的说明")
+        with self.subTest("超过 100,000 字节"):
+            text = long_message(120_000)
+            self.assertGreater(len(text.encode("utf-8")), TEXT_LIMIT, "夹具不对：这份说明应当超过上限")
+            self.assertErrorExit(self.check(repo, text))
+
+
+# ── 推送前（真 gitleaks） ──────────────────────────────────────────────
+
+
+class RealGitleaksPushTextTest(TextScanCase):
+    """验收（#49，推送前）：照 RealGitleaksPushTest 的做法，GitHub 写法的地址用 insteadOf 指向本地裸仓库。
+    下面每种各一条，都退出 1，输出里有规则名和对应的位置写法，没有假令牌。改动的内容在每一条里都是干净的。"""
+
+    def setUp(self):
+        super().setUp()
+        self.gitleaks = real_gitleaks(self)
+        self.env = self.env_with(self.gitleaks)
+
+    def recorder(self):
+        """（套在真 gitleaks 外面的记账壳，它的账本）。"""
+        log = self.tmp / "recorder.log"
+        return make_recording_gitleaks(self.tmp / "recorder", log, self.gitleaks), log
+
+    def test_token_in_the_message_of_a_pending_commit_blocks_the_push(self):
+        """验收：待推提交的说明里有假令牌（它前后还各隔着干净的提交，引用行里写的不是它）：退出 1，报出
+        `提交 <短号> 的说明:3`；说明干净的那几个提交不报。"""
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        token = fake_token()
+        first = self.commit_with(work, {"docs/guide.md": "# guide\n\n- install\n- run\n"}, "add guide",
+                                 "covers install and run")
+        leak = self.commit_with(work, {LEAK_FILE: env_text(workers="6")}, "tune workers",
+                                f"retried with {token} after the first timeout")
+        middle = self.commit_with(work, {"README.md": "# demo service\n\nWorkers are tuned in config/deploy.env.\n"},
+                                  "document workers", "the count lives in config/deploy.env")
+        tip = self.commit_with(work, {"src/feature.py": "FLAG = True\nLIMIT = 3\n"}, "add feature flag")
+        self.assertLineHolds(self.message_of(work, leak), 3, token)
+        res = self.push(work, ("refs/heads/main", tip, "refs/heads/main", base))
+        self.assertObjectHit(res, RULE, "提交", leak, 3)
+        self.assertNoObjectHit(res, first, middle, tip)
+        self.assertNoSecret(res, token)
+
+    def test_token_in_an_annotated_tag_message_blocks_the_push_with_nothing_else_pending(self):
+        """验收：附注标签的说明里有假令牌，标签打在目的地已经有的提交上（没有新提交要推）：退出 1，报出
+        `标签 <标签对象短号> 的说明:3`。标签名不打印。今天这种推送直接放行。"""
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        token = fake_token()
+        tag = self.annotated_tag(work, "v0.2.0", base, "release 0.2.0", f"signed off with {token} on the build host")
+        self.assertLineHolds(self.tag_message_of(work, tag), 3, token)
+        self.assertNothingPending(work, tag, base)
+        res = self.push(work, ("refs/tags/v0.2.0", tag, "refs/tags/v0.2.0", ZERO))
+        self.assertObjectHit(res, RULE, "标签", tag, 3)
+        self.assertNoSecret(res, token)
+        self.assertNamesNotPrinted(res, "v0.2.0")
+
+    def test_token_in_the_inner_tag_of_a_tag_of_a_tag_blocks_the_push(self):
+        """验收：标签套标签，只有里层标签的说明里有假令牌：退出 1，报出的是里层那个标签对象；外层的不报。
+        推送的引用行里只有外层标签。"""
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        token = fake_token()
+        inner = self.annotated_tag(work, "v0.3.0-rc1", base, "release candidate 1",
+                                   f"signed off with {token} on the build host")
+        outer = self.annotated_tag(work, "v0.3.0", inner, "release 0.3.0", "promotes release candidate 1")
+        self.assertEqual(self.git(work, "cat-file", "-t", f"{outer}^{{}}").stdout.strip(), "commit", "夹具不对")
+        self.assertIn(f"object {inner}", self.git(work, "cat-file", "tag", outer).stdout, "夹具不对：外层标签应当指着里层标签")
+        self.assertLineHolds(self.tag_message_of(work, inner), 3, token)
+        self.assertNothingPending(work, outer, base)
+        res = self.push(work, ("refs/tags/v0.3.0", outer, "refs/tags/v0.3.0", ZERO))
+        self.assertObjectHit(res, RULE, "标签", inner, 3)
+        self.assertNoObjectHit(res, outer)
+        self.assertNoSecret(res, token)
+        self.assertNamesNotPrinted(res, "v0.3.0")
+
+    def test_token_in_a_new_branch_name_blocks_the_push_with_nothing_else_pending(self):
+        """验收：新分支名里有假令牌，指着目的地已经有的提交（没有新提交要推）：退出 1，报出 `推送的第 2 个引用名`
+        （它是这次推送的第二个引用，前面是一个名字干净的新分支）；输出里没有这个分支名。今天这种推送直接放行。"""
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        token = fake_token()
+        branch = f"retry-{token}"
+        self.git(work, "branch", "staging", base)
+        self.git(work, "branch", branch, base)
+        self.assertNothingPending(work, base, base)
+        res = self.push(work, ("refs/heads/staging", base, "refs/heads/staging", ZERO),
+                        (f"refs/heads/{branch}", base, f"refs/heads/{branch}", ZERO))
+        self.assertRefNameHit(res, RULE, 2)
+        self.assertNoSecret(res, token)
+        self.assertNamesNotPrinted(res, branch, "refs/heads/retry-")
+
+    def test_token_in_a_lightweight_tag_name_blocks_the_push(self):
+        """验收：轻量标签的名字里有假令牌：退出 1，报出 `推送的第 1 个引用名`（它是这次推送的第一个引用，后面是 main）；
+        输出里没有这个标签名。标签和 main 指着同一个新提交，新提交的内容和说明都是干净的。"""
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        token = fake_token()
+        tip = self.commit_with(work, {"docs/guide.md": "# guide\n\n- install\n- run\n"}, "add guide", "covers install and run")
+        name = f"build-{token}"
+        self.git(work, "tag", name, tip)
+        self.assertEqual(self.git(work, "cat-file", "-t", f"refs/tags/{name}").stdout.strip(), "commit",
+                         "夹具不对：这应当是轻量标签")
+        res = self.push(work, (f"refs/tags/{name}", tip, f"refs/tags/{name}", ZERO),
+                        ("refs/heads/main", tip, "refs/heads/main", base))
+        self.assertRefNameHit(res, RULE, 1)
+        self.assertNoObjectHit(res, tip)
+        self.assertNoSecret(res, token)
+        self.assertNamesNotPrinted(res, name, "refs/tags/build-")
+
+    def test_secret_that_only_the_repository_rules_know_in_a_message_blocks_the_push(self):
+        """验收：待推提交的说明里是仓库补的一类写法（样本表里「地址里夹着的密码」的一个样本）：退出 1，报的是仓库补的
+        那条规则。"""
+        rule, line, hidden = repository_rule_sample(self)
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        leak = self.commit_with(work, {LEAK_FILE: env_text(workers="6")}, "point the worker at the staging database", line)
+        self.assertLineHolds(self.message_of(work, leak), 3, line)
+        res = self.push(work, ("refs/heads/main", leak, "refs/heads/main", base))
+        self.assertObjectHit(res, rule, "提交", leak, 3)
+        for value in hidden:
+            self.assertNotIn(value, res.stdout + res.stderr, "输出里带出了样本的值")
+
+    def test_clean_messages_and_names_pass_after_being_scanned_and_deleted_refs_are_not_scanned(self):
+        """验收（对照）：同样的结构换成干净的文字，退出 0——而且是扫过之后的干净：gitleaks 按 stdin 用法被调过。
+        删除一个名字里带假令牌的引用：不扫，退出 0（目的地本来就有这个名字）；同一次推送里别的引用照扫。
+        只删除引用的推送照旧不调 gitleaks（保持）。"""
+        recorder, log = self.recorder()
+        env = self.env_with(recorder)
+        with self.subTest("同样的结构，文字都干净"):
+            work, _ = self.make_push_world("-clean")
+            base = self.head(work)
+            self.commit_with(work, {"docs/guide.md": "# guide\n\n- install\n- run\n"}, "add guide", "covers install and run")
+            tip = self.commit_with(work, {LEAK_FILE: env_text(workers="6")}, "tune workers",
+                                   "retried after the first timeout")
+            tag = self.annotated_tag(work, "v0.2.0", base, "release 0.2.0", "signed off on the build host")
+            inner = self.annotated_tag(work, "v0.3.0-rc1", base, "release candidate 1", "signed off on the build host")
+            outer = self.annotated_tag(work, "v0.3.0", inner, "release 0.3.0", "promotes release candidate 1")
+            self.git(work, "branch", "retry-after-timeout", base)
+            self.git(work, "tag", "build-417", tip)
+            res = self.push(work, ("refs/heads/main", tip, "refs/heads/main", base),
+                            ("refs/tags/v0.2.0", tag, "refs/tags/v0.2.0", ZERO),
+                            ("refs/tags/v0.3.0", outer, "refs/tags/v0.3.0", ZERO),
+                            ("refs/heads/retry-after-timeout", base, "refs/heads/retry-after-timeout", ZERO),
+                            ("refs/tags/build-417", tip, "refs/tags/build-417", ZERO), env=env)
+            self.assertEqual(res.returncode, 0, f"文字都干净，应退出 0\n{res.stdout}{res.stderr}")
+            modes = gitleaks_modes(log)
+            self.assertIn("stdin", modes, f"说明和引用名没有按 stdin 用法扫过：{modes}")
+            self.assertIn("git", modes, f"新提交的补丁照旧要扫：{modes}")
+        with self.subTest("删除一个名字里带假令牌的引用，同时推一个干净的新分支"):
+            work, bare = self.make_push_world("-delete")
+            base = self.head(work)
+            token = fake_token()
+            gone = f"refs/heads/retry-{token}"
+            self.push_direct(work, bare, f"main:{gone}")
+            clean = self.branch_commit(work, "docs", base, {"docs/guide.md": "# guide\n\n- install\n- run\n"}, "add guide")
+            log.write_text("", encoding="utf-8")
+            res = self.push(work, ("(delete)", ZERO, gone, base), ("refs/heads/docs", clean, "refs/heads/docs", ZERO),
+                            env=env)
+            self.assertEqual(res.returncode, 0, f"被删除的引用的名字不扫，应退出 0\n{res.stdout}{res.stderr}")
+            self.assertIn("stdin", gitleaks_modes(log), "同一次推送里别的引用照扫")
+            self.assertNoSecret(res, token)
+            with self.subTest("只删除那个引用（保持）"):
+                log.write_text("", encoding="utf-8")
+                res = self.push(work, ("(delete)", ZERO, gone, base), env=env)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(gitleaks_modes(log), [], "只删除引用时调了 gitleaks")
+                self.assertNoSecret(res, token)
+
+    def test_replacement_object_does_not_hide_the_message_that_is_pushed(self):
+        """要做的事 3（取待推提交的说明带 `--no-replace-objects`）：本地给带假令牌的提交挂了一个说明干净的替换对象
+        （git replace），`git log` 看到的是干净的那一份；推送送出去的仍是原来那个提交，照样报出。"""
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        token = fake_token()
+        leak = self.commit_with(work, {LEAK_FILE: env_text(workers="6")}, "tune workers",
+                                f"retried with {token} after the first timeout")
+        tree = self.git(work, "rev-parse", f"{leak}^{{tree}}").stdout.strip()
+        clean = self.git(work, "commit-tree", tree, "-p", base, "-m", "tune workers").stdout.strip()
+        self.git(work, "replace", leak, clean)
+        self.assertNotIn(token, self.git(work, "log", "-1", "--format=%B", leak).stdout, "夹具不对：替换对象没生效")
+        self.assertLineHolds(self.message_of(work, leak), 3, token)
+        res = self.push(work, ("refs/heads/main", leak, "refs/heads/main", base))
+        self.assertObjectHit(res, RULE, "提交", leak, 3)
+        self.assertNoSecret(res, token)
+
+    def test_messages_that_do_not_fit_one_scan_are_scanned_in_several(self):
+        """要做的事 1：各段拼在一起，一次不超过 100,000 字节，超过就分几次扫，哪一段都不跳过；命中的行号是那一段里的
+        行号。三个待推提交，每个的说明约 45,000 字节（单独一段都不超，合起来超过一次的上限）；最早一个的最后一行、
+        最新一个的第 3 行各有一串假令牌。两处都报出，位置和行号都对；gitleaks 按 stdin 用法至少被调了两次。"""
+        recorder, log = self.recorder()
+        work, _ = self.make_push_world()
+        base = self.head(work)
+        oldest_token, newest_token = fake_token(), fake_token()
+        texts = [long_message(45_000, subject=f"import ledger part {part}") for part in (1, 2, 3)]
+        texts[0] += f"retried with {oldest_token} after the first timeout\n"
+        rows = texts[2].split("\n")
+        rows.insert(2, f"retried with {newest_token} after the first timeout")
+        texts[2] = "\n".join(rows)
+        oldest_line = texts[0].count("\n")
+        commits = [self.commit_with_text(work, {f"data/part-{index}.txt": f"part {index}\nrows: {index * 40}\n"}, text)
+                   for index, text in enumerate(texts, 1)]
+        for text in texts:
+            self.assertLess(len(text.encode("utf-8")), TEXT_LIMIT, "夹具不对：单独一段不该超过上限")
+        self.assertGreater(sum(len(text.encode("utf-8")) for text in texts), TEXT_LIMIT, "夹具不对：合起来应当超过上限")
+        self.assertLineHolds(self.message_of(work, commits[0]), oldest_line, oldest_token)
+        self.assertLineHolds(self.message_of(work, commits[2]), 3, newest_token)
+        res = self.push(work, ("refs/heads/main", commits[2], "refs/heads/main", base), env=self.env_with(recorder))
+        self.assertObjectHit(res, RULE, "提交", commits[0], oldest_line)
+        self.assertObjectHit(res, RULE, "提交", commits[2], 3)
+        self.assertNoObjectHit(res, commits[1])
+        self.assertNoSecret(res, oldest_token)
+        self.assertNoSecret(res, newest_token)
+        self.assertGreaterEqual(gitleaks_modes(log).count("stdin"), 2, "合起来超过上限的文字应当分几次扫")
+
+    def test_push_text_scan_reads_the_rules_of_the_checkout(self):
+        """要做的事 1（规则和扫改动内容时用的是同一份）：检出里的 .gitleaks.toml 多了一条别处没有的规则，待推提交的说明里
+        对上这条规则的记号被它报出。"""
+        work, bare = self.make_push_world()
+        self.write(work, ".gitleaks.toml", config_with_marker_rule())
+        base = self.commit(work, "add a rule for batch markers")
+        self.push_direct(work, bare, "main")
+        leak = self.commit_with(work, {LEAK_FILE: env_text(workers="6")}, "reconcile the first sheet",
+                                f"batch {MARKER} stays in the first sheet")
+        self.assertLineHolds(self.message_of(work, leak), 3, MARKER)
+        res = self.push(work, ("refs/heads/main", leak, "refs/heads/main", base))
+        self.assertObjectHit(res, MARKER_RULE, "提交", leak, 3)
+
+
+# ── 推送前：出错不放行（gitleaks 换成替身） ──────────────────────────────────────────────
+
+
+class PushTextErrorTest(TextScanCase):
+    """验收（#49，出错不放行）：`push` 这种用法。gitleaks 换成替身，不用真 gitleaks；推的是一个内容和说明都干净的
+    新提交。每条都带一个对照（同样的摆法、不出错时退出 0）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.tmp / "gitleaks-calls.log"
+        self.env = self.env_with(make_clean_gitleaks(self.tmp / "clean-bin", self.log))
+
+    def pending_commit(self, tag="", text=CLEAN_MESSAGE):
+        """本地仓库和目的地；main 上多一个干净的提交，说明是 text。返回（仓库，引用行）。"""
+        work, _ = self.make_push_world(tag)
+        base = self.head(work)
+        new = self.commit_with_text(work, {"README.md": "# demo service\n\nSecond paragraph.\n"}, text)
+        return work, (("refs/heads/main", new, "refs/heads/main", base),)
+
+    def assertPasses(self, res, what):
+        self.assertEqual(res.returncode, 0, f"{what}：应退出 0\n{res.stdout}{res.stderr}")
+        self.assertIn("stdin", gitleaks_modes(self.log), f"{what}：说明和引用名没有按 stdin 用法扫过")
+
+    def test_push_exits_2_when_gitleaks_fails_in_the_stdin_usage(self):
+        """验收：gitleaks 替身扫补丁时报干净，在 stdin 用法下出错：退出 2，不转出 gitleaks 的原文。今天退出 0。"""
+        complaint = "unable to load gitleaks config, err: permission denied for vault-shelf-4417"
+        broken = make_stdin_failing_gitleaks(self.tmp / "broken-bin", self.log, complaint)
+        work, rows = self.pending_commit()
+        with self.subTest("对照：gitleaks 报干净"):
+            self.assertPasses(self.push(work, *rows), "干净的推送")
+        with self.subTest("gitleaks 在 stdin 用法下出错"):
+            self.log.write_text("", encoding="utf-8")
+            res = self.push(work, *rows, env=self.env_with(broken))
+            self.assertIn("stdin", gitleaks_modes(self.log), "没有按 stdin 用法调 ORCBOARD_GITLEAKS 给的 gitleaks")
+            self.assertErrorExit(res, complaint, "vault-shelf-4417", "FTL")
+
+    def test_push_exits_2_when_gh_guard_cannot_be_loaded(self):
+        """验收：把 tools/secret_gate.py、tools/privacy_gate.py 拷到一个没有 skills/ 的临时目录里跑，载入不了
+        gh_guard.py：退出 2，不转出异常的文字。对照：同样拷法再带上 skills/lead/scripts/gh_guard.py，退出 0。
+        今天两种拷法都退出 0。"""
+        work, rows = self.pending_commit()
+
+        def push_with(root):
+            return run([sys.executable, "-I", str(root / "tools" / "secret_gate.py"), "push", GITHUB_HTTPS], cwd=work,
+                       env=self.env, stdin=push_rows(*rows), check=False)
+
+        with self.subTest("对照：旁边有 skills/lead/scripts/gh_guard.py"):
+            self.assertPasses(push_with(self.copied_tools("tools-and-guard", GH_GUARD)), "干净的推送")
+        with self.subTest("没有 skills/"):
+            alone = self.copied_tools("tools-only")
+            self.assertFalse((alone / "skills").exists(), "夹具不对：这个目录里不该有 skills/")
+            self.assertErrorExit(push_with(alone))
+
+    def test_push_exits_2_when_one_commit_message_does_not_fit_one_scan(self):
+        """验收：单独一段说明超过 100,000 字节：退出 2（说明太长扫不了），不截断、不跳过——截掉或跳过的话替身报干净，
+        会退出 0。对照：同样写法、不到上限的说明，退出 0。今天两种都退出 0。"""
+        with self.subTest("对照：不到上限"):
+            work, rows = self.pending_commit("-short", long_message(60_000))
+            self.assertPasses(self.push(work, *rows), "说明 60,000 字节的提交")
+        with self.subTest("超过 100,000 字节"):
+            text = long_message(120_000)
+            self.assertGreater(len(text.encode("utf-8")), TEXT_LIMIT, "夹具不对：这份说明应当超过上限")
+            work, rows = self.pending_commit("-long", text)
+            self.assertErrorExit(self.push(work, *rows))
+
+
+# ── 扫文字只有一份；文档 ──────────────────────────────────────────────
+
+
+class SharedTextScanTest(unittest.TestCase):
+    def test_text_scan_is_not_a_second_copy(self):
+        """验收（共用同一个扫描函数）：tools/secret_gate.py、tools/secret_sweep.py 里没有自己拼 `gitleaks stdin` 的
+        参数（没有 "stdin" 这个字符串常量）；tools/secret_gate.py 用到了 gh_guard.py 的 run_gitleaks_stdin；
+        tools/secret_sweep.py 不自己调它（三处都走 tools/secret_gate.py 里的那一个函数）；也不用 gh_guard.py 的
+        `_prepare_gitleaks_input`——它会把评审回执那一行换成占位，提交说明里不该这样做（行为上的那一条是
+        RealGitleaksMessageTest 里评审回执的用例）。
+        「用到了 run_gitleaks_stdin」今天不成立，其余几条今天就成立（保持）。"""
+        for path in (GATE, SWEEP):
+            with self.subTest(f"{path.relative_to(ROOT)} 里没有 \"stdin\" 这个字符串常量（保持）"):
+                self.assertNotIn("stdin", string_constants(path),
+                                 f"{path.relative_to(ROOT)} 里自己拼了 gitleaks stdin 的参数：扫文字只许调 run_gitleaks_stdin")
+        with self.subTest("tools/secret_gate.py 用到了 run_gitleaks_stdin"):
+            used = "run_gitleaks_stdin" in names_used(GATE) or "run_gitleaks_stdin" in string_constants(GATE)
+            self.assertTrue(used, "tools/secret_gate.py 没有调 gh_guard.py 的 run_gitleaks_stdin")
+        with self.subTest("tools/secret_sweep.py 不自己调 run_gitleaks_stdin（保持）"):
+            self.assertNotIn("run_gitleaks_stdin", names_used(SWEEP) | set(string_constants(SWEEP)),
+                             "tools/secret_sweep.py 自己调了 run_gitleaks_stdin：应当走 tools/secret_gate.py 里的那个函数")
+        with self.subTest("不用 _prepare_gitleaks_input（保持）"):
+            for path in (GATE, SWEEP):
+                self.assertNotIn("_prepare_gitleaks_input", names_used(path) | set(string_constants(path)),
+                                 f"{path.relative_to(ROOT)} 用了 gh_guard.py 的 _prepare_gitleaks_input")
+
+    def test_message_text_and_tag_peeling_come_from_the_privacy_gate(self):
+        """要做的事 2、3：提交说明里哪些算数（剪刀线以下不算，井号开头的行照扫）取 `privacy_gate.message_text`，不另写
+        一份；剥附注标签（含标签套标签）用 `privacy_gate.inspect_pushed_refs`，不另写第三份剥标签的代码。"""
+        names = names_used(GATE)
+        for wanted in ("message_text", "inspect_pushed_refs"):
+            with self.subTest(wanted):
+                self.assertTrue(wanted in names, f"tools/secret_gate.py 没有用 tools/privacy_gate.py 的 {wanted}")
+
+
+class TestingDocTest(unittest.TestCase):
+    def test_testing_doc_says_messages_and_ref_names_go_through_the_secret_gate(self):
+        """要做的事 5：docs/testing.md 第 7 节补一句——提交说明也过密钥闸；推送前的密钥闸也扫提交说明、附注标签说明和
+        引用名。按句看（句号、分号断句）：有一句同时讲到提交说明和密钥；有一句同时讲到推送、密钥、标签说明和引用名。"""
+        text = TESTING_DOC.read_text(encoding="utf-8")
+        section = re.search(r"^## 7\. .*?(?=^## 8\. )", text, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(section, "docs/testing.md 里找不到第 7 节")
+        sentences = [part for part in re.split(r"[。；\n]", section[0]) if part.strip()]
+        with self.subTest("提交说明也过密钥闸"):
+            said = [part for part in sentences if "提交说明" in part and "密钥" in part]
+            self.assertTrue(said, "docs/testing.md 第 7 节没有一句讲提交说明也过密钥闸")
+        with self.subTest("推送前的密钥闸也扫提交说明、附注标签说明和引用名"):
+            said = [part for part in sentences
+                    if "推送" in part and "密钥" in part and re.search(r"标签的?说明", part) and "引用名" in part]
+            self.assertTrue(said, "docs/testing.md 第 7 节没有一句讲推送前的密钥闸也扫提交说明、附注标签说明和引用名")
 
 
 # ═══ 两个钩子（三个工具换成记录调用的桩） ═══════════════════════════════════════
@@ -1539,14 +2350,14 @@ exit {code}
 
 class HookOrderTest(GateTestCase):
     """不变式（隐私闸行为不变：先跑它，它拦下时不再往后跑），以及提交、推送时闸真的被钩子调到。
-    拷一份检出里的 .githooks/pre-commit、pre-push 到临时仓库，tools/ 下的 privacy_gate.py、secret_gate.py、
+    拷一份检出里的 .githooks/pre-commit、commit-msg、pre-push 到临时仓库，tools/ 下的 privacy_gate.py、secret_gate.py、
     check-fast.sh 换成记录调用的桩，按 git 的方式直接执行钩子。"""
 
     def hook_repo(self, name, privacy=0, secret=0, fast=0):
         repo = self.tmp / name
         run(["git", "init", "-q", "-b", "main", str(repo)], cwd=self.tmp, env=self.env)
         (repo / ".githooks").mkdir()
-        for hook in ("pre-commit", "pre-push"):
+        for hook in ("pre-commit", "commit-msg", "pre-push"):
             target = repo / ".githooks" / hook
             shutil.copyfile(HOOKS / hook, target)
             target.chmod(0o755)
@@ -1585,6 +2396,36 @@ class HookOrderTest(GateTestCase):
                 for call in calls:
                     if call["tool"] != "check-fast":
                         self.assertEqual(call["args"], [], f"{call['tool']} 在提交前应不带参数")
+
+    def test_commit_msg_runs_privacy_gate_then_secret_gate_on_the_same_message_file(self):
+        """验收（#49，钩子的先后）：真的 .githooks/commit-msg 先调 `tools/privacy_gate.py message <说明文件>`，再调
+        `tools/secret_gate.py message <说明文件>`，两道都过才算过；隐私那一道拦下时不再调密钥那一道。
+        git 给钩子的是相对仓库根的 `.git/COMMIT_EDITMSG`，两个工具拿到的都得是这同一个文件。
+        今天不通过：钩子只调隐私闸。"""
+        text = "tune workers\n\nraise the worker count for the staging board\nkeep the log level at info\n"
+        cases = (
+            ("都放行", dict(), 0, ["privacy_gate", "secret_gate"]),
+            ("隐私闸拦下：不跑密钥闸", dict(privacy=1), 1, ["privacy_gate"]),
+            ("密钥闸有命中", dict(secret=1), 1, ["privacy_gate", "secret_gate"]),
+            ("密钥闸出错", dict(secret=2), 1, ["privacy_gate", "secret_gate"]),
+        )
+        for index, (label, codes, blocked, expected) in enumerate(cases):
+            with self.subTest(label):
+                repo = self.hook_repo(f"commit-msg-{index}", **codes)
+                message = repo / ".git" / "COMMIT_EDITMSG"
+                message.write_text(text, encoding="utf-8")
+                res, calls = self.run_hook(repo, "commit-msg", (".git/COMMIT_EDITMSG",))
+                self.assertEqual([call["tool"] for call in calls], expected, res.stdout + res.stderr)
+                if blocked:
+                    self.assertNotEqual(res.returncode, 0, "钩子没拦下")
+                else:
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                for call in calls:
+                    self.assertEqual(call["args"][:1], ["message"], f"{call['tool']} 应当按 message 用法调")
+                    self.assertEqual(len(call["args"]), 2, f"{call['tool']} 的参数应当是 message 加说明文件：{call['args']}")
+                    self.assertEqual((repo / call["args"][1]).resolve(), message.resolve(),
+                                     f"{call['tool']} 拿到的不是 git 给钩子的那个说明文件")
+                self.assertEqual(message.read_text(encoding="utf-8"), text, "钩子改了说明文件")
 
     def test_pre_push_feeds_the_same_refs_to_privacy_gate_then_secret_gate(self):
         base, new, other = "1" * 40, "2" * 40, "3" * 40

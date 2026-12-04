@@ -2,11 +2,12 @@
 """提交前和推送前用 gitleaks 拦密钥（#1、#2）。
 
 用法（在检出根下跑）：
-  python3 -I tools/secret_gate.py                  扫暂存区里将要提交的内容（提交前钩子）
-  python3 -I tools/secret_gate.py push <推送地址>  扫将要推往网络地址的提交（推送钩子），标准输入是 git 给的引用行
+  python3 -I tools/secret_gate.py                      扫暂存区里将要提交的内容（提交前钩子）
+  python3 -I tools/secret_gate.py message <说明文件>   扫提交说明（提交说明钩子）
+  python3 -I tools/secret_gate.py push <推送地址>      扫将要推往网络地址的提交、说明和引用名（推送钩子），标准输入是 git 给的引用行
 
 退出码：
-  0  通过（或本地去处、仅删除引用、无新提交）
+  0  通过（或本地去处、仅删除引用、无待扫内容）
   1  有命中（仅输出规则名、文件、行号，绝不输出命中值）
   2  找不到固定版本的 gitleaks、配置缺失、存在 .gitleaksignore、带传输前缀或认不出的推送地址、非提交引用、工具或 git 出错、参数错误（出错不放行）
 """
@@ -108,6 +109,17 @@ def load_privacy_gate():
     """加载同目录下的 privacy_gate.py，两道闸共用同一个推送地址判断。"""
     path = Path(__file__).resolve().parent / "privacy_gate.py"
     spec = importlib.util.spec_from_file_location("privacy_gate", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载 {path.name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_gh_guard():
+    """加载领队技能的 gh_guard.py，扫文字统一调它的 run_gitleaks_stdin。"""
+    path = SCRIPT_ROOT / "skills" / "lead" / "scripts" / "gh_guard.py"
+    spec = importlib.util.spec_from_file_location("gh_guard", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"无法加载 {path.name}")
     module = importlib.util.module_from_spec(spec)
@@ -287,6 +299,179 @@ def scan_staged(repo_root: Path) -> int:
     return code
 
 
+def scan_texts(
+    binary: Path,
+    config: Path,
+    segments: list[tuple[str, str]],
+    *,
+    prefix: str = "secret_gate",
+) -> tuple[int, list[dict[str, object]]]:
+    """用 gh_guard.run_gitleaks_stdin 扫一组 (位置说明, 文字)，按上限分批，返回 (0/1/2, 命中)。"""
+    try:
+        guard = load_gh_guard()
+        run_stdin = guard.run_gitleaks_stdin
+        limit = guard.GITLEAKS_TEXT_LIMIT
+    except Exception:
+        print(f"{prefix}: 无法加载密钥文本扫描模块，不放行", file=sys.stderr)
+        return 2, []
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        print(f"{prefix}: 密钥文本扫描长度上限无效，不放行", file=sys.stderr)
+        return 2, []
+
+    try:
+        rules = config.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        print(f"{prefix}: 无法读取 .gitleaks.toml，不放行", file=sys.stderr)
+        return 2, []
+
+    batches: list[tuple[bytes, list[tuple[str, int] | None]]] = []
+    cur_lines: list[str] = []
+    cur_map: list[tuple[str, int] | None] = []
+    cur_bytes = 0
+
+    for where, text in segments:
+        if not text.strip():
+            continue
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        if not lines:
+            continue
+        seg_payload = ("\n".join(lines) + "\n").encode("utf-8", "replace")
+        seg_len = len(seg_payload)
+        if seg_len > limit:
+            print(f"{prefix}: 单段文字超过 {limit} 字节上限，无法扫描，不放行", file=sys.stderr)
+            return 2, []
+        # 段间插一行 "." 分隔，防止不同段拼接后跨边界触发多行规则。
+        sep_len = 2 if cur_lines else 0
+        if cur_lines and cur_bytes + sep_len + seg_len > limit:
+            batches.append((("\n".join(cur_lines) + "\n").encode("utf-8", "replace"), cur_map))
+            cur_lines = []
+            cur_map = []
+            cur_bytes = 0
+            sep_len = 0
+        if cur_lines:
+            cur_lines.append(".")
+            cur_map.append(None)
+        cur_lines.extend(lines)
+        cur_map.extend((where, line_no) for line_no in range(1, len(lines) + 1))
+        cur_bytes += sep_len + seg_len
+
+    if cur_lines:
+        batches.append((("\n".join(cur_lines) + "\n").encode("utf-8", "replace"), cur_map))
+
+    if not batches:
+        return 0, []
+
+    findings: list[dict[str, object]] = []
+    for payload, line_map in batches:
+        try:
+            raw = run_stdin(binary, payload, rules)
+        except Exception:
+            print(f"{prefix}: 密钥文本扫描失败，不放行", file=sys.stderr)
+            return 2, []
+        if not isinstance(raw, list):
+            print(f"{prefix}: 密钥文本扫描返回格式异常，不放行", file=sys.stderr)
+            return 2, []
+        for item in raw:
+            if not isinstance(item, dict):
+                print(f"{prefix}: 密钥文本扫描命中格式异常，不放行", file=sys.stderr)
+                return 2, []
+            rule = str(item.get("RuleID") or "unknown")
+            start_line = item.get("StartLine")
+            if isinstance(start_line, int) and not isinstance(start_line, bool) and 1 <= start_line <= len(line_map):
+                mapped = line_map[start_line - 1]
+                if mapped is not None:
+                    where, local_line = mapped
+                else:
+                    where, local_line = "文本", 1
+            else:
+                valid = isinstance(start_line, int) and not isinstance(start_line, bool) and start_line > 0
+                where, local_line = "文本", start_line if valid else 1
+            findings.append({"RuleID": rule, "File": where, "StartLine": local_line})
+
+    if findings:
+        return 1, findings
+    return 0, []
+
+
+def commit_message_segments(
+    repo_root: Path,
+    commits: list[str],
+    *,
+    prefix: str = "secret_gate",
+) -> list[tuple[str, str]] | None:
+    """读取一组提交的说明，返回 [(f'提交 {sha[:12]} 的说明', message), ...]；出错返回 None。"""
+    unique = list(dict.fromkeys(commits))
+    if not unique:
+        return []
+    try:
+        res = run_git(
+            repo_root,
+            "--no-replace-objects",
+            "-c",
+            "log.showSignature=false",
+            "log",
+            "--no-walk=unsorted",
+            "--stdin",
+            "--encoding=UTF-8",
+            "-z",
+            "--format=%H%n%B",
+            stdin="".join(f"{sha}\n" for sha in unique),
+            timeout=GITLEAKS_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        print(f"{prefix}: 读取提交说明失败（git log 失败），不放行", file=sys.stderr)
+        return None
+    if res.returncode != 0:
+        print(f"{prefix}: 读取提交说明失败（git log 失败），不放行", file=sys.stderr)
+        return None
+    segments: list[tuple[str, str]] = []
+    for record in res.stdout.split("\0"):
+        if not record:
+            continue
+        sha, sep, message = record.partition("\n")
+        if not sep or not SHA_RE.fullmatch(sha):
+            print(f"{prefix}: git log 输出格式异常，不放行", file=sys.stderr)
+            return None
+        segments.append((f"提交 {sha[:12]} 的说明", message))
+    return segments
+
+
+def scan_message(repo_root: Path, msg_path: Path) -> int:
+    resolved = require_gitleaks_and_config(repo_root)
+    if resolved is None:
+        return 2
+    binary, config = resolved
+    try:
+        text = load_privacy_gate().message_text(msg_path)
+    except Exception:
+        print("secret_gate: 无法读取提交说明，不放行", file=sys.stderr)
+        return 2
+    code, findings = scan_texts(binary, config, [("提交说明", text)], prefix="secret_gate")
+    if code == 1:
+        report_findings(repo_root, findings)
+    return code
+
+
+def scan_commit_messages(
+    repo_root: Path,
+    binary: Path,
+    config: Path,
+    commits: list[str],
+    *,
+    prefix: str = "secret_gate",
+) -> int:
+    """读取一组提交的说明并扫密钥，命中时打印报告，返回 0/1/2。"""
+    segments = commit_message_segments(repo_root, commits, prefix=prefix)
+    if segments is None:
+        return 2
+    code, findings = scan_texts(binary, config, segments, prefix=prefix)
+    if code == 1:
+        report_findings(repo_root, findings)
+    return code
+
+
 def destination_commits(repo_root: Path, dest: str) -> list[str] | None:
     """目的地现在的引用指向、且本地存在的提交；读不到返回 None。"""
     try:
@@ -328,24 +513,10 @@ def has_octopus_merge(repo_root: Path, commits: list[str]) -> bool | None:
     return bool(res.stdout.strip())
 
 
-def all_refs_peel_to_commits(repo_root: Path, shas: list[str]) -> bool:
-    """待推引用剥开附注标签后是否全部指向提交对象。"""
-    res = run_git(
-        repo_root,
-        "--no-replace-objects",
-        "cat-file",
-        "--batch-check=%(objecttype)",
-        stdin="".join(f"{sha}^{{commit}}\n" for sha in shas),
-    )
-    if res.returncode != 0:
-        return False
-    lines = res.stdout.splitlines()
-    return len(lines) == len(shas) and all(line == "commit" for line in lines)
-
-
 def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
     try:
-        dest_kind = load_privacy_gate().push_destination(dest)
+        privacy_gate = load_privacy_gate()
+        dest_kind = privacy_gate.push_destination(dest)
     except Exception as exc:
         print(f"secret_gate: 无法加载隐私闸的推送地址判断（{type(exc).__name__}），推不了", file=sys.stderr)
         return 2
@@ -375,7 +546,12 @@ def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
         print("secret_gate: 读不到目的地现在的引用（git ls-remote 失败），不知道哪些提交要扫，推不了", file=sys.stderr)
         return 2
 
-    if not all_refs_peel_to_commits(repo_root, [match["new"] for match in pushed]):
+    try:
+        tags = privacy_gate.inspect_pushed_refs(privacy_gate.Gate(repo_root), [match["new"] for match in pushed])
+    except Exception:
+        print("secret_gate: 检查推送引用失败，推不了", file=sys.stderr)
+        return 2
+    if tags is None:
         print("secret_gate: 推送的引用对象缺失或剥开标签后不是提交，推不了", file=sys.stderr)
         return 2
 
@@ -385,31 +561,54 @@ def scan_push(repo_root: Path, dest: str, rows: list[str]) -> int:
         print("secret_gate: 算不出将要推送的提交（git rev-list 失败），推不了", file=sys.stderr)
         return 2
     pending = listed.stdout.split()
-    if not pending:
-        return 0
-
-    octopus = has_octopus_merge(repo_root, pending)
-    if octopus is None:
-        print("secret_gate: 检查待推送提交的双亲数量失败（git rev-list 失败），推不了", file=sys.stderr)
-        return 2
-    if octopus:
-        print("secret_gate: 待推送的提交包含三个及以上双亲的合并，无法扫描净改动，请改用两个双亲的合并", file=sys.stderr)
-        return 2
 
     all_findings: list[dict[str, object]] = []
-    for start in range(0, len(pending), PUSH_BATCH_SIZE):
-        batch = pending[start : start + PUSH_BATCH_SIZE]
-        # `--remerge-diff` 只比对合并提交相对双亲自动合并结果的净改动：既拦住合并本身新增或解决冲突写入的密钥，
-        # 也不把目的地早已存在的旁支旧提交重报一遍（需要 git 2.36+）。
-        log_opts = "--no-walk=unsorted --remerge-diff " + " ".join(batch)
-        code, findings = run_gitleaks(binary, repo_root, config, [f"--log-opts={log_opts}"])
-        if code == 2:
+    if pending:
+        octopus = has_octopus_merge(repo_root, pending)
+        if octopus is None:
+            print("secret_gate: 检查待推送提交的双亲数量失败（git rev-list 失败），推不了", file=sys.stderr)
             return 2
-        if code == 1:
-            all_findings.extend(findings)
+        if octopus:
+            print("secret_gate: 待推送的提交包含三个及以上双亲的合并，无法扫描净改动，请改用两个双亲的合并", file=sys.stderr)
+            return 2
+
+        for start in range(0, len(pending), PUSH_BATCH_SIZE):
+            batch = pending[start : start + PUSH_BATCH_SIZE]
+            # `--remerge-diff` 只比对合并提交相对双亲自动合并结果的净改动：既拦住合并本身新增或解决冲突写入的密钥，
+            # 也不把目的地早已存在的旁支旧提交重报一遍（需要 git 2.36+）。
+            log_opts = "--no-walk=unsorted --remerge-diff " + " ".join(batch)
+            code, findings = run_gitleaks(binary, repo_root, config, [f"--log-opts={log_opts}"])
+            if code == 2:
+                return 2
+            if code == 1:
+                all_findings.extend(findings)
 
     if all_findings:
         report_findings(repo_root, all_findings)
+        return 1
+
+    segments: list[tuple[str, str]] = []
+    if pending:
+        msg_segments = commit_message_segments(repo_root, pending, prefix="secret_gate")
+        if msg_segments is None:
+            return 2
+        segments.extend(msg_segments)
+    for tag_sha, _tagger_email, tag_msg in tags:
+        segments.append((f"标签 {tag_sha[:12]} 的说明", tag_msg))
+    ref_wheres: set[str] = set()
+    for index, match in enumerate(pushed, 1):
+        where = f"推送的第 {index} 个引用名"
+        ref_wheres.add(where)
+        segments.append((where, match["ref"]))
+
+    code, text_findings = scan_texts(binary, config, segments, prefix="secret_gate")
+    if code == 2:
+        return 2
+    if text_findings:
+        for item in text_findings:
+            if item.get("File") in ref_wheres:
+                item["StartLine"] = None
+        report_findings(repo_root, text_findings)
         return 1
     return 0
 
@@ -425,10 +624,12 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path(top.stdout.strip())
     if not args:
         return scan_staged(repo_root)
+    if len(args) == 2 and args[0] == "message":
+        return scan_message(repo_root, Path(args[1]))
     if len(args) == 2 and args[0] == "push":
         rows = sys.stdin.buffer.read().decode("utf-8", "replace").splitlines()
         return scan_push(repo_root, args[1], rows)
-    print("用法：secret_gate.py | push <推送地址>", file=sys.stderr)
+    print("用法：secret_gate.py | message <说明文件> | push <推送地址>", file=sys.stderr)
     return 2
 
 

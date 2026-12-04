@@ -1,7 +1,8 @@
 #!/bin/sh
-# Privacy gate for the commit message, the branch name and the author/committer emails (#2756).
+# Privacy and secret gates for the commit message, plus branch name and author/committer emails (#2756, #49).
 # Enabled once per clone with: git config core.hooksPath .githooks
 set -e
 msg="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 cd "$(git rev-parse --show-toplevel)"
-exec python3 -I tools/privacy_gate.py message "$msg"
+python3 -I tools/privacy_gate.py message "$msg"
+exec python3 -I tools/secret_gate.py message "$msg"

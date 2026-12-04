@@ -3,8 +3,8 @@
 
 用法（通常在检出根下跑）：
   python3 -I tools/secret_sweep.py tree [--dir <目录>]       扫目录；仓库只扫受版本控制的文件，非仓库扫全部文件
-  python3 -I tools/secret_sweep.py refs [--repo-dir <仓库>]  扫全部引用能到的全部提交
-  python3 -I tools/secret_sweep.py range <旧提交> <新提交>   扫这一段新增的提交
+  python3 -I tools/secret_sweep.py refs [--repo-dir <仓库>]  扫全部引用能到的全部提交及说明
+  python3 -I tools/secret_sweep.py range <旧提交> <新提交>   扫这一段新增的提交及说明
 
 退出码：
   0  干净
@@ -248,7 +248,24 @@ def sweep_refs(repo_dir_arg: str | None) -> int:
     if all_findings:
         secret_gate.report_findings(repo_root, all_findings)
         return 1
-    return 0
+
+    try:
+        all_res = secret_gate.run_git(
+            repo_root,
+            "--no-replace-objects",
+            "rev-list",
+            "--all",
+        )
+    except OSError as exc:
+        print(f"secret_sweep: 无法运行 git（{exc}），不放行", file=sys.stderr)
+        return 2
+    if all_res.returncode != 0:
+        print("secret_sweep: 列出全部引用提交失败（git rev-list 失败），不放行", file=sys.stderr)
+        return 2
+    all_commits = all_res.stdout.split()
+    if not all_commits:
+        return 0
+    return secret_gate.scan_commit_messages(repo_root, binary, config, all_commits, prefix="secret_sweep")
 
 
 def resolve_commit(repo_root: Path, rev: str) -> str | None:
@@ -328,9 +345,12 @@ def sweep_range(old_rev: str, new_rev: str) -> int:
         config,
         [f"--log-opts=--remerge-diff {old_sha}..{new_sha}"],
     )
+    if code == 2:
+        return 2
     if code == 1:
         secret_gate.report_findings(repo_root, findings)
-    return code
+        return 1
+    return secret_gate.scan_commit_messages(repo_root, binary, config, pending, prefix="secret_sweep")
 
 
 def build_parser() -> argparse.ArgumentParser:
