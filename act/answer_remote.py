@@ -3,7 +3,7 @@
 from act import outbox
 from act.errors import AnswerConflict
 from domain.remote import agent_status as remote_agent_status, outbox_project
-import herdr
+from orc.base import terminal
 import screen_dialog
 
 
@@ -21,7 +21,7 @@ def answer_dialog(poller, body):
     if status != "blocked" or not isinstance(tool_id, str) or not tool_id.startswith("screen:"):
         raise AnswerConflict("问题已更新")
     try:
-        dialog = screen_dialog.parse(herdr.read(pane, "visible"))
+        dialog = screen_dialog.parse(terminal.read(pane, source="visible"))
     except Exception:  # an unreadable screen: the question cannot be checked
         dialog = None
     if not dialog or dialog.get("tool_id") != tool_id:

@@ -36,8 +36,7 @@ from datetime import datetime
 
 from domain.relays import CHECKS_FAILED_REASON
 from domain.requests import REQUEST_AWAITING_LEAD, request_awaiting_lead
-import herdr
-from act import outbox
+from act import outbox, sendlog
 
 from common.names import is_lead_name
 
@@ -203,8 +202,8 @@ def _default_persist(data):
 
 def _through_outbox(pane, text):
     """Queue a notice in the outbox (#872); the outbox types it on its next round. The project comes from the
-    herdr.sending_from block the caller is in."""
-    source, project, _send_id, _items = herdr.current_origin()
+    sendlog.sending_from block the caller is in."""
+    source, project, _send_id, _items = sendlog.current_origin()
     outbox.put_item({
         "project": project or "", "pane": pane, "kind": "auto_notify", "text": text, "source": source or SOURCE,
     })
@@ -376,7 +375,7 @@ class AutoNotify:
             except Exception as e:
                 LOG.warning("auto-notify pre-send persist failed: %s", e)
             try:
-                with herdr.sending_from(SOURCE, key[0]):
+                with sendlog.sending_from(SOURCE, key[0]):
                     self.send(pane, text)
             except Exception as e:  # Herdr refused or could not be reached; nothing is typed in either case
                 failure = e
