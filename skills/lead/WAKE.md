@@ -493,6 +493,9 @@ When woken by a `wake:` signal from relay, branch on the reason. `watch.py` (§7
 Once a week, generate a review summary with
 `<skill-dir>/scripts/stats.py report --compare` and send it to the Owner.
 Record the report date in `stats-last-report` in the coordination directory.
+If the report contains any `test-rule:` line, handle it as described in
+`skills/lead/TEST-RULES.md`「怎么改这份规矩」, and close the cause with
+`<skill-dir>/scripts/stats.py close-test-cause`.
 Decisions regarding role distribution adjustments are made by the Owner.
 
 ## 6. Lead notes / 领队手记
