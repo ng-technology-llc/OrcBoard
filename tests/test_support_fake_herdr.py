@@ -154,12 +154,12 @@ class FakeHerdrTest(unittest.TestCase):
         for entry in data["result"]["panes"]:
             self.assert_pane_entry(entry)
         data = self.ok_json("pane", "get", "w1:p2")
-        self.assertEqual(data["id"], "cli:pane:get")
+        self.assert_outer(data, "cli:pane:get", "pane_info")
         self.assert_pane_entry(data["result"]["pane"])
         self.assertEqual(self.ok("pane", "read", "w1:p3", "--source", "recent", "--lines", "2").out, "two\nthree\n")
 
         data = self.ok_json("pane", "process-info", "--pane", "w1:p1")
-        self.assertEqual(data["id"], "cli:pane:process-info")
+        self.assert_outer(data, "cli:pane:process-info", "pane_process_info")
         info = data["result"]["process_info"]
         self.assertEqual(set(info), PROCESS_INFO_KEYS)
         self.assertIsInstance(info["shell_pid"], int)
@@ -170,7 +170,7 @@ class FakeHerdrTest(unittest.TestCase):
         for entry in data["result"]["tabs"]:
             self.assert_numbered(entry, TAB_KEYS)
         data = self.ok_json("tab", "get", "w1:t1")
-        self.assertEqual(data["id"], "cli:tab:get")
+        self.assert_outer(data, "cli:tab:get", "tab_info")
         self.assert_numbered(data["result"]["tab"], TAB_KEYS)
 
         data = self.ok_json("workspace", "list")
@@ -179,7 +179,7 @@ class FakeHerdrTest(unittest.TestCase):
         for entry in data["result"]["workspaces"]:
             self.assert_numbered(entry, WORKSPACE_KEYS)
         data = self.ok_json("workspace", "get", "w2")
-        self.assertEqual(data["id"], "cli:workspace:get")
+        self.assert_outer(data, "cli:workspace:get", "workspace_info")
         self.assert_numbered(data["result"]["workspace"], WORKSPACE_KEYS)
 
         data = self.ok_json("api", "snapshot")
@@ -209,11 +209,11 @@ class FakeHerdrTest(unittest.TestCase):
         self.ok("agent", "focus", "orc-x9")
         self.ok("pane", "run", "w1:p2", "make test")
         created = self.ok_json("tab", "create", "--workspace", "w2", "--cwd", d, "--label", "orc-x8", "--no-focus")
-        self.assertEqual(created["id"], "cli:tab:create")
+        self.assert_outer(created, "cli:tab:create", "tab_create")
         self.assert_pane_entry(created["result"]["root_pane"])
         self.assert_numbered(created["result"]["tab"], TAB_KEYS)
         made = self.ok_json("workspace", "create", "--cwd", d, "--label", "spare", "--no-focus")
-        self.assertEqual(made["id"], "cli:workspace:create")
+        self.assert_outer(made, "cli:workspace:create", "workspace_create")
         self.assert_numbered(made["result"]["workspace"], WORKSPACE_KEYS)
         self.assert_pane_entry(made["result"]["root_pane"])
         self.ok("workspace", "rename", "w2", "renamed")
@@ -232,6 +232,9 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(self.ok("pane", "read", "w1:p3", "--format", "ansi").out, "\x1b[1mbold\x1b[0m\n")
         self.assertEqual(self.ok("pane", "read", "w1:p1", "--format", "ansi").out, "lead screen\n")
         self.assertEqual(self.herdr("pane", "read", "w1:p3", "--source", "nope").code, 2)
+        self.assertEqual(self.ok("pane", "read", "w1:p3", "--lines", "1").out, "three\n")
+        self.assertEqual(self.ok("pane", "read", "w1:p3", "--lines", "0").out, "")
+        self.assertEqual(self.ok("agent", "read", "orc-x7", "--lines", "0").out, "")
 
     # 缺键的几种
 
@@ -325,6 +328,28 @@ class FakeHerdrTest(unittest.TestCase):
 
         self.ok("pane", "run", "w1:p3", "make test")
         self.assertEqual(fh.commands_run(self.state, "orc-x7"), ["make test"])
+
+    def test_records_follow_the_object_through_rename_and_close(self):
+        self.build_world()
+        self.ok("agent", "prompt", "w1:p1", "before")
+        self.ok("agent", "send-keys", "w1:p1", "esc")
+        self.ok("pane", "run", "w1:p1", "make before")
+        self.ok("agent", "rename", "w1:p1", "orc-lead2")
+        self.ok("agent", "prompt", "orc-lead2", "after")
+        self.ok("agent", "send-keys", "orc-lead2", "enter")
+        self.ok("pane", "run", "w1:p1", "make after")
+
+        def asked_every_way():
+            for who in ("orc-lead2", "orc-lead", "w1:p1"):
+                self.assertEqual(fh.received(self.state, who), ["before", "after"], who)
+                self.assertEqual(fh.keys(self.state, who), ["esc", "enter"], who)
+                self.assertEqual(fh.commands_run(self.state, who), ["make before", "make after"], who)
+
+        asked_every_way()
+        # 关掉以后答案不变。
+        self.ok("pane", "close", "w1:p1")
+        asked_every_way()
+        self.assertEqual(fh.received(self.state, "orc-x7"), [])
 
     def test_blocked_agent_refuses_prompt(self):
         self.build_world()
@@ -451,6 +476,18 @@ class FakeHerdrTest(unittest.TestCase):
         done = self.herdr("agent", "prompt", "orc-x7", "hi", timeout=2 * clock.SCALE)
         self.assertEqual(done.code, 0, done.err)
 
+    def test_exec_output_stays_out_of_the_answer(self):
+        self.build_world()
+        ran = self.tmp / "noisy-ran"
+        noisy = ("import sys; open(sys.argv[1], 'w').write('ran'); "
+                 "print('exec says hi'); print('exec warns', file=sys.stderr)")
+        fh.add_reaction(self.state, on="poll", who="orc-x7", then=[{"exec": [sys.executable, "-c", noisy, ran]}])
+        done = self.ok("agent", "get", "orc-x7")
+        self.assertEqual(ran.read_text(), "ran")
+        self.assertEqual(done.out.count("\n"), 1, done.out)
+        self.assertEqual(json.loads(done.out)["result"]["agent"]["name"], "orc-x7")
+        self.assertEqual(done.err, "")
+
     def test_send_keys_reaction_limited_to_one_key(self):
         self.build_world()
         fh.add_reaction(self.state, on="send-keys", who="orc-x7", key="enter", then=[{"status": "working"}])
@@ -461,7 +498,8 @@ class FakeHerdrTest(unittest.TestCase):
 
     # 远程
 
-    def test_machine_prefix_reads_that_machine(self):
+    def build_two_machines(self):
+        """本机和 m1 各有一个 w1:p1；本机那个上面是 orc-x7，m1 那个上面是 orc-r7。"""
         s, d = self.state, self.directory("repo")
         fh.add_workspace(s, "w1", label="orc", cwd=d)
         fh.add_tab(s, "w1:t1", ws="w1", label="t")
@@ -472,7 +510,10 @@ class FakeHerdrTest(unittest.TestCase):
         fh.add_tab(s, "w1:t1", ws="w1", label="t", machine="m1")
         fh.add_pane(s, "w1:p1", tab="w1:t1", cwd=d, screens={"visible": "remote screen"}, machine="m1")
         fh.add_agent(s, "w1:p1", name="orc-r7", machine="m1")
+        return s
 
+    def test_machine_prefix_reads_that_machine(self):
+        s = self.build_two_machines()
         self.assertEqual(self.ok("--machine", "m1", "agent", "read", "w1:p1", "--source", "visible").out,
                          "remote screen\n")
         self.assertEqual(self.ok("--machine", "m1", "pane", "read", "w1:p1", "--source", "visible").out,
@@ -490,6 +531,36 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(done.code, 2)
         self.assertTrue(done.err.startswith("error: unknown machine"), done.err)
 
+    def test_records_do_not_mix_machines(self):
+        s = self.build_two_machines()
+        self.ok("agent", "prompt", "w1:p1", "local-only")
+        self.ok("--machine", "m1", "agent", "prompt", "w1:p1", "remote-only")
+        self.ok("agent", "send-keys", "w1:p1", "esc")
+        self.ok("--machine", "m1", "pane", "run", "w1:p1", "make remote")
+
+        def asked_per_machine():
+            # 同一个编号两台机器上都对得上：不指明机器就不答，免得两边的记录混在一起。
+            for ask in (fh.received, fh.keys, fh.commands_run):
+                with self.assertRaises(ValueError, msg=ask.__name__):
+                    ask(s, "w1:p1")
+            self.assertEqual(fh.received(s, "w1:p1", machine=""), ["local-only"])
+            self.assertEqual(fh.received(s, "w1:p1", machine="m1"), ["remote-only"])
+            self.assertEqual(fh.keys(s, "w1:p1", machine=""), ["esc"])
+            self.assertEqual(fh.keys(s, "w1:p1", machine="m1"), [])
+            self.assertEqual(fh.commands_run(s, "w1:p1", machine=""), [])
+            self.assertEqual(fh.commands_run(s, "w1:p1", machine="m1"), ["make remote"])
+            # 名字只在一台机器上有：不用指明。
+            self.assertEqual(fh.received(s, "orc-x7"), ["local-only"])
+            self.assertEqual(fh.received(s, "orc-r7"), ["remote-only"])
+            self.assertEqual(fh.keys(s, "orc-r7"), [])
+            self.assertEqual(fh.commands_run(s, "orc-x7"), [])
+
+        asked_per_machine()
+        # 两边都关掉以后答案不变。
+        self.ok("pane", "close", "w1:p1")
+        self.ok("--machine", "m1", "pane", "close", "w1:p1")
+        asked_per_machine()
+
     # 不认识
 
     def test_unknown_commands_and_options(self):
@@ -499,6 +570,18 @@ class FakeHerdrTest(unittest.TestCase):
         done = self.herdr("tab", "create", "--wat")
         self.assertEqual(done.code, 2)
         self.assertIn("unknown command: tab create --wat", done.err)
+        self.assertEqual(self.ok("--version").out, "herdr 0.9.5\n")
+
+    def test_version_answers_while_down_and_obeys_failure_rules(self):
+        fh.set_down(self.state)
+        self.assertEqual(self.ok("--version").out, "herdr 0.9.5\n")
+        done = self.herdr("status")
+        self.assertEqual((done.code, done.out), (1, ""))
+        self.assertEqual(herdr.error_kind(done.err), "not_running")
+
+        fh.add_failure(self.state, command="--version", stdout="herdr 0.9.4\n", exit=0, times=1)
+        done = self.herdr("--version")
+        self.assertEqual((done.code, done.out, done.err), (0, "herdr 0.9.4\n", ""))
         self.assertEqual(self.ok("--version").out, "herdr 0.9.5\n")
 
     # 进程号

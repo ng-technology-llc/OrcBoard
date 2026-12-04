@@ -13,6 +13,16 @@
 
 进程号：窗格里报出去的每个进程号要么大于 4194304（Linux 最大的进程号），要么是测试经 `add_live_process` 登记过的、
 测试自己起的子进程。清理脚本会对这些号直接发结束信号，假号撞上本机的真进程就会杀掉它。
+
+两处和「照常理」不一样的地方：
+
+- `--version` 不找服务：设了「服务没起」它照样答（`tools/doctor.py` 先靠它分「没装」和「没起」）。失败规则对它照常生效，
+  要造旧版本就 `add_failure(path, command="--version", stdout="herdr 0.9.4\n", exit=0)`。
+- 发话、命令行这类文字以 `--` 开头时，按不认识的选项报（退出 2）。真 herdr 怎么收这种文字没取过样，这里先报出来，
+  不悄悄当成文字收下。
+
+反应里 `exec` 的标准输出和标准错误不接到这次应答上（被测代码要从应答里读一行 JSON），追加进状态旁边的 `exec.log`，
+给测试排查用。
 """
 
 import contextlib
@@ -322,7 +332,7 @@ def _screen(pane, source, lines, ansi):
         screens = pane.get("screens") or {}
         text = screens.get(source) if source in screens else pane.get("screen", "")
     if lines is not None:
-        text = "\n".join(text.splitlines()[-lines:])
+        text = "\n".join(text.splitlines()[-lines:]) if lines else ""  # [-0:] 是全部，不是零行
     if text and not text.endswith("\n"):
         text += "\n"
     return text
@@ -675,6 +685,10 @@ def _do(state, machine, world, call, effect):
     g, v, pos = call.group, call.verb, call.pos
     name = call.name
 
+    if g == "--version":
+        effect.out = f"herdr {VERSION}\n"
+        return
+
     if g == "status":
         effect.out = _ok("status", "", "status", running=True) + "\n"  # 推测：doctor 只看退出码
         return
@@ -957,14 +971,12 @@ def _answer(path, argv):
         machine, call = parse(argv)
     except Usage as e:
         return "", str(e) + "\n", 2
-    if call.group == "--version":
-        return f"herdr {VERSION}\n", "", 0
     try:
         with _locked(path) as state:
             if machine and machine not in state["machines"]:
                 raise Usage(f"error: unknown machine '{machine}'; use `herdr machine list`")
             world = state["machines"][machine]
-            if state.get("down"):
+            if state.get("down") and call.group != "--version":  # `--version` 不找服务
                 raise Failure("server_not_running", "herdr server is not running")
             rule = _match_failure(state, world, call)
             if rule is not None and not rule.get("apply"):
@@ -983,9 +995,12 @@ def _answer(path, argv):
     except Failure as failure:
         effect.out, effect.err, effect.code = "", _error_text(
             call.group, call.verb, failure.code, failure.message) + "\n", 1
-    # 锁已经放了：exec 里再调假 herdr 或测试函数不会卡住。
-    for exec_argv, stdin in effect.execs:
-        subprocess.run(exec_argv, input=stdin, text=True, env={**os.environ, STATE_ENV: str(path)}, check=False)
+    # 锁已经放了：exec 里再调假 herdr 或测试函数不会卡住。它的输出进 exec.log，不混进这次应答。
+    if effect.execs:
+        with open(Path(path).parent / "exec.log", "ab") as log:
+            for exec_argv, stdin in effect.execs:
+                subprocess.run(exec_argv, input=stdin, text=True, stdout=log, stderr=log,
+                               env={**os.environ, STATE_ENV: str(path)}, check=False)
     return effect.out, effect.err, effect.code
 
 
@@ -1034,8 +1049,8 @@ def _find(state, kind, ident, machine=None):
     return found[0]
 
 
-def _find_who(state, who, machine=None):
-    """名字或窗格编号 → (机器名, 窗格编号)。"""
+def _where(state, who, machine=None):
+    """名字或窗格编号现在指的地方：[(机器名, 窗格编号)]，指不到是空的。"""
     found = []
     for m, world in state["machines"].items():
         if machine is not None and m != machine:
@@ -1045,6 +1060,12 @@ def _find_who(state, who, machine=None):
             found.append((m, pane))
         elif who in world["panes"]:
             found.append((m, who))
+    return found
+
+
+def _find_who(state, who, machine=None):
+    """名字或窗格编号 → (机器名, 窗格编号)。"""
+    found = _where(state, who, machine)
     if not found:
         raise ValueError(f"没有这个 AI 或窗格：{who}")
     if len(found) > 1:
@@ -1215,7 +1236,7 @@ def add_failure(path, *, command, who=None, nth=None, code=None, stdout=None, st
 
 
 def set_down(path, down=True):
-    """设「服务没起」：之后每条命令都报 server_not_running。"""
+    """设「服务没起」：之后每条命令都报 server_not_running；只有 `--version` 照样答（它不找服务）。"""
     with _locked(path) as state:
         state["down"] = bool(down)
 
@@ -1226,24 +1247,31 @@ def load(path):
         return state
 
 
-def _records(path, action, who):
+def _records(path, action, who, machine=None):
+    """`who` 这个对象的记录，依次。`who` 先解析成窗格：窗格编号是它自己，名字是叫这个名字的窗格（现在叫的，和记录里
+    当时叫的）。所以起名、改名之前按编号发的也在内，关掉以后照样查得到。两台机器上都对得上时不猜，要给 `machine=`。"""
     with _locked(path, write=False) as state:
-        return [r for r in state["records"] if r["action"] == action and who in (r["pane"], r["agent"])]
+        records = [r for r in state["records"] if machine is None or r["machine"] == machine]
+        panes = set(_where(state, who, machine))
+        panes.update((r["machine"], r["pane"]) for r in records if r["pane"] and who in (r["pane"], r["agent"]))
+        if len({m for m, _ in panes}) > 1:
+            raise ValueError(f"{who} 在几台机器上都有，给 machine=")
+        return [r for r in records if r["action"] == action and (r["machine"], r["pane"]) in panes]
 
 
-def received(path, who):
+def received(path, who, *, machine=None):
     """某个 AI 或窗格收到的话，依次。"""
-    return [r["text"] for r in _records(path, "prompt", who)]
+    return [r["text"] for r in _records(path, "prompt", who, machine)]
 
 
-def keys(path, who):
+def keys(path, who, *, machine=None):
     """某个 AI 或窗格被按过的键，一键一项。"""
-    return [r["key"] for r in _records(path, "key", who)]
+    return [r["key"] for r in _records(path, "key", who, machine)]
 
 
-def commands_run(path, who):
+def commands_run(path, who, *, machine=None):
     """某个窗格里跑过的命令行。"""
-    return [r["command"] for r in _records(path, "run", who)]
+    return [r["command"] for r in _records(path, "run", who, machine)]
 
 
 def env_of(path, who, *, machine=None):
