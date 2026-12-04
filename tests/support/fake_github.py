@@ -1358,7 +1358,7 @@ def _cmd_api(state, words, quota_left):
         reply = _error(404, "Not Found")
     not_modified = (reply.status == 200 and reply.etag is not None and if_none_match is not None
                     and if_none_match.removeprefix("W/") == reply.etag.removeprefix("W/"))
-    charge = quota_left > 0 and not not_modified
+    charge = quota_left > 0 and not not_modified  # 304 不扣额度：只在这一处定
     remaining = quota["remaining"] - (1 if charge else 0)
     headers = {
         "Content-Type": "text/plain; charset=utf-8" if reply.text else "application/json; charset=utf-8",
@@ -1374,7 +1374,7 @@ def _cmd_api(state, words, quota_left):
         headers["Link"] = reply.link
     if not_modified:
         out = _http_text(304, headers, "") if options.get("include") else ""
-        return Result(1, out, "gh: HTTP 304\n", http=304), False
+        return Result(1, out, "gh: HTTP 304\n", http=304), charge
     body = reply.raw
     if "jq" in options and reply.status < 300:
         if reply.text:
