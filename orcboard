@@ -1182,32 +1182,6 @@ def _redact_path_value(text, args=()):
     return re.sub(r"PATH=.*?(?=['\"\n]| --|$)", "PATH=<略>", text)
 
 
-def herdr(*args):
-    label = " ".join(("herdr", *(str(a) for a in args[:2] if not str(a).startswith("-"))))
-    try:
-        out = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=90)
-    except subprocess.TimeoutExpired:
-        raise SystemExit(f"{label} 超时（90 秒）") from None
-    except subprocess.CalledProcessError as exc:
-        raw = exc.stderr or exc.output or ""
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8", errors="replace")
-        detail = _redact_path_value(raw.strip(), args)[:300]
-        msg = f"{label} 失败：{detail}" if detail else f"{label} 失败（退出码 {exc.returncode}）"
-        raise SystemExit(msg) from None
-    except subprocess.SubprocessError:
-        raise SystemExit(f"{label} 失败：子进程调用异常") from None
-    except OSError as exc:
-        raise SystemExit(f"{label} 失败：{type(exc).__name__}（{exc.strerror or '无法执行'}）") from None
-    if out.returncode != 0:
-        detail = _redact_path_value((out.stderr or out.stdout).strip(), args)[:300]
-        raise SystemExit(f"{label} 失败：{detail}")
-    try:
-        return json.loads(out.stdout) if out.stdout.strip().startswith("{") else out.stdout
-    except ValueError:
-        raise SystemExit(f"{label} 返回了无法解析的 JSON") from None
-
-
 def _workspace_checkouts(ws, panes):
     """Collect deduplicated main checkouts from workspace panes and ~/project/<label>, plus pane->checkout map."""
     checkouts = []
@@ -1255,10 +1229,20 @@ def _fallback_tab_cwd(ws, panes):
 
 def lead(project):
     """Start the lead of one project: a new tab in its Herdr workspace, Claude Code at full strength, /lead."""
-    spaces = herdr("workspace", "list")["result"]["workspaces"]
-    ws = next((w for w in spaces if project in (w["workspace_id"], w["label"])), None)
-    new_workspace = ws is None
-    if ws is None:
+    here = str(HERE)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from orc.base import terminal
+
+    try:
+        label = terminal.place_name(project) or project
+        terms = terminal.list_terms(project=label)
+    except terminal.TerminalError as err:
+        print(f"读 herdr 失败：{_redact_path_value(str(err).strip())[:300]}")
+        return 1
+
+    new_workspace = not terms
+    if new_workspace:
         repo = Path.home() / "project" / project
         if not repo.is_dir():
             print(f"Herdr 里没有叫 {project} 的 workspace，{repo} 也不存在。"
@@ -1284,62 +1268,95 @@ def lead(project):
             if guard is None:
                 print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
                 return 1
-        created = herdr("workspace", "create", "--cwd", cwd, "--label", project, "--no-focus", *guard)
-        ws = created["result"]["workspace"]
-        pane = created["result"]["root_pane"]["pane_id"]
-        print(f"新建了 workspace {ws['label']}（{ws['workspace_id']}）")
-        name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", ws["label"].lower()).strip("-"))[:32]
+        place_project = project
+        name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-"))[:32]
         prompt = "/lead"
     else:
-        agents = [a for a in herdr("agent", "list")["result"]["agents"] if a["workspace_id"] == ws["workspace_id"]]
-        current = next((a for a in agents if is_lead_name(a.get("name"))), None)
-        panes = herdr("pane", "list", "--workspace", ws["workspace_id"])["result"]["panes"]
-        checkouts, pane_checkouts = _workspace_checkouts(ws, panes)
+        agents = [t for t in terms if t.kind is not None]
+        current = next((t for t in agents if is_lead_name(t.name)), None)
+        panes = [{"pane_id": t.ref, "cwd": t.pane_cwd} for t in terms if t.pane_cwd]
+        ws_stub = {"label": label}
+        checkouts, pane_checkouts = _workspace_checkouts(ws_stub, panes)
         if checkouts:
             guard, reason = _guard_args_for_checkouts(checkouts)
             if guard is None:
                 print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
                 return 1
-            lead_mc = pane_checkouts.get(current.get("pane_id")) if current else None
+            lead_mc = pane_checkouts.get(current.ref) if current else None
             cwd = str(lead_mc or checkouts[0])
         else:
-            cwd = _fallback_tab_cwd(ws, panes)
+            cwd = _fallback_tab_cwd(ws_stub, panes)
             guard = []
-            print(f"没有找到 {ws['label']} 的主检出，这次没有带拦截。")
+            print(f"没有找到 {label} 的主检出，这次没有带拦截。")
         if current:
-            used = {a.get("name") for a in agents}
+            used = {t.name for t in agents}
             stamp = int(time.time())
             while f"next-lead-{stamp}"[:32] in used:
                 stamp += 1
             name = f"next-lead-{stamp}"[:32]
-            prompt = f"/lead succeed {current['pane_id']}"
+            prompt = f"/lead succeed {current.ref}"
         else:
-            name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", ws["label"].lower()).strip("-"))[:32]
+            name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-"))[:32]
             prompt = "/lead"
-        tab = herdr("tab", "create", "--workspace", ws["workspace_id"], "--cwd", cwd, "--label", "lead", "--no-focus",
-                    *guard)
-        pane = tab["result"]["root_pane"]["pane_id"]
+        place_project = label
+
+    env = {}
+    for i in range(0, len(guard), 2):
+        if guard[i] != "--env":
+            print(f"没有起领队：拦截参数只能是 --env，收到 {_redact_path_value(str(guard[i]), guard)[:200]}。")
+            return 1
+        if i + 1 >= len(guard) or "=" not in guard[i + 1]:
+            print("没有起领队：拦截参数缺少 K=V。")
+            return 1
+        key, value = guard[i + 1].split("=", 1)
+        if not key:
+            print("没有起领队：拦截参数环境变量名为空。")
+            return 1
+        env[key] = value
+
+    try:
+        info = terminal.launch(terminal.LaunchSpec(
+            name=name,
+            place=terminal.Place(project=place_project, create=new_workspace),
+            cwd=Path(cwd),
+            argv=None,
+            env=env,
+            title="lead",
+        ))
+    except terminal.TerminalError as err:
+        print(f"开窗口失败：{_redact_path_value(str(err).strip(), guard)[:300]}")
+        return 1
+
+    pane = info.ref
+    ws_label = info.project or label
+    if new_workspace:
+        print(f"新建了 workspace {ws_label}")
     args = lead_args()
     if new_workspace:
         print(f"正在用 {_lead_args_label(args)} 启动 Claude Code…")
     else:
-        print(f"在 {ws['label']} 新开了 tab（{pane}），正在用 {_lead_args_label(args)} 启动 Claude Code…")
+        print(f"在 {ws_label} 新开了 tab（{pane}），正在用 {_lead_args_label(args)} 启动 Claude Code…")
+
     try:
-        started = subprocess.run(["herdr", "agent", "start", name, "--kind", "claude", "--pane", pane,
-                                  "--timeout", "90000", "--", *args], capture_output=True, text=True)
-    except subprocess.TimeoutExpired:
-        print(f"启动 {name}（{pane}）超时。")
+        terminal.start_agent(pane, name=name, kind="claude", argv=args, timeout=90)
+    except terminal.TerminalError as err:
+        if err.kind == "timeout":
+            print(f"启动 {name}（{pane}）超时。")
+        elif err.kind == "missing":
+            print(f"启动 {name}（{pane}）失败：{err.kind}。")
+        else:
+            detail = _redact_path_value(str(err).strip(), args)[:300]
+            print(f"Claude Code 没有进入可输入状态（可能在等你确认信任这个目录）。去 {pane} 看一眼，"
+                  f"处理完后在那里输入 {prompt}。\n{detail}")
         return 1
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"启动 {name}（{pane}）失败：{type(exc).__name__}。")
+
+    try:
+        terminal.send(name, prompt)
+    except terminal.TerminalError as err:
+        print(f"发 {prompt} 失败：{_redact_path_value(str(err).strip())[:300]}")
         return 1
-    if started.returncode != 0:
-        detail = _redact_path_value((started.stderr or started.stdout).strip(), args)[:300]
-        print(f"Claude Code 没有进入可输入状态（可能在等你确认信任这个目录）。去 {pane} 看一眼，"
-              f"处理完后在那里输入 {prompt}。\n{detail}")
-        return 1
-    herdr("agent", "prompt", name, prompt)
-    print(f"已启动 {name}，并发送了 {prompt}。在 Herdr 里切到 {ws['label']} 的 lead tab 就能跟它对话。")
+
+    print(f"已启动 {name}，并发送了 {prompt}。在 Herdr 里切到 {ws_label} 的 lead tab 就能跟它对话。")
     return 0
 
 
