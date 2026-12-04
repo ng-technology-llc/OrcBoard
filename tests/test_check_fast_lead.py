@@ -44,6 +44,10 @@ BADGE_TEST = "tests/lead/test_lead_badge_ledger.py"
 PROBE_SCRIPT = "skills/lead/scripts/pane_probe.py"
 SKILL_DOC = "skills/lead/SKILL.md"
 LEAD_INIT = "tests/lead/__init__.py"
+SUPPORT_CLOCK = "tests/support/clock.py"
+UNDERSCORE_GUARD = "tests/_guard.py"
+ORC_BASE = "orc/base/seat.py"
+REGULAR_TEST = "tests/test_badge_ledger.py"
 
 RUNNER_STUB = '''"""快检选择器（tools/check_fast_runner.py）的替身：什么都不跑，直接退出。"""
 
@@ -131,6 +135,10 @@ BASELINE_FILES = {
                   "def pane_is_idle(lines):\n"
                   '    return bool(lines) and lines[-1].rstrip().endswith("$")\n',
     SKILL_DOC: "# lead\n\n- shift notes: who holds which ticket at handover\n- badge ledger: entries per gate\n",
+    SUPPORT_CLOCK: '"""虚构的共用测试帮手：时钟桩。"""\n\n\ndef tick():\n    return 1\n',
+    UNDERSCORE_GUARD: '"""虚构的共用根下守卫：检查临时状态。"""\n\n\ndef check_clean():\n    return True\n',
+    ORC_BASE: '"""虚构的底座模块：位子状态。"""\n\n\ndef seat_ready():\n    return True\n',
+    REGULAR_TEST: '"""虚构的普通根下测试：不触发领队整组。"""\n\nimport unittest\n\n\nclass PlainTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n',
 }
 
 
@@ -387,6 +395,34 @@ class WholeGroupTest(FastCheckLeadCase):
                 self.stage(repo, *rels)
                 res = self.check_fast(repo)
                 self.assertLeadRuns(res, ["badge_ledger", "shift_notes"], ordered=False)
+                self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
+
+    def test_shared_support_file_runs_the_whole_group_once(self):
+        """验收（#118）：只暂存一个 tests/support/ 下的文件，跑真的 check-fast.sh，整个 tests/lead 跑一遍。"""
+        repo = self.make_repo("whole-support")
+        self.stage(repo, SUPPORT_CLOCK)
+        res = self.check_fast(repo)
+        self.assertLeadRuns(res, ["badge_ledger", "shift_notes"], ordered=False)
+        self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
+
+    def test_shared_root_harness_files_run_the_whole_group_once(self):
+        """改了 tests/__init__.py 或 tests/_*.py，同样跑整个 tests/lead 一遍。"""
+        for index, (label, rel) in enumerate((("tests/__init__.py", "tests/__init__.py"), ("tests/_*.py", UNDERSCORE_GUARD))):
+            with self.subTest(label):
+                repo = self.make_repo(f"whole-shared-{index}")
+                self.stage(repo, rel)
+                res = self.check_fast(repo)
+                self.assertLeadRuns(res, ["badge_ledger", "shift_notes"], ordered=False)
+                self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
+
+    def test_orc_and_regular_test_files_do_not_run_lead_group(self):
+        """改了 orc/ 或普通 tests/test_*.py：提交前快检不跑领队那组。"""
+        for index, (label, rel) in enumerate((("orc/", ORC_BASE), ("tests/test_*.py", REGULAR_TEST))):
+            with self.subTest(label):
+                repo = self.make_repo(f"non-lead-{index}")
+                self.stage(repo, rel)
+                res = self.check_fast(repo)
+                self.assertEqual(self.lead_runs(), [], f"改 {rel} 不该跑领队测试{shown(res)}")
                 self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
 
 

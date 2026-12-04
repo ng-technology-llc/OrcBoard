@@ -2846,6 +2846,14 @@ TRUST_FOLDER_CHOICE = re.compile(
     r"\btrust and continue\b|\byes, i trust this folder\b",
     re.IGNORECASE,
 )
+TRUST_FOLDER_DECLINE = re.compile(
+    r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?No,\s*exit\s*$",
+    re.IGNORECASE,
+)
+TRUST_FOLDER_ACCEPT = re.compile(
+    r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?Yes,\s*I\s+trust\s+this\s+folder\s*$",
+    re.IGNORECASE,
+)
 
 
 def find_trust_folder_dialog(pane_text: str) -> bool:
@@ -3223,6 +3231,29 @@ def answer_startup_dialogs(
         text = retry_text
 
 
+def folder_trust_keys(dialog_text: str) -> list[str] | None:
+    """Return keys to confirm a folder-trust dialog, or None if cursor is unclear.
+
+    Claude Code places `No, exit` immediately above `Yes, I trust this folder`
+    with the cursor on `No, exit`. Only for that layout does dispatch inspect
+    the cursor marker; any other layout keeps pressing `enter`.
+    """
+    lines = [BOX_DRAWING.sub(" ", line) for line in plain_dialog_lines(dialog_text)]
+    for i in range(len(lines) - 2, -1, -1):
+        decline = TRUST_FOLDER_DECLINE.match(lines[i])
+        accept = TRUST_FOLDER_ACCEPT.match(lines[i + 1])
+        if decline is None or accept is None:
+            continue
+        decline_selected = bool(decline.group("cursor"))
+        accept_selected = bool(accept.group("cursor"))
+        if decline_selected and not accept_selected:
+            return ["down", "enter"]
+        if accept_selected and not decline_selected:
+            return ["enter"]
+        return None
+    return ["enter"]
+
+
 def answer_folder_trust(
     name: str, cwd: str | None, dialog_text: str | None
 ) -> tuple[bool, str]:
@@ -3231,9 +3262,12 @@ def answer_folder_trust(
         return False, dialog_text or ""
     if not cwd or not cwd_is_git_main_or_worktree(cwd):
         return False, dialog_text
+    keys = folder_trust_keys(dialog_text)
+    if keys is None:
+        return False, dialog_text
     try:
         keys_proc = subprocess.run(
-            ["herdr", "agent", "send-keys", name, "enter"],
+            ["herdr", "agent", "send-keys", name, *keys],
             text=True,
             capture_output=True,
         )
