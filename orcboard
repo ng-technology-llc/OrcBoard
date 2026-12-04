@@ -3,7 +3,7 @@
 
     orcboard            start in the background if needed, then open the page
     orcboard start      start in the background
-    orcboard stop       stop the background server
+    orcboard stop [--adopt]  stop the background server (autostart naming another checkout is left alone; --adopt stops it)
     orcboard restart    stop, then start; with autostart on, first rewrite and reload an out-of-date launchd plist
                            or systemd unit (one naming another checkout is left alone; --adopt moves it to this one)
     orcboard status     say whether it runs, and where
@@ -12,7 +12,8 @@
     orcboard run        run in the foreground (Ctrl+C stops)
     orcboard lead <project>   open a new tab in that Herdr workspace and start its lead:
                                  Claude Code with the lead skill's model and effort, then /lead
-    orcboard autostart on|off start the server by itself and restart it if it dies:
+    orcboard autostart on|off [--adopt]  start the server by itself and restart it if it dies
+                                 (autostart naming another checkout is left alone; --adopt takes it over):
                                  macOS: a launchd agent, started at login
                                  Linux: a systemd user service (~/.config/systemd/user/orcboard.service),
                                  started at boot when linger is on (loginctl enable-linger), else at login
@@ -236,12 +237,16 @@ def bootstrap():
     return 0
 
 
-def autostart(arg):
+def autostart(arg, adopt=False):
     if PLATFORM == "linux":
-        return systemd_autostart(arg)
+        return systemd_autostart(arg, adopt)
+    if arg in ("on", "off"):
+        refused = _refuse_other_checkout(adopt, f"autostart {arg}")
+        if refused is not None:
+            return refused
     if arg == "on":
         if our_pid():
-            stop()  # the hand-started server would keep the port
+            stop(adopt)  # the hand-started server would keep the port
         write_plist()
         code = bootstrap()
         if code == 0:
@@ -400,10 +405,14 @@ def linger_hint():
     return f"注意：linger 没开，重启后要登录一次才会起。要开机就起，跑一次：sudo loginctl enable-linger {user}"
 
 
-def systemd_autostart(arg):
+def systemd_autostart(arg, adopt=False):
+    if arg in ("on", "off"):
+        refused = _refuse_other_checkout(adopt, f"autostart {arg}")
+        if refused is not None:
+            return refused
     if arg == "on":
         if our_pid():
-            stop()  # the hand-started server would keep the port
+            stop(adopt)  # the hand-started server would keep the port
         was_running = bool(service_pid())
         write_unit(unit_text())
         systemctl("daemon-reload")
@@ -449,8 +458,11 @@ def systemd_start():
     return start_by_hand()
 
 
-def systemd_stop():
+def systemd_stop(adopt=False):
     if service_pid() is not None:
+        refused = _refuse_other_checkout(adopt, "stop")
+        if refused is not None:
+            return refused
         systemctl("stop", UNIT_NAME)
         print("已停止。自启动还开着，开机会再起；要彻底关：orcboard autostart off")
         return 0
@@ -459,7 +471,7 @@ def systemd_stop():
 
 def systemd_restart(adopt=False):
     if not UNIT.exists():
-        stop()
+        stop(adopt)
         return start()
     if not adopt:
         other = unit_elsewhere()
@@ -497,9 +509,26 @@ def not_ours():
     return 1
 
 
-def other_checkout(other):
+def autostart_elsewhere():
+    """The checkout the installed autostart service points at when not this one, else None."""
+    if PLATFORM == "linux":
+        return unit_elsewhere()
+    return installed_elsewhere() if PLIST.exists() else None
+
+
+def _refuse_other_checkout(adopt, command):
+    """Return exit code 1 when autostart points at another checkout and --adopt was not given."""
+    if adopt:
+        return None
+    other = autostart_elsewhere()
+    if other is not None:
+        return other_checkout(other, command)
+    return None
+
+
+def other_checkout(other, command="restart"):
     print(f"自启动配置指向另一份检出 {other}，这份是 {HERE}，没动它。"
-          f"\n要把自启动改到这份检出，显式加参数：orcboard restart --adopt")
+          f"\n要把自启动改到这份检出，显式加参数：orcboard {command} --adopt")
     return 1
 
 
@@ -560,10 +589,13 @@ def start():
     return start_by_hand()
 
 
-def stop():
+def stop(adopt=False):
     if PLATFORM == "linux":
-        return systemd_stop()
+        return systemd_stop(adopt)
     if launchd_pid() is not None:
+        refused = _refuse_other_checkout(adopt, "stop")
+        if refused is not None:
+            return refused
         launchctl("bootout", f"{DOMAIN}/{LABEL}")
         print("已停止。自启动还开着，下次登录会再起；要彻底关：orcboard autostart off")
         return 0
@@ -591,7 +623,7 @@ def restart(adopt=False):
             return 0
         print(f"launchd 没能重启它，看看日志：{LOG}")
         return 1
-    stop()
+    stop(adopt)
     return start()
 
 
@@ -1345,7 +1377,7 @@ def main(argv):
     if cmd == "start":
         return start()
     if cmd == "stop":
-        return stop()
+        return stop(adopt="--adopt" in argv[1:])
     if cmd == "restart":
         return restart(adopt="--adopt" in argv[1:])
     if cmd == "status":
@@ -1360,7 +1392,7 @@ def main(argv):
             return 2
         return lead(argv[1])
     if cmd == "autostart":
-        return autostart(argv[1] if len(argv) > 1 else "")
+        return autostart(argv[1] if len(argv) > 1 else "", adopt="--adopt" in argv[2:])
     if cmd == "hooks":
         return hooks(argv[1:])
     if cmd == "doctor":
