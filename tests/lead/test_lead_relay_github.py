@@ -520,5 +520,73 @@ class ConditionalReadTest(RelayGitHubCase):
         self.assertEqual(caught_ro.exception.kind, "readonly")
 
 
+class ReadThroughEntryTest(RelayGitHubCase):
+    """接力其余读 gh 经 `Relay.gh` 走底座，`_red_log_commands` 返回不含开头 `gh` 的参数（#152）。"""
+
+    def test_red_log_commands_without_gh(self):
+        """已结束的失败运行：`_red_log_commands` 返回不含开头 `gh` 的参数（今天带着 `gh`，这条变红）。"""
+        runner = relay.Relay.__new__(relay.Relay)
+        self.assertEqual(
+            runner._red_log_commands([{"conclusion": "failure", "databaseId": 5}]),
+            [["run", "view", "5", "--log-failed"]],
+        )
+
+    def test_in_progress_red_log_commands_and_read_red_failure_through_entry(self):
+        """未结束运行里的失败作业和 `_read_red_failure` 全部经 `Relay.gh` 读，命令不带开头 `gh`。"""
+        runner = self.make_relay({})
+
+        for args in (
+            ["git", "init", "-q", "-b", "main"],
+            ["git", "config", "commit.gpgsign", "false"],
+        ):
+            done = run.run(args, cwd=runner.repo)
+            self.assertEqual(done.code, 0, done.err)
+        (runner.repo / "tests").mkdir()
+        (runner.repo / "tests" / "test_demo.py").write_text("# demo test\n", encoding="utf-8")
+        (runner.repo / "src.py").write_text("# app\n", encoding="utf-8")
+        for args in (
+            ["git", "add", "tests/test_demo.py", "src.py"],
+            ["git", "commit", "-q", "-m", "init"],
+        ):
+            done = run.run(args, cwd=runner.repo)
+            self.assertEqual(done.code, 0, done.err)
+        head = run.run(["git", "rev-parse", "HEAD"], cwd=runner.repo).out.strip()
+
+        fake_github.add_pr(
+            self.github, 12, title="Demo PR", head_ref="issue-7", head_sha=head, files=["src.py"],
+        )
+        fake_github.add_run(
+            self.github, 17, name="ci", head_sha=head, branch="issue-7", event="pull_request",
+            status="in_progress", conclusion="", jobs=[("test", "failure"), ("drive", "")],
+            log_failed="FAIL: test_demo (tests/test_demo.py)\n",
+        )
+
+        orig_run_cmd = runner.run_cmd
+
+        def fail_on_gh(cmd, *args, **kwargs):
+            if cmd and cmd[0] == "gh":
+                self.fail(f"不应再经 run_cmd 起 gh：{cmd}")
+            return orig_run_cmd(cmd, *args, **kwargs)
+
+        runner.run_cmd = fail_on_gh
+
+        job_id = fake_github.load(self.github)["runs"]["17"]["attempts"]["1"]["jobs"][0]["id"]
+        self.assertEqual(
+            runner._red_log_commands([{"conclusion": "", "databaseId": 17}]),
+            [["api", "--allow-escape-sequences", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"]],
+        )
+        self.assertEqual(
+            runner._read_red_failure(12, head),
+            (["tests/test_demo.py"], ["tests/test_demo.py"], {"src.py"}),
+        )
+
+    def test_repo_name_through_entry(self):
+        """`get_repo_name_with_owner` 经 `Relay.gh` 读假 GitHub，不走 `run_cmd`。"""
+        runner = self.make_relay({})
+        runner.run_cmd = lambda cmd, *_args, **_kwargs: self.fail(f"不应再经 run_cmd 起命令：{cmd}")
+
+        self.assertEqual(runner.get_repo_name_with_owner(), "example-org/demo")
+
+
 if __name__ == "__main__":
     unittest.main()

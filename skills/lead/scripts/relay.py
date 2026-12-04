@@ -2447,8 +2447,8 @@ class Relay:
         ):
             return False
 
-        issue_res = self.run_cmd(
-            ["gh", "issue", "view", str(issue), "--json", "comments"]
+        issue_res = self.gh(
+            ["issue", "view", str(issue), "--json", "comments"]
         )
         comments: list[dict[str, Any]] = []
         if issue_res.returncode == 0:
@@ -2479,7 +2479,7 @@ class Relay:
         if not pr:
             return None
         head = str(self.state.get("head") or "")
-        head_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        head_res = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         if head_res.returncode == 0:
             try:
                 head = str(json.loads(head_res.stdout).get("headRefOid") or head)
@@ -2491,7 +2491,7 @@ class Relay:
             return None
         if start_head and _sha_matches(start_head, head) is True:
             return None
-        issue_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        issue_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         if issue_res.returncode != 0:
             return None
         try:
@@ -2511,7 +2511,7 @@ class Relay:
         pr = self.state.get("pr")
         if not pr:
             return []
-        res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "comments"])
+        res = self.gh(["pr", "view", str(pr), "--json", "comments"])
         if res.returncode != 0:
             return []
         try:
@@ -2526,7 +2526,7 @@ class Relay:
 
     def latest_blocked_issue_comment(self) -> dict[str, Any] | None:
         """Return the newest BLOCKED comment on the issue, or None."""
-        res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         if res.returncode != 0:
             return None
         try:
@@ -3169,7 +3169,7 @@ class Relay:
     def _red_log_commands(self, runs: list[Any]) -> list[list[str]] | None:
         """The `gh` commands that print the failure lines of the red runs on a head.
 
-        A finished run that failed has one command: its failed log. A run that
+        返回的是不含开头 `gh` 的参数。A finished run that failed has one command: its failed log. A run that
         has not finished (`conclusion` empty: one job already red, the others
         still going) gives no `gh run view --log-failed` yet, neither for the
         run nor for a finished job of it: gh refuses both while the run is in
@@ -3189,9 +3189,9 @@ class Relay:
             if conclusion == "failure":
                 if run_id is None:
                     return None
-                commands.append(["gh", "run", "view", str(run_id), "--log-failed"])
+                commands.append(["run", "view", str(run_id), "--log-failed"])
             elif not conclusion and run_id is not None:
-                view = self.run_cmd(["gh", "run", "view", str(run_id), "--json", "jobs"])
+                view = self.gh(["run", "view", str(run_id), "--json", "jobs"])
                 if view.returncode != 0:
                     return None
                 try:
@@ -3208,7 +3208,7 @@ class Relay:
                         return None
                     commands.append(
                         [
-                            "gh", "api", "--allow-escape-sequences",
+                            "api", "--allow-escape-sequences",
                             f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs",
                         ]
                     )
@@ -3223,9 +3223,9 @@ class Relay:
         shows the failure belongs to a fix ticket, and the existing path
         answers. Reads only; it never wakes.
         """
-        list_res = self.run_cmd(
+        list_res = self.gh(
             [
-                "gh", "run", "list", "--commit", head, "--limit", lead_reruns.RUN_LIST_LIMIT,
+                "run", "list", "--commit", head, "--limit", lead_reruns.RUN_LIST_LIMIT,
                 "--json", "databaseId,conclusion,name,attempt",
             ]
         )
@@ -3247,7 +3247,7 @@ class Relay:
         all_failed: list[str] = []
         all_mentioned: list[str] = []
         for command in commands:
-            log_res = self.run_cmd(command)
+            log_res = self.gh(command)
             if log_res.returncode != 0:
                 return None
             failed = failed_paths_in_log(tracked, log_res.stdout)
@@ -3259,7 +3259,7 @@ class Relay:
             for rel_path in failed:
                 if rel_path not in all_failed:
                     all_failed.append(rel_path)
-        diff_res = self.run_cmd(["gh", "pr", "diff", str(pr), "--name-only"])
+        diff_res = self.gh(["pr", "diff", str(pr), "--name-only"])
         if diff_res.returncode != 0:
             return None
         diff_files = {line.strip() for line in diff_res.stdout.splitlines() if line.strip()}
@@ -3576,9 +3576,8 @@ class Relay:
         if not head:
             self._wake_checks_failed(pr, "no head")
 
-        list_res = self.run_cmd(
+        list_res = self.gh(
             [
-                "gh",
                 "run",
                 "list",
                 "--commit",
@@ -3615,8 +3614,8 @@ class Relay:
 
         logs_by_run: list[tuple[int, str]] = []
         for run_id in failed_ids:
-            log_res = self.run_cmd(
-                ["gh", "run", "view", str(run_id), "--log-failed"]
+            log_res = self.gh(
+                ["run", "view", str(run_id), "--log-failed"]
             )
             if log_res.returncode != 0:
                 self._wake_checks_failed(pr, f"run view {run_id} failed")
@@ -3642,7 +3641,7 @@ class Relay:
                 if rel_path not in all_failed:
                     all_failed.append(rel_path)
 
-        diff_res = self.run_cmd(["gh", "pr", "diff", str(pr), "--name-only"])
+        diff_res = self.gh(["pr", "diff", str(pr), "--name-only"])
         if diff_res.returncode != 0:
             self._wake_checks_failed(pr, "diff failed")
         diff_files = {line.strip() for line in diff_res.stdout.splitlines() if line.strip()}
@@ -3732,8 +3731,8 @@ class Relay:
     def read_check_rollup_once(self, pr: int) -> tuple[list[Any], str]:
         """One read of the PR's status rollup: (checks, "") or ([], why it failed)."""
         try:
-            res = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "statusCheckRollup"]
+            res = self.gh(
+                ["pr", "view", str(pr), "--json", "statusCheckRollup"]
             )
         except Exception as exc:
             self.log(f"Could not read configured checks for PR #{pr}: {exc}")
@@ -4019,8 +4018,8 @@ class Relay:
     def close_merged_issue(self, pr: int) -> None:
         """Close an issue left open when its PR did not merge into the default branch."""
         try:
-            state_res = self.run_cmd(
-                ["gh", "issue", "view", str(self.issue), "--json", "state"]
+            state_res = self.gh(
+                ["issue", "view", str(self.issue), "--json", "state"]
             )
         except Exception as exc:
             self.log(f"Issue close skipped: could not read #{self.issue} state: {exc}")
@@ -5667,7 +5666,7 @@ class Relay:
         self.save_state()
 
     def _read_pr_head(self, pr: int, fallback: str) -> str:
-        res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        res = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         if res.returncode == 0:
             try:
                 return str(json.loads(res.stdout).get("headRefOid", fallback))
@@ -5677,7 +5676,7 @@ class Relay:
 
     def _fresh_done_for(self, role: str, head: str) -> bool:
         """Whether a fresh issue comment for *role* has a first line `DONE <sha>` naming *head*."""
-        res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         comments: list[dict[str, Any]] = []
         if res.returncode == 0:
             try:
@@ -5755,8 +5754,8 @@ class Relay:
     def wait_for_pr_after_done(self, name: str, pane: str | None) -> list[dict[str, Any]]:
         """A DONE is out but `issue-<n>` has no pull request: nudge once, wait, then wake no-pr."""
         def list_prs() -> list[dict[str, Any]]:
-            res = self.run_cmd(
-                ["gh", "pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
+            res = self.gh(
+                ["pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
             )
             if res.returncode == 0:
                 try:
@@ -5822,8 +5821,8 @@ class Relay:
 
         for _ in range(self.done_head_retry_attempts):
             time.sleep(max(self.done_head_retry_interval, 0.0))
-            pr_view = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "headRefOid"]
+            pr_view = self.gh(
+                ["pr", "view", str(pr), "--json", "headRefOid"]
             )
             if pr_view.returncode == 0:
                 try:
@@ -7347,7 +7346,7 @@ class Relay:
 
         new_head = head
         for attempt in range(self.update_branch_wait_attempts):
-            view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+            view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
             if view.returncode == 0:
                 try:
                     new_head = str(json.loads(view.stdout).get("headRefOid") or head)
@@ -7493,8 +7492,8 @@ class Relay:
     ) -> tuple[bool, str | None]:
         """Read the held PR's whole rollup: (concluded, head), head None when unread."""
         try:
-            res = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "statusCheckRollup,headRefOid,state"]
+            res = self.gh(
+                ["pr", "view", str(pr), "--json", "statusCheckRollup,headRefOid,state"]
             )
             if res.returncode != 0:
                 return False, None
@@ -8057,7 +8056,7 @@ class Relay:
         self._active_role = active_role
 
         def find_changeset_conclusion() -> str | None:
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -8124,7 +8123,7 @@ class Relay:
         new_head = parts[1]
 
         # Verify PR exists and matches new_head.
-        pr_view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        pr_view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         pr_head = new_head
         if pr_view.returncode == 0:
             try:
@@ -8168,7 +8167,7 @@ class Relay:
     ) -> str:
         brief_path = self.get_brief_path("review")
         if pr_comments is None or pr_body is None:
-            pr_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "body,comments"])
+            pr_res = self.gh(["pr", "view", str(pr), "--json", "body,comments"])
             if pr_res.returncode == 0:
                 try:
                     data = json.loads(pr_res.stdout)
@@ -8362,7 +8361,7 @@ class Relay:
         )
 
     def record_test_defect_stats(self) -> None:
-        res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         if res.returncode != 0:
             self.log(f"skipping test-defect stats: gh issue view exited {res.returncode}")
             return
@@ -8433,7 +8432,7 @@ class Relay:
                 )
 
         def find_tw_conclusion() -> str | None:
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -8639,8 +8638,8 @@ class Relay:
         impl_pane, wake_detail = self.resolve_worker_pane("implement", impl_name)
 
         def find_impl_conclusion() -> str | None:
-            iss_res = self.run_cmd(
-                ["gh", "issue", "view", str(self.issue), "--json", "comments"]
+            iss_res = self.gh(
+                ["issue", "view", str(self.issue), "--json", "comments"]
             )
             comments = []
             if iss_res.returncode == 0:
@@ -8730,8 +8729,8 @@ class Relay:
         self.record_stage_time("implement_done", sha=done_sha)
 
         # Verify PR exists and head equals done_sha.
-        pr_res = self.run_cmd(
-            ["gh", "pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
+        pr_res = self.gh(
+            ["pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
         )
         prs = []
         if pr_res.returncode == 0:
@@ -8762,7 +8761,7 @@ class Relay:
         return pr_head
 
     def get_repo_name_with_owner(self) -> str:
-        res = self.run_cmd(["gh", "repo", "view", "--json", "nameWithOwner"])
+        res = self.gh(["repo", "view", "--json", "nameWithOwner"])
         if res.returncode == 0:
             try:
                 data = json.loads(res.stdout)
@@ -9183,7 +9182,7 @@ class Relay:
         def find_repair_conclusion() -> str | None:
             nonlocal rereview_accepted
             rereview_accepted = False
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -9275,7 +9274,7 @@ class Relay:
         new_head = parts[1]
 
         # Verify PR exists and matches new_head.
-        pr_view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        pr_view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         pr_head = new_head
         if pr_view.returncode == 0:
             try:
@@ -9359,7 +9358,7 @@ class Relay:
         self._active_role = active_role
 
         def find_repair_conclusion() -> str | None:
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -9426,7 +9425,7 @@ class Relay:
         new_head = parts[1]
 
         # Verify PR exists and matches new_head.
-        pr_view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        pr_view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         pr_head = new_head
         if pr_view.returncode == 0:
             try:
@@ -9512,7 +9511,7 @@ class Relay:
             invalid_pass_urls: set[str] = set()
 
             # Check existing comments and head on PR
-            pr_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "body,comments,headRefOid"])
+            pr_res = self.gh(["pr", "view", str(pr), "--json", "body,comments,headRefOid"])
             pr_comments = []
             pr_body = ""
             if pr_res.returncode == 0:
@@ -9565,8 +9564,8 @@ class Relay:
             def blocked_superseded(blocked: dict[str, Any]) -> bool:
                 # Read the issue only when a review BLOCKED is in play (#1019).
                 if not latest_done_cache:
-                    issue_res = self.run_cmd(
-                        ["gh", "issue", "view", str(self.issue), "--json", "comments"]
+                    issue_res = self.gh(
+                        ["issue", "view", str(self.issue), "--json", "comments"]
                     )
                     issue_comments: list[dict[str, Any]] = []
                     if issue_res.returncode == 0:
@@ -9962,7 +9961,7 @@ class Relay:
 
             # Wait for review worker
             def find_rev_conclusion() -> str | None:
-                pr_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "comments"])
+                pr_res = self.gh(["pr", "view", str(pr), "--json", "comments"])
                 pr_comments = []
                 if pr_res.returncode == 0:
                     try:
@@ -10114,7 +10113,7 @@ class Relay:
         if (self.coord_dir / "main-red").is_file():
             self.log("LEAD_MERGED_SHA 未导出：main-red 标记在，本次按核心档全量检查")
             return env
-        res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "mergeCommit"])
+        res = self.gh(["pr", "view", str(pr), "--json", "mergeCommit"])
         oid = ""
         if res.returncode == 0:
             try:
@@ -10419,9 +10418,8 @@ class Relay:
                 self.log(f"main CI wait timed out for {target_sha} after {elapsed:.1f}s, no wake")
                 return "timeout", None
 
-            res = self.run_cmd(
+            res = self.gh(
                 [
-                    "gh",
                     "run",
                     "list",
                     "--commit",
@@ -10482,8 +10480,8 @@ class Relay:
 
                 jobs = run.get("jobs")
                 if jobs is None and run_id is not None:
-                    view_res = self.run_cmd(
-                        ["gh", "run", "view", str(run_id), "--json", "jobs,conclusion"]
+                    view_res = self.gh(
+                        ["run", "view", str(run_id), "--json", "jobs,conclusion"]
                     )
                     if view_res.returncode == 0:
                         try:
@@ -10625,8 +10623,8 @@ class Relay:
             os.close(fd)
 
     def current_pr_head_and_state(self, pr: int, fallback_head: str) -> tuple[str, str]:
-        pr_view = self.run_cmd(
-            ["gh", "pr", "view", str(pr), "--json", "headRefOid,state"]
+        pr_view = self.gh(
+            ["pr", "view", str(pr), "--json", "headRefOid,state"]
         )
         current_head = fallback_head
         pr_state = "OPEN"
@@ -10655,8 +10653,8 @@ class Relay:
         return False
 
     def find_merge_main_conclusion(self) -> str | None:
-        iss_res = self.run_cmd(
-            ["gh", "issue", "view", str(self.issue), "--json", "comments"]
+        iss_res = self.gh(
+            ["issue", "view", str(self.issue), "--json", "comments"]
         )
         comments = []
         if iss_res.returncode == 0:
@@ -10885,8 +10883,8 @@ class Relay:
 
             # A draft waits for the Owner. An unreadable flag keeps the old path.
             is_draft: bool | None = None
-            draft_res = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "isDraft"]
+            draft_res = self.gh(
+                ["pr", "view", str(pr), "--json", "isDraft"]
             )
             if draft_res.returncode == 0:
                 try:
@@ -10903,7 +10901,7 @@ class Relay:
             # Check mergeable status
             mergeable = "UNKNOWN"
             for attempt in range(6):
-                m_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "mergeable"])
+                m_res = self.gh(["pr", "view", str(pr), "--json", "mergeable"])
                 if m_res.returncode == 0:
                     try:
                         mergeable = json.loads(m_res.stdout).get("mergeable", "UNKNOWN")
@@ -11043,9 +11041,8 @@ class Relay:
         if self.state.get("pr"):
             return
 
-        res = self.run_cmd(
+        res = self.gh(
             [
-                "gh",
                 "pr",
                 "list",
                 "--head",
