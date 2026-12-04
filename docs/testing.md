@@ -104,3 +104,9 @@ ruff 只开会导致出错的规则（`pyproject.toml` 的 `[tool.ruff.lint]`：
 - **会跳过的**：`tools/check.sh` 和 `tools/check-fast.sh` 的 Python 测试、`lead-slow`（没有 `tests/lead/**/test*.py`）、`npm run check` 的 `vitest`、`drive` 和真后台、`idle`（没有 `tests/fixtures/e2e/`）、`tools/perf_budget.py`（没有 `tests/fixtures/board_world.py`）。画面目录没有检查文件只提示。
 - **加回第一个测试**：Python 放 `tests/test_*.py` 或 `tests/lead/test_*.py`；页面单测放 `ui/` 下的 `*.test.*`；页面用例放画面目录或 `ui/e2e/` 的 `*.e2e.ts`，真后台用例放 `ui/e2e/real/`；工具测试放 `tools/**/*.test.mjs`。放好就自动跑，不用改检查脚本。
 - **例外**：`ui/e2e/budget.e2e.ts` 这个文件名被 `tools/ci-plan.mjs` 排除，加回它时要连 `.github/workflows/perf.yml` 一起加回，否则不会跑也不会变红。
+
+## 9. 写测试
+
+本项目写测试或改测试按领队技能的 `skills/lead/TEST-RULES.md` 执行（规矩正文只留在那里，本文件不重抄）。
+
+提交先写的红测试时，因为测试必然失败而无法通过提交前快检，测试写手可在 `git add` 之后先手动运行隐私闸（`python3 -I tools/privacy_gate.py`）和密钥闸（`python3 -I tools/secret_gate.py`），确认两道都退出 0 后，再用 `git commit --no-verify` 仅提交这次新增的测试文件和夹具；`git push` 不得跳过钩子（见 `AGENTS.md`「这是公开仓库」与「提交前检查与整套检查」）。

@@ -146,7 +146,7 @@ it with `git worktree remove <tmp>`. An unclassified failure is new.
 When `交付设定` defines the issue as high risk, identify its relevant
 invariants and write and run an adversarial test for them. The probe must use
 realistic inputs and exercise a path an incorrect implementation could
-actually take. Do not substitute a restatement of an existing test.
+actually take. Do not substitute a restatement of an existing test. Follow `skills/lead/TEST-RULES.md` when writing, changing, or reviewing tests (写或改测试按 `TEST-RULES.md`).
 
 ## SCOPE=conflict-only
 
