@@ -44,4 +44,4 @@
 
 ## 测试
 
-按原因分流的规则在 `tests/test_relay_stop_reasons.py`，同样全部用桩。`tests/test_auto_notify.py` 全部用桩，并把 `herdr._run` 换成一调用就判失败的桩，不会往任何真实窗格发字。读数失败和接力叫醒领队的规则在 `tests/test_auto_notify_unknown.py`，同样不发字。请领队销账在 `tests/test_awaiting_lead.py`，同样用桩。冒烟用的实例要把开关关掉（`POST /api/auto-notify {"enabled": false}`）或把 `AutoNotify.send` 换成桩。
+目前没有测试守着，测试按工单补。补写自动通知相关测试（按原因分流、读数失败和接力叫醒领队、请领队销账等）时必须全部用桩，并把 `herdr._run` 换成一调用就判失败的桩，不会往任何真实窗格发字。冒烟用的实例要把开关关掉（`POST /api/auto-notify {"enabled": false}`）或把 `AutoNotify.send` 换成桩。

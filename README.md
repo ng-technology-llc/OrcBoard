@@ -14,14 +14,14 @@ OrcBoard 是配合 Herdr 使用的本地看板，按工作区汇总所有正在�
 ./install.sh
 ```
 
-脚本会检查依赖、链接 `orcboard` 命令、安装 Claude Code 钩子并运行 `orcboard doctor`；完整步骤及 Linux 手工配置见 [docs/setup.md](docs/setup.md)。运行依赖：Python 3.11+、`herdr` 0.9.5+，以及 `PATH` 上的 `claude`、`gh`、`git`、`codex`。
+脚本会检查依赖、链接 `orcboard` 命令、安装 Claude Code 钩子并运行 `orcboard doctor`；完整步骤及 Linux 手工配置见 [docs/setup.md](docs/setup.md)。运行依赖：Python 3.11+、Node.js 20+、`herdr` 0.9.5+，以及 `PATH` 上的 `claude`、`gh`、`git`、`codex`。
 
 ## 测试
 
 旧仓库的测试没有搬进公开版，测试按工单补；某一组没有测试文件时，`./tools/check.sh` 打印「没有测试，跳过」，只跑其余检查。
 
 ```bash
-git config core.hooksPath .githooks   # 每次克隆运行一次，启用提交前检查
+git config core.hooksPath .githooks   # 每次克隆运行一次，同时启用提交前、提交说明、推送前三个钩子
 python3 tools/get_gitleaks.py         # 每次克隆运行一次，安装固定版本的 gitleaks
 ./tools/check.sh                      # 运行完整检查（同 CI）
 python3 -m unittest discover -s tests # 运行 tests/ 下的 Python 单元测试（没有测试文件时 Python 3.12 起退出码 5）

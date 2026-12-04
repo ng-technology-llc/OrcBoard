@@ -6,7 +6,7 @@
 `~/.claude/skills/lead/SKILL.md` 第 7 步和 `~/.claude/skills/grilling/SKILL.md`；这里不重抄规则，
 只说明看板遇到每种真实写法时会出不出卡、取哪些字段。
 
-改 `transcripts.py` 或 `board.py` 里的答题卡解析前先读这份说明。文中的示例都是虚构的。
+改 `domain/lead_asks.py`、`domain/question_text.py`、`domain/owner_answers.py`、`domain/asks.py` 或 `board.py` 里的答题卡解析前先读这份说明。文中的示例都是虚构的。
 
 ## 总览
 
