@@ -17,6 +17,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import _product  # noqa: E402
+from orc.base import github, terminal  # noqa: E402
+from orc.base.projects import CHARTER_PREFIX_RE  # noqa: E402
+
 IGNORED_PATTERNS = [
     "memory/iterations/*.md",
     ".changeset/*.md",
@@ -30,9 +37,6 @@ CODE_EXTENSIONS = (
     ".tsx", ".jsx", ".vue", ".svelte",
 )
 RELAY_STATE_PATTERN = re.compile(r"^relay-(\d+)\.json$")
-CHARTER_PREFIX_RE = re.compile(
-    r"^Worker prefix:\s*([a-z][a-z0-9]*)\b", re.MULTILINE
-)
 # Line formats the ticket sections accept. parse_issue_body and
 # bad_section_lines share these so the gate and its report cannot disagree.
 DEP_NONE_RE = re.compile(r"^[-*•]\s+无$")
@@ -127,73 +131,39 @@ def parse_tab_issue_number(label: str, prefix: str | None = None) -> int | None:
 def get_running_issue_numbers(prefix: str | None = None) -> set[int]:
     running: set[int] = set()
 
-    # Try herdr tab list
     try:
-        res = subprocess.run(["herdr", "tab", "list"], capture_output=True, text=True)
-        if res.returncode == 0 and res.stdout.strip():
-            try:
-                data = json.loads(res.stdout)
-                tabs: list[Any] = []
-                if isinstance(data, dict):
-                    res_obj = data.get("result")
-                    if isinstance(res_obj, dict):
-                        tabs = res_obj.get("tabs", [])
-                    else:
-                        tabs = data.get("tabs", [])
-                elif isinstance(data, list):
-                    tabs = data
-                for t in tabs:
-                    if isinstance(t, dict):
-                        lbl = t.get("label") or t.get("name") or t.get("title") or ""
-                    elif isinstance(t, str):
-                        lbl = t
-                    else:
-                        lbl = ""
-                    num = parse_tab_issue_number(lbl, prefix)
-                    if num is not None:
-                        running.add(num)
-            except json.JSONDecodeError:
-                for line in res.stdout.splitlines():
-                    for word in line.split():
-                        num = parse_tab_issue_number(word, prefix)
-                        if num is not None:
-                            running.add(num)
-    except Exception:
-        pass
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
+        return running
 
-    # Try herdr agent list
-    try:
-        res = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True)
-        if res.returncode == 0 and res.stdout.strip():
-            try:
-                data = json.loads(res.stdout)
-                agents: list[Any] = []
-                if isinstance(data, dict):
-                    res_obj = data.get("result")
-                    if isinstance(res_obj, dict):
-                        agents = res_obj.get("agents", [])
-                    else:
-                        agents = data.get("agents", [])
-                elif isinstance(data, list):
-                    agents = data
-                for a in agents:
-                    if isinstance(a, dict):
-                        name = a.get("name") or a.get("label") or ""
-                    elif isinstance(a, str):
-                        name = a
-                    else:
-                        name = ""
-                    num = parse_tab_issue_number(name, prefix)
-                    if num is not None:
-                        running.add(num)
-            except json.JSONDecodeError:
-                for line in res.stdout.splitlines():
-                    for word in line.split():
-                        num = parse_tab_issue_number(word, prefix)
-                        if num is not None:
-                            running.add(num)
-    except Exception:
-        pass
+    if not isinstance(snap, dict):
+        return running
+
+    tabs = snap.get("tabs")
+    if isinstance(tabs, list):
+        for t in tabs:
+            if isinstance(t, dict):
+                lbl = t.get("label") or t.get("name") or t.get("title") or ""
+            elif isinstance(t, str):
+                lbl = t
+            else:
+                lbl = ""
+            num = parse_tab_issue_number(lbl, prefix)
+            if num is not None:
+                running.add(num)
+
+    agents = snap.get("agents")
+    if isinstance(agents, list):
+        for a in agents:
+            if isinstance(a, dict):
+                name = a.get("name") or a.get("label") or ""
+            elif isinstance(a, str):
+                name = a
+            else:
+                name = ""
+            num = parse_tab_issue_number(name, prefix)
+            if num is not None:
+                running.add(num)
 
     return running
 
@@ -492,8 +462,8 @@ def run_gh_json(
     detail = ""
     for cmd in variants:
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True)
-        except OSError as exc:
+            res = github.call(cmd, timeout=None)
+        except github.GitHubError as exc:
             detail = str(exc)
             continue
         if res.returncode != 0:
@@ -514,7 +484,6 @@ def run_gh_json(
 
 def fetch_issues(repo: str) -> list[dict[str, Any]]:
     base = [
-        "gh",
         "issue",
         "list",
         "--repo",
@@ -532,7 +501,6 @@ def fetch_issues(repo: str) -> list[dict[str, Any]]:
 
 def fetch_open_issue_metadata(repo: str) -> list[dict[str, Any]]:
     base = [
-        "gh",
         "issue",
         "list",
         "--repo",
@@ -549,7 +517,6 @@ def fetch_open_issue_metadata(repo: str) -> list[dict[str, Any]]:
 
 def fetch_issue_view(repo: str, issue_number: int) -> dict[str, Any]:
     cmd = [
-        "gh",
         "issue",
         "view",
         str(issue_number),
@@ -563,7 +530,7 @@ def fetch_issue_view(repo: str, issue_number: int) -> dict[str, Any]:
 
 def fetch_issue_rest(repo: str, issue_number: int) -> dict[str, Any]:
     """One REST read of an issue; gives ``updated_at`` and the raw ``body``."""
-    cmd = ["gh", "api", f"repos/{repo}/issues/{issue_number}"]
+    cmd = ["api", f"repos/{repo}/issues/{issue_number}"]
     return run_gh_json([cmd, cmd], dict, "issue")
 
 

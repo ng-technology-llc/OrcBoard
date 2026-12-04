@@ -321,6 +321,7 @@ class GateCase(unittest.TestCase):
         env = {
             "PATH": os.pathsep.join([str(self.bin), *path_without_shims()]),
             "HOME": str(self.home),
+            "ORCBOARD_HOME": str(REPO_ROOT),
             "PYTHONIOENCODING": "utf-8",
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -847,7 +848,11 @@ class InvariantTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom):
                 imported.add("." * node.level + (node.module or "").split(".")[0])
         self.assertTrue(imported, "没读出任何导入，这一条就没查到东西")
-        self.assertEqual(sorted(imported - set(sys.stdlib_module_names)), [], "ticket-gate.py 只许用标准库")
+        self.assertEqual(
+            sorted(imported - set(sys.stdlib_module_names) - {"_product", "orc"}),
+            [],
+            "ticket-gate.py 只许用标准库和产品底座",
+        )
 
 
 if __name__ == "__main__":
