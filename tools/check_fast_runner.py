@@ -432,6 +432,24 @@ def run_check_ruff(python: str, files: list[str]) -> bool:
     return result.returncode == 0
 
 
+def layers_check_needed(files: list[str]) -> bool:
+    """判断是否需要跑分层检查。"""
+    subpackages = {"common", "collect", "domain", "store", "jobs", "act", "web", "ai"}
+    for f in files:
+        p = Path(f)
+        if p.suffix == ".py" and ("/" not in f or p.parts[0] in subpackages):
+            return True
+        if f.startswith("orc/"):
+            return True
+        if f.startswith("skills/lead/scripts/") and p.suffix == ".py":
+            return True
+        if f in {"orcboard", "tools/check_layers.py"}:
+            return True
+        if f.startswith("tools/layers_baseline/"):
+            return True
+    return False
+
+
 def run_check_layers(python: str) -> bool:
     """跑 tools/check_layers.py。"""
     return _run_tool(python, "tools/check_layers.py")
@@ -508,6 +526,14 @@ def main() -> None:
             print(f"check-fast: FAIL {name}", file=sys.stderr)
             failed = True
 
+    # 改了分层检查覆盖的文件或规则本身时跑分层检查。
+    # 放在 is_doc_only 之前：基线文件是 .txt，只改基线也要查。
+    if layers_check_needed(files):
+        print("check-fast: 跑分层检查...")
+        if not run_check_layers(python):
+            print("check-fast: FAIL check_layers", file=sys.stderr)
+            failed = True
+
     # 只改了文档 → 跑完两项比对，其余检查与测试跳过
     if is_doc_only(files):
         if failed:
@@ -531,18 +557,6 @@ def main() -> None:
     if not run_check_ruff(python, files):
         print("check-fast: FAIL check_ruff", file=sys.stderr)
         failed = True
-
-    # 改了任何产品 .py 跑分层检查
-    subpackages = {"common", "collect", "domain", "store", "jobs", "act", "web", "ai"}
-    has_product_py = any(
-        Path(f).suffix == ".py" and ("/" not in f or Path(f).parts[0] in subpackages)
-        for f in files
-    )
-    if has_product_py:
-        print("check-fast: 跑分层检查...")
-        if not run_check_layers(python):
-            print("check-fast: FAIL check_layers", file=sys.stderr)
-            failed = True
 
     # 改了 tools/move_allow/ 或 --files 列的文件时跑搬家核对
     move_targets = get_move_allow_targets()
