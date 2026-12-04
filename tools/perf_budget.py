@@ -100,8 +100,7 @@ def measure_poller_round():
     lock = CountingLock()
     poller.lock = lock
 
-    with mock.patch("herdr._run", side_effect=fake_herdr_run), \
-         mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
+    with mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
          mock.patch("watcher._run", side_effect=fake_watcher_run), \
          mock.patch("ci_queue._run_gh", side_effect=fake_ci_run_gh), \
          mock.patch("infer.call_model", side_effect=fake_infer_call_model), \
@@ -142,8 +141,7 @@ def measure_watch_round():
     poller.tracker = tracker
     poller.facts = facts
 
-    with mock.patch("herdr._run", side_effect=fake_herdr_run), \
-         mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
+    with mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
          mock.patch("watcher._run", side_effect=fake_watcher_run), \
          mock.patch("ci_queue._run_gh", side_effect=fake_ci_run_gh), \
          mock.patch("infer.call_model", side_effect=fake_infer_call_model), \

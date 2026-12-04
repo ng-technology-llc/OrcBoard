@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import herdr
+from orc.base import _herdr
 from tests.support import clock
 from tests.support import fake_herdr as fh
 from tests.support.run import clear_fakes, run
@@ -292,7 +292,7 @@ class FakeHerdrTest(unittest.TestCase):
 
         snap = self.ok_json("api", "snapshot")["result"]["snapshot"]
         self.assertNotIn("agent", {a["pane_id"]: a for a in snap["agents"]}["w1:p2"])
-        normal = herdr.normalize_agents(snap)
+        normal = _herdr.normalize_agents(snap)
         self.assertEqual(
             [(a["pane_id"], a["agent"], a["name"]) for a in normal["agents"]],
             [("w1:p1", "claude", ""), ("w1:p2", "agy", "orc-x2"), ("w1:p4", "claude", "orc-x4")],
@@ -443,7 +443,7 @@ class FakeHerdrTest(unittest.TestCase):
         self.build_world()
         done = self.herdr("agent", "get", "orc-nobody")
         self.assertEqual((done.code, done.out), (1, ""))
-        self.assertEqual(herdr.error_message(done.err, done.code), "这个 pane 里已经没有 agent 了")
+        self.assertEqual(_herdr._parse_herdr_error(done.err, done.code)[0], "这个 pane 里已经没有 agent 了")
 
         done = self.herdr("agent", "start", "orc-x8", "--pane", "w1:p3", "--kind", "claude")
         self.assertTrue(roles.is_agent_pane_busy(completed(done)))
@@ -469,7 +469,7 @@ class FakeHerdrTest(unittest.TestCase):
         fh.set_down(self.state)
         done = self.herdr("agent", "list")
         self.assertEqual((done.code, done.out), (1, ""))
-        self.assertEqual(herdr.error_kind(done.err), "not_running")
+        self.assertEqual(_herdr._classify_error_kind(_herdr._parse_herdr_error(done.err, done.code)[1], None), "not_running")
 
     def test_failure_rule_prints_raw_output_and_expires(self):
         self.build_world()
@@ -651,7 +651,7 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(self.ok("--version").out, "herdr 0.9.5\n")
         done = self.herdr("status")
         self.assertEqual((done.code, done.out), (1, ""))
-        self.assertEqual(herdr.error_kind(done.err), "not_running")
+        self.assertEqual(_herdr._classify_error_kind(_herdr._parse_herdr_error(done.err, done.code)[1], None), "not_running")
 
         fh.add_failure(self.state, command="--version", stdout="herdr 0.9.4\n", exit=0, times=1)
         done = self.herdr("--version")
