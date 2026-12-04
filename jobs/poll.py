@@ -15,7 +15,8 @@ from domain.screen import (
     parse_usage_limit,
 )
 from domain.workers import NO_FACTS, POLLED
-import herdr
+from orc.base import terminal
+from orc.base.terminal import TerminalError
 import infer
 import jobs.llm_count
 import jobs.timing
@@ -127,7 +128,7 @@ class PollLoop(threading.Thread):
             available_models = self.cached_models or []
         beats.step("poll", "herdr.snapshot")
         try:
-            snap = herdr.snapshot()
+            snap = terminal.snapshot()
         except Exception as e:  # classify what herdr itself reported before the generic handler sees it
             with self.lock:
                 self.herdr_state = herdr_state_of(e)
@@ -480,8 +481,8 @@ class PollLoop(threading.Thread):
     def refresh_model(self, pane, kind, now, agent_info=None):
         """Read one agent's status line and remember what it shows. Reads outside the lock, writes under it."""
         try:
-            screen = herdr.read(pane, "detection")
-        except herdr.HerdrError:
+            screen = terminal.read(pane, source="detection")
+        except TerminalError:
             screen = ""
         model, effort = parse_model(kind, screen)
         if not model and kind in ("agy", "codex") and agent_info:
