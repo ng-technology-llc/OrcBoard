@@ -52,14 +52,15 @@ Linux 上脚本不用 Homebrew、不跑 sudo：缺 git、Python 3.11 以上、gh
 - Git：`xcode-select --install`（Command Line Tools）。
 - Homebrew：官方安装命令，见上面「一条命令」。
 - Python 3.11 以上（用到 `tomllib`；`./tools/check.sh` 也会检查）：`brew install python`。
+- Node.js 20 以上（编译前端新页面需要）：`brew install node` 或从 [nodejs.org](https://nodejs.org) 安装。
 - `gh`：`brew install gh`，然后 `gh auth login`。
 - [herdr](https://herdr.dev) 0.9.5 以上：`brew install herdr`，然后安装它的 Claude Code 集成 `herdr integration install claude`。第一次用前先启动一次 Herdr，让它的服务跑起来（之后 `herdr status` 要能连上）。
 - Claude Code：官方原生安装 `curl -fsSL https://claude.ai/install.sh | bash`，装到 `~/.local/bin`；`claude` 需在 `PATH` 上。装好后要登录：`claude auth login`。一条命令会先查 `claude auth status --json`，已登录就跳过，没登录才跑登录（在浏览器里完成）。
 - Codex CLI：`brew install --cask codex`；`codex` 需在 `PATH` 上（worker 用）。
 
-Linux 上不用 brew、xcode-select：git、Python 3.11 以上、gh 用 `sudo apt install git python3 gh`（系统自带的 Python 要 3.11 以上）或各自的官方安装页；herdr 照 [herdr.dev](https://herdr.dev)；Codex 照 [官方安装说明](https://github.com/openai/codex)；Claude Code 同样用上面的 `curl … | bash`。
+Linux 上不用 brew、xcode-select：git、Python 3.11 以上、gh 用 `sudo apt install git python3 gh`（系统自带的 Python 要 3.11 以上）或各自的官方安装页；Node.js 20 以上照 [官方安装页](https://nodejs.org/en/download)（apt 自带的版本常常低于 20）；herdr 照 [herdr.dev](https://herdr.dev)；Codex 照 [官方安装说明](https://github.com/openai/codex)；Claude Code 同样用上面的 `curl … | bash`。
 
-对应 doctor 行：`python`、`herdr`、`herdr server`、`claude`、`gh`、`git`、`codex`。
+对应 doctor 行：`python`、`node`、`herdr`、`herdr server`、`claude`、`gh`、`git`、`codex`、`ui dist`。
 
 ## 2. clone 两个仓库，装上 `orcboard` 命令
 
@@ -230,6 +231,8 @@ Linux 上是 systemd 用户服务：`autostart on` 写 `~/.config/systemd/user/o
 ## 7. 自检
 
 装好后跑 `orcboard hooks on`，把四类 Claude Code 钩子（答题钩子、catch-up 提示钩子、实时推送钩子与逐字显示钩子）装进 `~/.claude/settings.json`（用「一条命令」安装时第 4b 步会自动执行）。逐字显示钩子（`MessageDisplay`）把终端要显示的每批字送给看板，可单独关掉：`orcboard hooks off --stream`，再装回用 `orcboard hooks on --stream`；单独关掉后 `orcboard hooks status` 照样退出 0，重跑 `install.sh` 也不会把它装回去。
+
+打开页面前跑 `orcboard ui-build` 编译前端页面（用「一条命令」安装时第 7b 步会自动执行；不编译时页面只显示「新页面还没编好，看 `orcboard ui-build` 的输出」）。
 
 ```bash
 orcboard doctor

@@ -26,7 +26,7 @@
 
 ### 1.1 管什么
 
-看板页面上所有固定文字：标题、栏目名、按钮、链接、状态词、标签、提示、空状态、错误、悬停提示、读屏标签（`aria-label`、`title`）。来源包括 `index.html`、`static/js/*.js`、`static/css/*.css` 里的 `content`，以及后端生成后直接显示在页面上的话（`board.py`、`server.py`、`resources.py`、`lead_health.py`、`lead_requests.py`、`lead_questions.py`、`outcomes.py`、`herdr.py`、`asks_ledger.py`）。
+看板页面上所有固定文字：标题、栏目名、按钮、链接、状态词、标签、提示、空状态、错误、悬停提示、读屏标签（`aria-label`、`title`）。来源包括 `ui/index.html` 与 `ui/src` 里的页面代码（`*.ts`、`*.tsx`、`*.css` 里的 `content`），以及后端生成后直接显示在页面上的话——根目录的 `board.py`、`resources.py`、`resources_text.py`、`lead_health.py`、`lead_requests.py`、`lead_questions.py`、`ci_queue.py`、`roles_view.py`、`herdr.py`、`asks_ledger.py`、`redaction.py`（`server.py` 入口已委托给 `web/`），以及 `domain/`、`web/`、`act/`、`jobs/` 等子包（子包里的文字也会上页面）。
 
 模型生成的话（工单标题、摘要、简报、概括、完成情况）通过提示词遵守同一规范，见 1.15。
 
@@ -264,7 +264,7 @@
 3. **代码、命令、路径、文件名、标识符、报错原文、HTTP 状态码、字段名**（`questions.json`、`pane_id`、`SIGTERM`）。
 4. **专有名词**（见 1.7 末尾）。
 5. **领队回复格式里的固定词**：「只是告诉你，不用回」「需要你回：」「要定什么／建议／好处／坏处」「在等你、现在不用回的：」「待你回答：」。这是领队写、看板解析的格式，规矩在 lead 技能和 grilling 里。看板在显示时可以换成书面的标签（例如把「不用回」显示成「无需回复」），但解析要继续认原词。
-6. **看板替 Owner 发给 agent 的话**：「回答 Q5「…」：…」「请按 grilling 格式重问这道题…」、额度恢复的自动消息。这些是以 Owner 的口吻发给 agent 的指令，不是界面文字；其中几句还被 `transcripts.py` 回头解析，或者是固定文字，不能改。
+6. **看板替 Owner 发给 agent 的话**：「回答 Q5「…」：…」「请按 grilling 格式重问这道题…」、额度恢复的自动消息。这些是以 Owner 的口吻发给 agent 的指令，不是界面文字；其中几句还被 `domain/question_text.py` 回头解析，或者是固定文字，不能改。
 7. **发给领队的答案词**：「是」「不是」「已处理」。
 
 ### 1.14 领队写的话（规矩归 lead 技能）
@@ -304,13 +304,13 @@
 - 只拦给人看的字。字段名、接口参数和标识符不算：整串只是 `pane`、`panes` 的字符串（`item["pane"]`），`pane_id`、`?pane=`、`.pane`，路径里的 `scripts/audit.py`，整串只是 `Q` 的字符串（`f"Q{n}"` 拼编号）都不算命中。
 - 「Q」紧挨着插值（`` `回答 Q${n}` ``、`f"回答 Q{n}"`）算命中：源码里的题号几乎都是这样拼出来的。
 - 发给领队的话照 1.13 第 6 条，可以有「回答 Q5」这类写法，它们不是界面文字；新加的这类字符串在行尾写 `copy-ok: 发给领队的话`。Owner 的话自 #672 起原样发出，前面不加 `【看板 · 单聊】` 开头。
-- 页面上的防回退：`tools/drive-checks/copy.mjs` 在首页、此刻、待你决定、领队列表、工作台、工单、CI 队列、项目八个画面，1440 和 390 两种宽度，数页面上看得见的字和 `title`、`aria-label`、`placeholder` 里这七个词出现的次数，只许比表里记下的数少。各画面单去掉这些词后，把记下的数同步改小。
+- 页面上的防回退：首页、此刻、待你决定、领队列表、工作台、工单、CI 队列、项目八个画面上看得见的字和 `title`、`aria-label`、`placeholder` 里，这七个词只许减少不许变多；目前没有页面检查守着，测试按工单补。
 
 ## 防回退检查
 
 `tools/check_copy.py`（纯 Python，只用标准库）抽出给人看的字符串，按 `config/copy-words.json` 匹配禁用词：
 
-- 抽取范围：`static/js/*.js` 的字符串和模板字面量（跳过注释和正则字面量）；`index.html` 的文本、`title`／`aria-label`／`placeholder` 属性和内联脚本里的字符串；`static/css/*.css` 的 `content`；根目录 `*.py` 的字符串常量（跳过文档字符串和传给 `re.*` 的字符串）。
+- 抽取范围：`ui/src/**/*.ts`、`*.tsx`（不含 `ui/src/api/gen`）的字符串和模板字面量（跳过注释和正则字面量）；根目录 `*.py` 的字符串常量（跳过文档字符串和传给 `re.*` 的字符串）。`domain/`、`web/`、`act/`、`jobs/` 等子包以及 `ui/index.html`、`*.css` 不在扫描范围内（子包里也会产出上页面的文字，目前暂无自动防回退）。
 - 豁免：行内写 `copy-ok: 原因`（原因不能为空）。给解析格式的关键词、发给 agent 的话、协议词过渡期用。工作树和基准两边都按这条豁免。
 - 比较：用当前词表给工作树和基准各算一遍命中。基准默认是当前提交和 `origin/main` 的合并基点（`git merge-base HEAD origin/main`；没有 `origin/main` 时用 `main`），也就是这条分支相对它分出的地方。`main` 上后来减少的命中，不会让仍留着旧内容、自己未改这个文件的分支失败。参数 `--baseline` 或环境变量 `CHECK_COPY_BASELINE` 指定了提交时直接用它，不算合并基点。基准内容用 `git show <基准>:<路径>` 读取，不切换分支，不改工作树。CI 的 pull_request 检出的是合并提交（第一父是当时的 base，第二父是 PR head）；这种提交不在 base 上时，改用 `git merge-base <PR head> <base 分支>`，base 分支仍是 `origin/main`（没有时用 `main`）。
 - 每个文件的命中数不得高于基准里的同名文件。基准上没有的新文件不得有命中。命中比基准少可以通过。某一个文件变多就失败，并指出这个文件和多出来的词。
