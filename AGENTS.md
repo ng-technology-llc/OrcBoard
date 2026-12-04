@@ -24,7 +24,7 @@
 - 你是 DeepSeek 模型（Codex 配 `deepseek-*`），或者你不确定自己能不能读图：不要用看图工具（image view / Viewed image）打开 PNG、截图或任何图片文件。DeepSeek 读图会让会话报 `Received malformed JSON body` 并永久中断。
 - 你是能读图的模型（Claude 系）：可以读截图来核对界面长什么样；评审界面改动时建议看一眼。
 - 不管哪种模型，过不过关仍以 `./tools/check.sh`、CI 的 `drive` 任务和测试为准；看图是补充，不是替代。
-- 改 `transcripts.py`、`board.py` 里答题卡解析前，先读 `docs/lead-reply-format.md`。
+- 改 `domain/lead_asks.py`、`domain/question_text.py`、`domain/owner_answers.py`、`domain/asks.py`、`board.py` 里答题卡解析前，先读 `docs/lead-reply-format.md`。
 
 ## 提交前检查与整套检查
 
