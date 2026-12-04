@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -18,6 +21,11 @@ GH_TIMEOUT: float = 60.0
 
 _RATE_LIMIT_RE = re.compile(r"API rate limit", re.IGNORECASE)
 _QUOTA_KEYS = ("remaining", "limit", "used", "reset")
+_HTTP_STATUS_LINE_RE = re.compile(r"^HTTP/\S+\s+(\d{3})\b")
+_STDERR_HTTP_STATUS_RE = re.compile(r"HTTP (\d{3})")
+_REST_KINDS = {"issue": "issues", "pull": "pulls"}
+_PASSTHROUGH_ERRORS = {"missing", "readonly"}
+_CALL_ERROR_KINDS = {"rate_limited", "auth", "not_found"}
 
 
 class GitHubError(Exception):
@@ -234,3 +242,221 @@ def comment_time(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+@dataclass(frozen=True)
+class Response:
+    """一次带条件读的 REST 回答。"""
+
+    status: int
+    body: str
+    etag: str | None
+    from_cache: bool
+
+
+def cache_dir() -> Path:
+    """返回当前家目录下的 GitHub REST 缓存目录，不存在时以 700 权限创建。"""
+    directory = Path.home() / ".cache" / "orcboard" / "github"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(directory, 0o700)
+    return directory
+
+
+def _cache_key(path: str, repo: str | None, cwd: str | Path | None) -> tuple[str, str]:
+    """返回 (发给 gh 的路径, 缓存键)。"""
+    if repo:
+        request_path = path.replace("{owner}/{repo}", repo)
+        return request_path, f"repo:{request_path}"
+    base_dir = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    return path, f"cwd:{base_dir}|{path}"
+
+
+def _read_cache(cache_path: Path, key: str) -> tuple[str, str] | None:
+    """读取缓存条目；损坏、缺失或键不一致时视为没有缓存。"""
+    try:
+        raw = cache_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("key") != key:
+        return None
+    etag = data.get("etag")
+    body = data.get("body")
+    if not isinstance(etag, str) or not etag or not isinstance(body, str):
+        return None
+    return etag, body
+
+
+def _write_cache(filename: str, key: str, etag: str, body: str) -> None:
+    """在缓存目录内以 600 权限写临时文件并原子替换目标缓存文件。"""
+    directory = cache_dir()
+    payload = json.dumps(
+        {"key": key, "etag": etag, "body": body, "saved_at": time.time()},
+        ensure_ascii=False,
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=directory)
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            handle = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            handle.write(payload)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, directory / filename)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _parse_http_response(stdout: str, stderr: str) -> tuple[int | None, dict[str, str], str]:
+    """解析 `gh api -i` 的标准输出；首行非状态行时回退从标准错误提取状态码。"""
+    head, _, body = (stdout or "").replace("\r\n", "\n").partition("\n\n")
+    first, *header_lines = head.split("\n")
+    match = _HTTP_STATUS_LINE_RE.match(first.strip())
+    if match:
+        headers: dict[str, str] = {}
+        for line in header_lines:
+            name, sep, value = line.partition(":")
+            if sep:
+                headers[name.strip().lower()] = value.strip()
+        return int(match.group(1)), headers, body
+    err_match = _STDERR_HTTP_STATUS_RE.search(stderr or "")
+    status = int(err_match.group(1)) if err_match else None
+    return status, {}, ""
+
+
+def _rest_error_kind(res: Result, status: int | None, headers: Mapping[str, str]) -> str:
+    """按约定三级优先级确定 REST 失败的 GitHubError.kind。"""
+    if res.kind in _CALL_ERROR_KINDS:
+        return res.kind
+    if status == 403 and headers.get("x-ratelimit-remaining") == "0":
+        return "rate_limited"
+    if status == 404:
+        return "not_found"
+    if status == 401:
+        return "auth"
+    return "failed"
+
+
+def rest_get(path: str, *, repo: str | None = None, cwd: str | Path | None = None) -> Response:
+    """带 ETag 条件读和跨进程盘上缓存的 REST GET；304 复用缓存不消耗额度。"""
+    request_path, key = _cache_key(path, repo, cwd)
+    filename = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
+    cache_path = cache_dir() / filename
+    cached = _read_cache(cache_path, key)
+
+    argv = ["api", "-i"]
+    if cached is not None:
+        argv.extend(["-H", f"If-None-Match: {cached[0]}"])
+    argv.append(request_path)
+
+    res = call(argv, cwd=cwd)
+    status, headers, body = _parse_http_response(res.stdout, res.stderr)
+
+    if status == 304 and cached is not None:
+        cached_etag, cached_body = cached
+        return Response(
+            status=304,
+            body=cached_body,
+            etag=headers.get("etag") or cached_etag,
+            from_cache=True,
+        )
+
+    if status == 200:
+        etag = headers.get("etag") or None
+        if etag is not None:
+            _write_cache(filename, key, etag, body)
+        else:
+            cache_path.unlink(missing_ok=True)
+        return Response(status=200, body=body, etag=etag, from_cache=False)
+
+    kind = _rest_error_kind(res, status, headers)
+    detail = _first_stderr_line(res.stderr, res.returncode)
+    if not (res.stderr or "").strip() and status is not None:
+        detail = f"HTTP {status}"
+    raise GitHubError(f"gh api: {detail}", kind, result=res)
+
+
+def changed(
+    kind: str,
+    number: int,
+    *,
+    repo: str | None = None,
+    cwd: str | Path | None = None,
+) -> str | None:
+    """读取工单或合并请求的 updated_at；读取失败（missing/readonly 除外）或缺少时间时返回 None。"""
+    resource = _REST_KINDS.get(kind)
+    if resource is None:
+        raise GitHubError(f"invalid kind: {kind!r}", "invalid")
+    path = f"repos/{{owner}}/{{repo}}/{resource}/{number}"
+    try:
+        response = rest_get(path, repo=repo, cwd=cwd)
+    except GitHubError as exc:
+        if exc.kind in _PASSTHROUGH_ERRORS:
+            raise
+        return None
+    try:
+        payload = json.loads(response.body)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    updated_at = payload.get("updated_at")
+    if not isinstance(updated_at, str) or not updated_at:
+        return None
+    return updated_at
+
+
+def _comment_from_rest(item: Mapping[str, Any]) -> dict[str, Any]:
+    """将 REST 留言条目转换为与 `gh … --json comments` 兼容的六个字段。"""
+    user = item.get("user")
+    login = user.get("login") if isinstance(user, Mapping) else None
+    body = item.get("body")
+    return {
+        "id": item.get("node_id") or "",
+        "author": {"login": login if isinstance(login, str) else ""},
+        "authorAssociation": item.get("author_association") or "",
+        "body": body if isinstance(body, str) else ("" if body is None else str(body)),
+        "createdAt": item.get("created_at") or "",
+        "url": item.get("html_url") or "",
+    }
+
+
+def comments(
+    kind: str,
+    number: int,
+    *,
+    repo: str | None = None,
+    cwd: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """按页读取工单或合并请求的全部 REST 留言，保持原有先后顺序。"""
+    if kind not in _REST_KINDS:
+        raise GitHubError(f"invalid kind: {kind!r}", "invalid")
+    collected: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        path = f"repos/{{owner}}/{{repo}}/issues/{number}/comments?per_page=100&page={page}"
+        response = rest_get(path, repo=repo, cwd=cwd)
+        try:
+            items = json.loads(response.body)
+        except (TypeError, ValueError) as exc:
+            raise GitHubError("comments response is not valid JSON", "failed") from exc
+        if not isinstance(items, list):
+            raise GitHubError("comments response is not a JSON list", "failed")
+        for item in items:
+            if not isinstance(item, Mapping):
+                raise GitHubError("comments entry is not a JSON object", "failed")
+            collected.append(_comment_from_rest(item))
+        if len(items) < 100:
+            break
+        page += 1
+    return collected
