@@ -899,11 +899,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403, {"error": LOCAL_ONLY_ERROR})
                 return
             if path == "/api/focus":
-                if isinstance(body.get("pane"), str) and REMOTE_PANE_ID.match(body["pane"]):
+                pane = body.get("pane")
+                if isinstance(pane, str) and REMOTE_PANE_ID.match(pane):
                     # Herdr's focus switches the remote machine's own terminal, where the Owner is not (#2617).
                     self._send(400, {"error": "远程机器上的窗格不能从看板切过去", "code": "BadRequest"})
                     return
-                act.window.focus(body.get("pane"))
+                if not PANE_ID.fullmatch(pane or ""):
+                    raise TerminalError(f"not a pane id: {pane!r}", kind="invalid")
+                act.window.focus(pane)
                 try:
                     act.window.raise_terminal()
                 except Exception as e:
