@@ -32,7 +32,7 @@ class ReadOnlyRefused(OSError):
 WHITELIST_RULES = [
     ("herdr api snapshot", "Read snapshot of all agents", "herdr.py:105"),
     ("herdr agent read|list|get", "Read agent outputs, list or get info", "herdr.py:108-113, resources.py:1723, :2311, :2558"),
-    ("herdr pane list|process-info", "查询窗格信息与进程", "resources.py:2370, :2388, watcher.py:228"),  # copy-ok: 命令名
+    ("herdr pane list|process-info|read", "查询窗格信息与进程", "resources.py:2370, :2388, watcher.py:228, orc/base/_herdr.py"),  # copy-ok: 命令名
     ("herdr tab get|list", "Inspect tab info or list tabs", "resources.py:2590"),
     ("git -C <dir> status", "Read working tree status", "watcher.py:584, resources.py:2517, :2686"),
     ("git -C <dir> diff", "Read diff", "watcher.py:587"),
@@ -113,7 +113,7 @@ def is_allowed(argv: list[str] | tuple[str, ...]) -> bool:
         if sub1 == "agent":
             return len(argv) >= 3 and argv[2] in ("read", "list", "get")
         if sub1 == "pane":
-            return len(argv) >= 3 and argv[2] in ("list", "process-info")
+            return len(argv) >= 3 and argv[2] in ("list", "process-info", "read")
         if sub1 == "tab":
             return len(argv) >= 3 and argv[2] in ("get", "list")
         return False

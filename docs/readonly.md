@@ -20,7 +20,7 @@
 |---|---|---|
 | `herdr` | `herdr api snapshot` | 读取所有 agent 快照（`herdr.py:105`） |
 | `herdr` | `herdr agent read\|list\|get` | 读取 agent 输出与信息（`herdr.py:108-113`、`resources.py:1723`、`:2558`） |
-| `herdr` | `herdr pane list\|process-info` <!-- copy-ok: 命令名 --> | 查看窗格与进程状态（`resources.py:2370`、`:2388`、`watcher.py:228`） |
+| `herdr` | `herdr pane list\|process-info\|read` <!-- copy-ok: 命令名 --> | 查看窗格与进程状态（`resources.py:2370`、`:2388`、`watcher.py:228`、`orc/base/_herdr.py`） |
 | `herdr` | `herdr tab get\|list` | 查看标签页信息（`resources.py:2590`） |
 | `git` | `git -C <目录>` 后跟 `status`、`diff`、`diff-tree`、`rev-parse`、`rev-list`、`log`、`merge-base`、`cat-file`、`remote get-url`、`worktree list`、`branch --show-current` | 只读查询仓库状态、分支、提交树与工作树（`watcher.py:584-746`、`resources.py`） |
 | `gh` | `gh issue list\|view`、`gh pr list\|view`、`gh run list\|view` | 查询工单、PR 与 CI 运行状态（`watcher.py`、`ci_queue.py`） |
