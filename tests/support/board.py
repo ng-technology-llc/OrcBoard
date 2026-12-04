@@ -114,8 +114,12 @@ def _read_port(process):
         return None
 
 
-def start_board(test, *, tmp, audit_cwd=None, watch=False, ci=False):
-    """起一份看板，用 `test.addCleanup` 登记停掉它，返回 Board。起不来判测试失败。"""
+def start_board(test, *, tmp, audit_cwd=None, watch=False, ci=False, machines=False, remote_send=False,
+                notify_now=False):
+    """起一份看板，用 `test.addCleanup` 登记停掉它，返回 Board。起不来判测试失败。
+
+    `machines` 起远程机器的采集，`remote_send` 起远程发件箱的发送，`notify_now` 让自动消息不等问题持续就发；
+    都不给时和只有 `watch`、`ci` 的看板一样。"""
     tmp = Path(tmp)
     state_dir = tmp / "board-state"
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -134,6 +138,12 @@ def start_board(test, *, tmp, audit_cwd=None, watch=False, ci=False):
         argv.append("--watch")
     if ci:
         argv.append("--ci")
+    if machines:
+        argv.append("--machines")
+    if remote_send:
+        argv.append("--remote-send")
+    if notify_now:
+        argv.append("--notify-now")
     with open(err_path, "wb") as err:
         process = subprocess.Popen(
             argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
