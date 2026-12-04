@@ -152,6 +152,23 @@ Owner 的交办事项、看板三条开头，规则在 REQUESTS.md，用 request
    `ticket-gate.py --reviewed <n…>`, and dispatch. Do not start a second review round. Tickets the gate
    prints only as `startable:` dispatch without a review.
 
+   **派做法复核。** 准备 `PLAN` 与 `OUT` 两个文件：
+   - `PLAN` 文件放在 `<coord-dir>/plan-review/<第一张单号>-plan.md`，每行一个 `- #<n>`，第一行就是 `ISSUE` 那张。
+   - `OUT` 放在 `<coord-dir>/plan-review/<第一张单号>-review.md`。同一张单派几个完整审查时，各用 `--tag <单号>a`、`--tag <单号>b`（见 `briefs/plan-review.md`，第二个仍用 `--issue` 会撞名），`OUT` 文件名各加同样的字母（如 `<coord-dir>/plan-review/<第一张单号>a-review.md`）。
+   - 整条派工命令（照抄可用）：
+     `python3 <skill-dir>/scripts/roles.py dispatch plan-review --new-tab --prefix <prefix> --cwd <只读检出> --issue <第一张单号> --risk normal --prompt "做法复核。读 <skill-dir>/briefs/plan-review.md。ISSUE=#<n> WORKTREE=<只读检出> PLAN=<PLAN 文件> OUT=<OUT 文件>"`
+     完整审查去掉「做法复核。」，可加 `FOCUS=<角度>`（并行多份时把 `--issue <第一张单号>` 换成 `--tag <单号>a` 等）。
+   - 怎么等结果：派完后 `roles.py` 会输出 `started: name=<工人名> …`（做法复核的工人名是 `<prefix>-p<单号>`），在后台跑一次：
+     `herdr agent wait <工人名> --timeout <毫秒>`
+     不带 `--until` 时会在状态变为 idle、done 或 blocked 任一种时返回（`--timeout` 单位是毫秒），等待期间不调 GitHub；醒来后读一次 `ISSUE` 的最后一条留言，首行是 `REVIEW PASS`、`REVIEW FAIL` 或 `BLOCKED`，再照上一段跑 `python3 <skill-dir>/scripts/ticket-gate.py --reviewed <n…>` 和派工。不要写查 GitHub 的循环；这条等待是一次性的，等到就退出，不替代、不重启 `watch.py`（项目常驻的后台等待仍然只有 `watch.py` 一个）。
+
+   **开单。** 按下面顺序准备并过闸：
+   - 先把正文写进一个文件。
+   - `dispatch.json` 的 `privacy` 是 `required` 的项目，先跑 `python3 <skill-dir>/scripts/privacy_scan.py text < <正文文件>`，退出码为 0 才往下走。
+   - 跑范围核对：`python3 <skill-dir>/scripts/scope-closure.py --repo-dir <检出> --body <正文文件> [--name <要改名或删的名字> …]`，把输出逐条收进范围或写进「同一规则的其他地方」并说明原因。
+   - 创建工单：`gh issue create --repo <owner/name> --title "<标题>" --body-file <正文文件> --label ready-for-agent`
+   - 过工单闸：`python3 <skill-dir>/scripts/ticket-gate.py --repo <owner/name> --issue <新单号>`，输出里有 `missing:` 或 `bad-line:` 就改正文再重跑。
+
 **删除前先问。** Owner 说某样东西「不用了」「先不用」时，默认只做到「不再报错、不再默认选它」。要删代码、删配置、删文档、或通知别的项目删条款之前，先问清是「不再用」还是「暂时不用」，并在问题里列出会删掉的东西；这一条按 `SKILL.md` Rules 的 `Always ask the user before` 清单执行。问过并得到「不再用」之后，把 Owner 的原话记进本机的 `requests.json`，删除单的 `来源：` 只写它的编号 `R<编号>`。修报错、清理确认没人引用的死配置不受此限。
 
 ## Work split defects

@@ -178,6 +178,8 @@ When `SCOPE=conflict-only` is supplied in the prompt parameters:
    `REVIEW PASS <head>` or `REVIEW FAIL <head>` (首行格式仍是 `REVIEW PASS|FAIL <head>`).
    Follow all other reporting rules in `Final action`.
 
+**Waiting for CI / 等 CI：** Stop as soon as you post your final comment—do not stay behind to wait for CI; the relay monitors pre-merge checks and handles failures（交完最后一条留言就停，不等 CI，CI 由接力盯，红了接力会处理）。Only when `交付设定` or the project supplement requires observing CI results, wait with a single foreground blocking command carrying `--interval 120`: `gh pr checks <PR> --watch --interval 120`. Never leave `gh run watch` without `--interval` running in the background, and never write a polling loop of `gh run view` or `gh pr checks` sleeping less than 60 seconds（不在后台挂不带 `--interval` 的 `gh run watch`，不写 sleep 短于 60 秒的 `gh run view`、`gh pr checks` 查询循环）。
+
 ## Final action
 
 Before posting the verdict comment, clean up what this round started: stop every

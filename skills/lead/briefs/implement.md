@@ -123,6 +123,8 @@ The PR (in its description or a comment) must include a section of check results
 followed by that command's final result line (for example `Ran 812 tests ... OK`). `<target sha>` is the commit on `origin/<TARGET>` the candidate last merged or was based on (PR 上必须有一段固定格式的检查结果，每条一行：`CHECK <exit code> <head sha> <target sha> <command>`，后跟该命令最后结果行；`<target sha>` 为实现者最后一次合入或基于的 `origin/<TARGET>` 提交).
 Do not merge the pull request.
 
+**Waiting for CI / 等 CI：** Stop as soon as you post your final comment—do not stay behind to wait for CI; the relay monitors pre-merge checks and handles failures（交完最后一条留言就停，不等 CI，CI 由接力盯，红了接力会处理）。Only when `交付设定` or the project supplement requires observing CI results, wait with a single foreground blocking command carrying `--interval 120`: `gh pr checks <PR> --watch --interval 120`. Never leave `gh run watch` without `--interval` running in the background, and never write a polling loop of `gh run view` or `gh pr checks` sleeping less than 60 seconds（不在后台挂不带 `--interval` 的 `gh run watch`，不写 sleep 短于 60 秒的 `gh run view`、`gh pr checks` 查询循环）。
+
 ## Final action
 
 Before posting the final comment, clean up what this round started: stop every
