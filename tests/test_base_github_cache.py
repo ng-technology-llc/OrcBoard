@@ -851,6 +851,38 @@ class CommentsTest(CacheCase):
             self.assertEqual(len(self.github.comments("issue", 7, repo=REPO)), 3)
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""), "留言正文不打印、不记日志")
 
+    def test_unknown_kind_is_invalid_and_starts_nothing(self):
+        for kind in ("x", "pr", ""):
+            with self.subTest(kind=kind), self.raises("invalid"):
+                self.github.comments(kind, 1, repo=REPO)
+        self.assertEqual(fg.calls(self.state), [], "kind 不支持：不起 gh")
+
+    def test_comments_raise_failed_when_body_is_not_a_json_list(self):
+        for body in ("<html>oops</html>", '{"comments": []}'):
+            with self.subTest(body=body):
+                with self.path(self.answering_gh(reply_text(OK, (JSON_TYPE,), body))), self.raises("failed"):
+                    self.github.comments("issue", 7, repo=REPO)
+
+    def test_exact_100_comments_reads_empty_second_page_and_caches_both(self):
+        for index in range(1, 101):
+            fg.add_comment(self.state, 9, author="bob-demo", body=f"item {index}", created_at=1796200000 + index)
+        got = self.github.comments("issue", 9, repo=REPO)
+        self.assertEqual(len(got), 100)
+        self.assertEqual([c["body"] for c in got], [f"item {index}" for index in range(1, 101)])
+        self.assertEqual(
+            self.requests(),
+            [
+                ("repos/o/r/issues/9/comments?per_page=100&page=1", None),
+                ("repos/o/r/issues/9/comments?per_page=100&page=2", None),
+            ],
+        )
+        self.assertEqual(self.http(), [200, 200])
+
+        again = self.github.comments("issue", 9, repo=REPO)
+        self.assertEqual(again, got)
+        self.assertEqual(self.http()[2:], [304, 304])
+        self.assertEqual(fg.spent(self.state, "core"), 2)
+
 
 class CommentPagesTest(CacheCase):
     NEEDS = ("rest_get", "comments")
