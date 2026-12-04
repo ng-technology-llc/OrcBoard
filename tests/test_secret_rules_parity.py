@@ -31,6 +31,9 @@
 评审打回之后补的：名字=值多了三组要报出的样本（值里带 public、值的中间有「分隔符加 名字.名字」、名字的另外几种写法），
 反例多了三行（带引号的命令替换、带引号且名字里有数字的变量、打了星号又留着几位的值）。规则按这些修好之前，
 这三组各自的用例、走提交的两条用例和反例文件那一条不通过。
+
+第 3 轮评审之后又补的：名字=值多了两组要报出的样本（带引号的变量引用里写死了默认口令、名字结尾带分隔符），
+反例多了三行守住该放走的形状（带花括号且名字里有数字的变量、默认值为空、默认值又是带花括号的变量）。
 """
 
 import base64
@@ -149,6 +152,12 @@ PEM_FILE = ("ops/tls-notes.txt",
 TOML_FILE = ("config/service.toml",
              ("[database]", 'driver = "postgres"', "pool = 5"),
              ("timeout = 30", 'region = "eu-west-1"'))
+COMPOSE_FILE = ("deploy/docker-compose.yml",
+                ("services:", "  db:", "    image: postgres:16", "    environment:", "      POSTGRES_USER: deploy"),
+                ("      POSTGRES_DB: orcboard", "    restart: unless-stopped"))
+CPP_FILE = ("src/client.cc",
+            ("#include <string>", "", "Client::Client() {", '  region_ = "eu-west-1";'),
+            ("  retries_ = 3;", "}"))
 PROPERTIES_FILE = ("config/application.properties",
                    ("# settings the service reads at start", "storage.region=eu-west-1",
                     "storage.bucket=orcboard-demo"),
@@ -316,9 +325,46 @@ ASSIGNMENT_NAME_FORMS = (
     assigned("只有一个字母的前缀", 'const aToken = "{}";', phrase("sattel", "54"), TS_FILE),
 )
 
-# 有意留着不测的一种（领队在工单上的裁定）：名字带 public 的字段，引号里的值本身又是一段带口令的赋值。redaction.py
-# 会往引号里再看一层，gitleaks 一处命中不再往里找；要补上，名字带 public 的字段下面带地址的值都会被拦，不值。这种写法
-# 不放进样本，也不放进反例，报不报都不断言。
+# ── 第 3 轮评审之后补的两组 ──
+
+# 第四组：带引号的变量引用里写死了默认口令（脚本和 compose 文件里常见）。「值以 $ 开头」这条排除条件只许放走两种
+# 形状：整个值就是一个变量引用，或者整个值就是一段命令替换。冒号加减号、冒号加等号后面是字面量的，redaction.py
+# 第 34 条会往引号里再看一层把它改掉，要报出。名字和后半截分两段写：整行写在本文件里，规则修好以后本文件过不了
+# 仓库自己的检查。
+ASSIGNMENT_QUOTED_DEFAULTS = (
+    assigned("环境变量写法，双引号，冒号加减号", "DB_PASSWORD" + '="${DB_PASSWORD:-{}}"', phrase("giebel", "15"),
+             ENV_FILE),
+    assigned("export 加双引号", "export DB_PASSWORD" + '="${DB_PASSWORD:-{}}"', phrase("lampen", "62"), SHELL_FILE),
+    assigned("compose 文件里的环境变量，冒号，双引号", "      POSTGRES_PASSWORD" + ': "${POSTGRES_PASSWORD:-{}}"',
+             phrase("kutter", "38"), COMPOSE_FILE),
+    assigned("小写名字，冒号，单引号", "password" + ": '${DB_PASSWORD:-{}}'", phrase("mauern", "57"), YAML_FLAT),
+    assigned("JSON 字段，名字和值都带双引号", '  "api_key"' + ': "${API_KEY:-{}}",', phrase("rinnen", "21"),
+             JSON_FILE),
+    assigned("冒号加等号", "TOKEN" + '="${TOKEN:={}}"', phrase("socken", "86"), ENV_FILE),
+    assigned("默认值是一个固定的前缀加口令", "SECRET_KEY" + ': "${SECRET_KEY:-{}}"',
+             "django-insecure-" + phrase("wippen", "73"), YAML_FLAT),
+)
+
+# 默认值又是一个变量引用的，领队的裁定是以 redaction.py 第 34 条为准：它会改的就报，它不改的就不报。不带花括号的
+# （下面这一个）它会改，要报出；带花括号的、默认值为空的它不改，在反例里。
+ASSIGNMENT_VARIABLE_DEFAULTS = (
+    assigned("默认值是不带花括号的变量引用", "DB_PASSWORD" + '="${DB_PASSWORD:-{}}"', "$FALLBACK_PASSWORD",
+             SHELL_FILE),
+)
+
+# 第五组：名字结尾带分隔符（成员变量习惯在结尾加下划线的代码里常见）。redaction.py 拆词时丢掉空词，这些它都认；
+# 名字最后一个词后面允许跟分隔符。
+ASSIGNMENT_TRAILING_SEPARATOR_NAMES = (
+    assigned("成员变量 password_，等号，双引号", '  password_ = "{}";', phrase("zirkel", "91"), CPP_FILE),
+    assigned("api_key_，冒号，不带引号", "api_key_: {}", phrase("fackel", "28"), YAML_FLAT),
+    assigned("token_，等号，不带引号", "token_={}", phrase("gondel", "65"), ENV_FILE),
+    assigned("JSON 字段 client_secret_", '  "client_secret_": "{}",', phrase("kurbel", "13"), JSON_FILE),
+)
+
+# 有意留着不测的两种（领队在工单上的裁定），都不放进样本，也不放进反例，报不报都不断言。机制相同：redaction.py 会
+# 往引号里再看一层，gitleaks 一处命中不再往里找。
+# - 名字带 public 的字段，引号里的值本身又是一段带口令的赋值。要补上，名字带 public 的字段下面带地址的值都会被拦，不值。
+# - 带引号的命令替换，里面又写着口令。整个值就是一段命令替换的，裁定点名放走。
 
 # 可以不报的那一种，理由照抄工单：代码里把一个变量赋给另一个变量，redaction.py 也会改掉，放进提交前的检查会误拦。
 # 这两行不断言报不报，只放进「每条排除条件都有对应用例」那条用例的文件里。分段拼：本文件里没有整行。
@@ -508,7 +554,8 @@ SAMPLE_TABLE = (
     )),
     Row(34, "名字=值（值是普通口令）", rule=NEW_RULES[34],
         samples=(*ASSIGNMENT_FORMS, *ASSIGNMENT_WORD_VALUES, *ASSIGNMENT_SHAPED_VALUES, *ASSIGNMENT_PUBLIC_VALUES,
-                 *ASSIGNMENT_DOTTED_VALUES, *ASSIGNMENT_NAME_FORMS)),
+                 *ASSIGNMENT_DOTTED_VALUES, *ASSIGNMENT_NAME_FORMS, *ASSIGNMENT_QUOTED_DEFAULTS,
+                 *ASSIGNMENT_VARIABLE_DEFAULTS, *ASSIGNMENT_TRAILING_SEPARATOR_NAMES)),
     Row(35, "文末被截断的钥匙", not_aligned=_NOT_ALIGNED_CUT, samples=(
         one("半截令牌", "preview ends with gh" + "p_" + fake("cut", 10), fake("cut", 10)),
     )),
@@ -565,6 +612,8 @@ def sample_path(row, sample):
 # 评审打回之后补的三行（变量名里有数字的 $ 变量、命令替换、打了星号又留着四位数字）分两段写：规则补上对应的排除条件
 # 之前，整行写在本文件里会被仓库自己的检查拦下。gitleaks 默认规则自带的全局条件只管纯字母的 $VAR 和一整串星号，
 # 这三种它不管。
+# 第 3 轮评审之后补的三行守的是「值以 $ 开头」那条排除条件该放走的形状：带花括号且名字里有数字的变量（整个值就是
+# 一个变量引用）、默认值为空、默认值又是带花括号的变量（后两种 redaction.py 第 34 条不改）。同样分两段写。
 
 COUNTER_EXAMPLES = (
     ("开头的普通文字", "# settings the deploy script reads"),
@@ -588,6 +637,9 @@ COUNTER_EXAMPLES = (
     ("值是带引号的 $ 变量", 'export DB_PASSWORD="$DB_PASSWORD"'),
     ("值是带引号的 $ 变量，变量名里有数字", "REPLICA_PASSWORD" + '="$DB_PASSWORD_1"'),
     ("值是带引号的命令替换", "export DB_PASSWORD" + '="$(cat /run/secrets/db_password)"'),
+    ("值是带引号、带花括号的 $ 变量，变量名里有数字", "REPLICA_PASSWORD" + '="${DB_PASSWORD_2}"'),
+    ("带引号的变量引用，默认值为空", "DB_PASSWORD" + '="${DB_PASSWORD:-}"'),
+    ("带引号的变量引用，默认值又是带花括号的变量", "DB_PASSWORD" + '="${DB_PASSWORD:-${FALLBACK_PASSWORD}}"'),
     ("值是带引号的 {{ }} 变量", 'password: "{{ vault_db_password }}"'),
     ("值是带引号的占位符", 'secret_key: "<your-secret-key>"'),
     ("值已经打了星号", "password: ********"),
@@ -1167,6 +1219,32 @@ class RealGitleaksTreeTest(RealGitleaksTestCase):
         self.assertEqual(len(chosen), 10)
         self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
 
+    def test_quoted_variable_references_with_a_literal_default_are_reported(self):
+        """第 3 轮评审之后补。验收：名字=值只许窄到「值是纯字母的单词」。「值以 $ 开头」这条排除条件只许放走整个值
+        就是一个变量引用、或者整个值就是一段命令替换的；带引号的变量引用里写死了默认口令（冒号加减号、冒号加等号后面
+        是字面量）的 7 种写法，redaction.py 第 34 条都会改，都要报出。"""
+        row = SAMPLE_TABLE[ALIGNED - 1]
+        chosen = [(row, sample) for sample in ASSIGNMENT_QUOTED_DEFAULTS]
+        self.assertEqual(len(chosen), 7)
+        self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
+
+    def test_quoted_variable_reference_defaulting_to_a_bare_variable_is_reported(self):
+        """第 3 轮评审之后补。默认值又是一个变量引用的，以 redaction.py 第 34 条为准：它会改的就报。默认值是不带
+        花括号的变量引用时它会改（SampleTableTest 核对），要报出；它不改的两种（默认值为空、默认值是带花括号的变量）
+        在反例文件里。"""
+        row = SAMPLE_TABLE[ALIGNED - 1]
+        chosen = [(row, sample) for sample in ASSIGNMENT_VARIABLE_DEFAULTS]
+        self.assertEqual(len(chosen), 1)
+        self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
+
+    def test_assignment_names_that_end_in_a_separator_are_reported(self):
+        """第 3 轮评审之后补。验收：名字=值按名字的收窄不行。名字最后一个词后面跟着分隔符的（password_、api_key_、
+        token_、client_secret_），redaction.py 拆词时丢掉空词，都认；4 种写法都要报出。"""
+        row = SAMPLE_TABLE[ALIGNED - 1]
+        chosen = [(row, sample) for sample in ASSIGNMENT_TRAILING_SEPARATOR_NAMES]
+        self.assertEqual(len(chosen), 4)
+        self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
+
     def test_three_kinds_of_address_with_a_password_are_each_reported(self):
         """验收：地址里夹着的密码也是一组。数据库的（postgres://）、https:// 的、redis:// 的各一个，都要报出。"""
         row = SAMPLE_TABLE[20]
@@ -1179,7 +1257,9 @@ class RealGitleaksTreeTest(RealGitleaksTestCase):
         文字）；整份文件不被报，退出 0。有工单列的那几条（从环境变量或参数取值、引用变量、空值、占位符、没有密码的地址、
         普通句子里的 Basic 和 Bearer、两条跨行的），再加 redaction.py 当作「指向别处」的每种值的形状和「只是提到密钥」
         的名字：「要做的事」第 4 条说的排除条件，每条在这里都有一条对应的反例。评审打回之后补了三行，redaction.py 都
-        不改、脚本和配置里常见：带引号的命令替换、带引号且变量名里有数字的 $ 变量、打了星号又留着四位数字的值。"""
+        不改、脚本和配置里常见：带引号的命令替换、带引号且变量名里有数字的 $ 变量、打了星号又留着四位数字的值。
+        第 3 轮评审之后又补三行，守住「值以 $ 开头」那条排除条件该放走的形状：带花括号且名字里有数字的变量、默认值
+        为空、默认值又是带花括号的变量。"""
         self.assertGreaterEqual(len(COUNTER_EXAMPLES), 12)
         res = self.tree_scan({COUNTER_FILE: counter_text()})
         output = res.stdout + res.stderr
