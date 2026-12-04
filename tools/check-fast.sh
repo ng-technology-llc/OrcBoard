@@ -39,19 +39,25 @@ else
 fi
 LEAD_TESTS=""
 LEAD_WHOLE=""
+add_lead_test() {
+  case " $LEAD_TESTS " in
+    *" $1 "*) ;;
+    *) LEAD_TESTS="$LEAD_TESTS $1" ;;
+  esac
+}
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case "$f" in
     skills/lead/scripts/*.py)
       stem=$(basename "$f" .py)
       if [ -f "tests/lead/test_lead_$stem.py" ]; then
-        LEAD_TESTS="$LEAD_TESTS tests/lead/test_lead_$stem.py"
+        add_lead_test "tests/lead/test_lead_$stem.py"
       else
         LEAD_WHOLE=yes
       fi
       ;;
     tests/lead/test_*.py)
-      if [ -f "$f" ]; then LEAD_TESTS="$LEAD_TESTS $f"; fi
+      if [ -f "$f" ]; then add_lead_test "$f"; fi
       ;;
     skills/lead/*|tests/lead/*)
       LEAD_WHOLE=yes

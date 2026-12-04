@@ -198,14 +198,19 @@ Optional keys may follow:
   `required`, every worker tab, relay tab and successor-lead tab opens with
   `LEAD_PRIVACY=required` and `PATH=<skill-dir>/scripts/shim:<原 PATH>`, and the
   relay's own commands run with the same environment, so `gh` and `git push` go
-  through the shim. If `<skill-dir>/scripts/shim` does not exist, dispatch, relay
-  and successor all refuse. An open tab keeps the environment it started with:
+  through the shim. If `<skill-dir>/scripts/shim` does not exist, or lacks an
+  executable `gh` or `git` file, dispatch, relay and successor all refuse. An
+  open tab keeps the environment it started with:
   after changing this key, restart running relays with `roles.py relay-restart`
   and reopen running workers. `ticket-gate.py` also scans the title and body of
   every open `ready-for-agent` ticket with `privacy_scan.py text`: each class found
   prints `missing: #n 隐私 <类别>` (never the value) and keeps the ticket out of
   `startable:`. A scan without a verdict (exit 2, for example no name list on this
   machine) stops the gate with `error: 隐私扫描没有结果，不放行：…` and exit 2.
+  This switch also governs `--new` and `--wait-new` (masking the title as `***`
+  with `隐私=<类别>` or `隐私=没有结论` and omitting the issue from
+  `gate-seen.json`); when a scan there has no verdict, the remaining issues are
+  still processed normally before exiting with 2.
 - `privacy_since`: ISO time, read only when `privacy` is `required`; a time without
   an offset is UTC. Tickets created before it are not scanned; tickets created at
   or after it are. It is for a repository whose old open tickets still quote the
