@@ -1909,12 +1909,9 @@ def record_agent_quota(
 
 def herdr_agent_present(name: str) -> bool:
     try:
-        proc = subprocess.run(
-            ["herdr", "agent", "get", name], text=True, capture_output=True
-        )
-    except OSError:
+        return terminal.get(name) is not None
+    except terminal.TerminalError:
         return False
-    return proc.returncode == 0
 
 
 def stop_stuck_agent(name: str) -> None:
@@ -1923,12 +1920,8 @@ def stop_stuck_agent(name: str) -> None:
         if not herdr_agent_present(name):
             return
         try:
-            subprocess.run(
-                ["herdr", "agent", "send-keys", name, "ctrl+c"],
-                text=True,
-                capture_output=True,
-            )
-        except OSError:
+            terminal.press(name, "ctrl+c")
+        except terminal.TerminalError:
             return
         if not herdr_agent_present(name):
             return
@@ -2961,42 +2954,20 @@ def cwd_is_git_main_or_worktree(cwd: str) -> bool:
 
 def read_pane_text(pane: str, source: str = "visible") -> str | None:
     try:
-        pane_proc = subprocess.run(
-            ["herdr", "pane", "read", pane, "--source", source],
-            text=True,
-            capture_output=True,
-        )
-    except OSError:
+        return terminal.read(pane, source=source)
+    except terminal.TerminalError:
         return None
-    if pane_proc.returncode != 0:
-        return None
-    return pane_proc.stdout
 
 
 def read_pane_cwd(pane: str) -> str | None:
-    """Read a pane's working directory via `herdr pane get`."""
+    """Read a pane's working directory."""
     try:
-        proc = subprocess.run(
-            ["herdr", "pane", "get", pane],
-            text=True,
-            capture_output=True,
-        )
-    except OSError:
+        info = terminal.get(pane)
+    except terminal.TerminalError:
         return None
-    if proc.returncode != 0:
+    if info is None:
         return None
-    try:
-        data = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    result = data.get("result")
-    pane_info = result.get("pane") if isinstance(result, dict) else data.get("pane")
-    if not isinstance(pane_info, dict):
-        return None
-    for key in ("cwd", "foreground_cwd"):
-        value = pane_info.get(key)
+    for value in (info.pane_cwd, info.cwd):
         if isinstance(value, str) and value.strip():
             return value
     return None
@@ -3026,11 +2997,18 @@ def prepare_agy_swap_pane(pane: str, worker_name: str) -> str | None:
     return None
 
 
-def trusted_idle_wait_cmd(name: str) -> list[str]:
-    return [
-        "herdr", "agent", "wait", name,
-        "--until", "idle", "--timeout", "60000",
-    ]
+def _wait_for_idle(name: str) -> tuple[str | None, terminal.TerminalError | None]:
+    try:
+        return terminal.wait_status(name, until=("idle",), timeout=60), None
+    except terminal.TerminalError as error:
+        return None, error
+
+
+def _wait_status_is(name: str, expected: str, *, timeout: float) -> bool:
+    try:
+        return terminal.wait_status(name, until=(expected,), timeout=timeout) == expected
+    except terminal.TerminalError:
+        return False
 
 
 # A startup may chain several dialogs (a new worktree's folder trust, then the
@@ -3084,14 +3062,6 @@ def wait_for_dialog_cleared(pane: str, key: str) -> str | None:
     return text
 
 
-def idle_wait_proc(name: str) -> subprocess.CompletedProcess[str]:
-    wait_cmd = trusted_idle_wait_cmd(name)
-    try:
-        return subprocess.run(wait_cmd, text=True, capture_output=True)
-    except OSError as error:
-        return subprocess.CompletedProcess(wait_cmd, 1, "", str(error))
-
-
 def answer_startup_dialogs(
     name: str,
     pane: str,
@@ -3131,21 +3101,17 @@ def answer_startup_dialogs(
         if not answered:
             return False, text or "", detail
 
-        wait_proc = idle_wait_proc(name)
-        output = wait_proc.stderr + wait_proc.stdout
-        if wait_proc.returncode != 0 and "agent_not_found" in output:
+        status, wait_error = _wait_for_idle(name)
+        if wait_error is not None and wait_error.code == "agent_not_found":
             # A Herdr that drops the name: start once more, then wait.
             try:
                 terminal.start_agent(pane, name=name, kind=kind, argv=launch_args)
             except terminal.TerminalError as error:
                 return False, text or "", _format_terminal_error(error)
-            wait_proc = idle_wait_proc(name)
-        if wait_proc.returncode == 0:
+            status, wait_error = _wait_for_idle(name)
+        if wait_error is None and status == "idle":
             return True, text or "", ""
-        detail = (
-            (wait_proc.stderr + wait_proc.stdout).strip()
-            or f"exit code {wait_proc.returncode}"
-        )
+        detail = _format_terminal_error(wait_error) if wait_error is not None else "timeout"
         retry_text = read_pane_text(pane)
         next_key = dialog_key(retry_text)
         if not next_key or next_key in answered:
@@ -3368,14 +3334,8 @@ def close_codex_hooks_review(name: str, pane: str, pane_text: str | None) -> str
         if find_codex_hooks_review(text) is None:
             return None
         try:
-            keys_proc = subprocess.run(
-                ["herdr", "agent", "send-keys", name, "esc"],
-                text=True,
-                capture_output=True,
-            )
-        except OSError:
-            return "esc did not close the dialog"
-        if keys_proc.returncode != 0:
+            terminal.press(name, "esc")
+        except terminal.TerminalError:
             return "esc did not close the dialog"
         deadline = time.monotonic() + codex_hooks_seconds(
             CODEX_HOOKS_CLOSE_ENV, CODEX_HOOKS_CLOSE_SECONDS
@@ -3390,19 +3350,12 @@ def close_codex_hooks_review(name: str, pane: str, pane_text: str | None) -> str
     return "esc did not close the dialog"
 
 
-def resend_codex_prompt(
-    name: str, pane: str, prompt: str, prompt_cmd: list[str], wait_cmd: list[str]
-) -> str | None:
+def resend_codex_prompt(name: str, pane: str, prompt: str) -> str | None:
     """Send the prompt again after the dialog closed; confirm it reached the screen."""
     rejected = "prompt not accepted after closing the dialog"
     try:
-        prompt_proc = subprocess.run(prompt_cmd, text=True, capture_output=True)
-        if prompt_proc.returncode != 0:
-            return rejected
-        wait_proc = subprocess.run(wait_cmd, text=True, capture_output=True)
-    except OSError:
-        return rejected
-    if wait_proc.returncode != 0:
+        terminal.send(name, prompt, confirm=True, timeout=60)
+    except terminal.TerminalError:
         return rejected
     recent = read_pane_text(pane, source="recent")
     if recent is None or find_codex_hooks_review(recent) is not None:
@@ -4690,27 +4643,16 @@ def _dispatch_worker_impl(
             if reason is not None:
                 return fail_codex_hooks(pane, created_tab_info, reason)
 
-    prompt_cmd = ["herdr", "agent", "prompt", name, prompt]
     try:
-        prompt_proc = subprocess.run(prompt_cmd, text=True, capture_output=True)
-    except OSError as error:
+        terminal.send(name, prompt)
+    except terminal.TerminalError as error:
         print(f"failed: {error}")
         return 4
 
-    if prompt_proc.returncode != 0:
-        detail = prompt_proc.stderr.strip() or prompt_proc.stdout.strip() or f"exit code {prompt_proc.returncode}"
-        print(f"failed: {detail}")
-        return 4
-
-    wait_cmd = ["herdr", "agent", "wait", name, "--until", "working", "--timeout", "60000"]
-    try:
-        wait_proc = subprocess.run(wait_cmd, text=True, capture_output=True)
-    except OSError as error:
-        print(f"failed: {error}")
-        return 4
+    working = _wait_status_is(name, "working", timeout=60)
 
     codex_resent = False
-    if wait_proc.returncode != 0 and kind == "codex":
+    if not working and kind == "codex":
         # The retry below would type the prompt onto the dialog; close it first.
         retry_text = read_pane_text(pane)
         if find_codex_hooks_review(retry_text) is not None:
@@ -4718,46 +4660,24 @@ def _dispatch_worker_impl(
             codex_resent = True
             reason = close_codex_hooks_review(name, pane, retry_text)
             if reason is None:
-                reason = resend_codex_prompt(name, pane, prompt, prompt_cmd, wait_cmd)
+                reason = resend_codex_prompt(name, pane, prompt)
             if reason is not None:
                 return fail_codex_hooks(pane, created_tab_info, reason)
-            wait_proc = subprocess.CompletedProcess(wait_cmd, 0)
+            working = True
 
-    if wait_proc.returncode != 0:
+    if not working:
         try:
-            prompt_proc = subprocess.run(prompt_cmd, text=True, capture_output=True)
-        except OSError as error:
+            terminal.send(name, prompt)
+        except terminal.TerminalError as error:
             print(f"failed: {error}")
             return 4
 
-        if prompt_proc.returncode != 0:
-            detail = prompt_proc.stderr.strip() or prompt_proc.stdout.strip() or f"exit code {prompt_proc.returncode}"
-            print(f"failed: {detail}")
-            return 4
-
-        try:
-            wait_proc = subprocess.run(wait_cmd, text=True, capture_output=True)
-        except OSError as error:
-            print(f"failed: {error}")
-            return 4
-
-        if wait_proc.returncode != 0:
+        if not _wait_status_is(name, "working", timeout=60):
             print("failed: not working")
             return 4
 
-    wait_done_cmd = [
-        "herdr", "agent", "wait", name, "--until", "done", "--timeout", "15000"
-    ]
     while True:
-        try:
-            wait_done_proc = subprocess.run(
-                wait_done_cmd, text=True, capture_output=True
-            )
-        except OSError as error:
-            print(f"failed: {error}")
-            return 4
-
-        worker_ended_early = (wait_done_proc.returncode == 0)
+        worker_ended_early = _wait_status_is(name, "done", timeout=15)
 
         pane_text = None
         if worker_ended_early or kind in ("agy", "codex"):
@@ -4771,7 +4691,7 @@ def _dispatch_worker_impl(
         options.codex_hooks_seen = True
         reason = close_codex_hooks_review(name, pane, pane_text)
         if reason is None:
-            reason = resend_codex_prompt(name, pane, prompt, prompt_cmd, wait_cmd)
+            reason = resend_codex_prompt(name, pane, prompt)
         if reason is not None:
             return fail_codex_hooks(pane, created_tab_info, reason)
 
@@ -6019,7 +5939,6 @@ WORKER_WAITING_ROLES: dict[str, tuple[str, ...]] = {
     "waiting_fixer": ("fixer", "implement"),
     "waiting_merge_main": ("merge-main",),
 }
-WORKER_PROMPT_TIMEOUT_SECONDS = 30
 
 
 def _wake_stamp_key(stamp: str) -> tuple[datetime, str]:
@@ -6088,23 +6007,10 @@ def prompt_blocked_worker_after_restart(
         print(f"worker-not-prompted: {worker_name} 不是本接力派的工人")
         return
     try:
-        proc = subprocess.run(
-            ["herdr", "agent", "prompt", worker_name, BLOCKED_RULING_PROMPT],
-            text=True,
-            capture_output=True,
-            timeout=WORKER_PROMPT_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        reason = " ".join(str(error).split()) or error.__class__.__name__
+        terminal.send(worker_name, BLOCKED_RULING_PROMPT)
+    except terminal.TerminalError as err:
+        reason = " ".join(str(err).split()) or err.__class__.__name__
         print(f"worker-not-prompted: {worker_name} {reason}")
-        return
-    if proc.returncode != 0:
-        detail = (
-            " ".join((proc.stderr or "").split())
-            or " ".join((proc.stdout or "").split())
-            or f"exit code {proc.returncode}"
-        )
-        print(f"worker-not-prompted: {worker_name} {detail}")
 
 
 def command_relay_restart(options: argparse.Namespace) -> int:
