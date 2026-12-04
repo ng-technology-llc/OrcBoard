@@ -99,6 +99,18 @@ class SeatCase(SeatWorld):
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(done.out.splitlines(), ["taken: w2:p5 w2 lead-other"])
 
+    def test_1b2_check_free_when_seat_session_is_stale(self):
+        """`cmd_check`：记录的窗格上那个 AI 已换了会话编号（旧领队重开过），位子就不算占着。
+
+        `w2:p5` 目录在项目外，名字虽以 `lead-` 开头也不该被报成 `possible:`（`check` 只认目录在项目下的）。
+        """
+        fh.add_pane(self.herdr, "w2:p5", tab="w2:t1", cwd=self.elsewhere)
+        fh.add_agent(self.herdr, "w2:p5", name="lead-other", session="s-8")
+        self.seat_file.write_text(json.dumps({"pane_id": "w2:p5", "agent_session": "s-9"}), encoding="utf-8")
+        done = self.seat("check", env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(done.out.splitlines(), ["free"])
+
     def test_1c_check_possible_lead_under_the_project(self):
         """`cmd_check`：没有位子记录时，别的工作区里目录在项目下、名字以 `lead-` 开头的 AI 报成 `possible:`。"""
         fh.add_pane(self.herdr, "w2:p6", tab="w2:t1", cwd=self.project)
@@ -122,7 +134,15 @@ class SeatCase(SeatWorld):
         )
         pinned = [line for line in done.err.splitlines() if line.startswith("label: pinned w1 ")]
         self.assertEqual(len(pinned), 1, done.err)
-        self.assertEqual(self.workspace_label("w1"), pinned[0][len("label: pinned w1 "):])
+        self.assertEqual(pinned[0], "label: pinned w1 demo")
+        # 夹具里 w1 的标签本来就是 demo：只看标签证明不了钉过，要看假 herdr 确实收到了对 w1 的改名。
+        renames = [
+            {key: r.get(key) for key in ("workspace", "label")}
+            for r in fh.load(self.herdr)["records"]
+            if r["action"] == "rename" and r.get("workspace")
+        ]
+        self.assertEqual(renames, [{"workspace": "w1", "label": "demo"}])
+        self.assertEqual(self.workspace_label("w1"), "demo")
 
     def test_2c_claim_without_pane_id_refuses(self):
         """`cmd_claim`：没有 `HERDR_PANE_ID` 不占，不写 `seat.json`。"""
@@ -139,12 +159,18 @@ class SeatCase(SeatWorld):
         done = self.seat("mine", env=ME)
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(done.out.splitlines()[:1], ["mine"])
+        # 名字已经以 lead- 开头：不改名，标准错误里没有 renamed:。
+        self.assertEqual(self.agent_name("w1:p1"), "lead-demo")
+        self.assertEqual([line for line in done.err.splitlines() if line.startswith("renamed:")], [])
 
     def test_3b_mine_other_pane_is_lost(self):
-        """`cmd_mine`：换一个窗格（那里另有一个 AI）就不是我的。"""
+        """`cmd_mine`：换一个窗格（那里另有一个 AI）就不是我的。
+
+        那个 AI 的会话编号故意也是 `s-1`：这一遍只有窗格不同，单靠会话编号判不出来。
+        """
         self.claim()
         fh.add_pane(self.herdr, "w1:p2", tab="w1:t1", cwd=self.project)
-        fh.add_agent(self.herdr, "w1:p2", name="orc-x1", session="s-2")
+        fh.add_agent(self.herdr, "w1:p2", name="orc-x1", session="s-1")
         done = self.seat("mine", env={"HERDR_PANE_ID": "w1:p2", "HERDR_WORKSPACE_ID": "w1"})
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(done.out.splitlines()[:1], ["lost: w1:p1"])
