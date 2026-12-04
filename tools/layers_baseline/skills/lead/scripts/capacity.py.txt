@@ -1,2 +1,0 @@
-skills/lead/scripts/capacity.py -> run herdr | 次数：1 | 清零：B16 | 容量检查查询在跑代理起 herdr
-skills/lead/scripts/capacity.py -> run gh | 次数：1 | 清零：B16 | 容量检查查询接口限额起 gh

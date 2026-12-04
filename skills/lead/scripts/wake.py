@@ -18,6 +18,8 @@ from typing import Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
 import owed  # noqa: E402
 SKILL_DIR = SCRIPT_DIR.parent
 ROLES_SCRIPT = SCRIPT_DIR / "roles.py"
@@ -145,18 +147,12 @@ def prefixed_workers(prefix: str) -> tuple[list[str], list[str]]:
     Mirrors the filter in watch.py: with HERDR_WORKSPACE_ID set, only that
     workspace's agents count.
     """
-    result = run_command(["herdr", "agent", "list"])
-    error = command_error("watch herdr", result)
-    if error:
-        return [], [error]
     try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return [], ["error: watch herdr agent list did not print JSON"]
-    if isinstance(data, dict):
-        inner = data.get("result")
-        data = inner if isinstance(inner, dict) else data
-        data = data.get("agents", [])
+        snap = terminal.snapshot()
+    except terminal.TerminalError as exc:
+        raw = str(exc).strip() or "failed"
+        return [], [f"error: watch herdr {raw.splitlines()[0].strip()}"]
+    data = snap.get("agents", []) if isinstance(snap, dict) else None
     if not isinstance(data, list):
         return [], ["error: watch herdr agent list did not print JSON"]
     workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
