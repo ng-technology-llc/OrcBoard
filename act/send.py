@@ -6,15 +6,17 @@ import secrets
 import time
 from datetime import datetime, timezone
 
-from act import answer_remote, outbox, verify
+from act import answer_remote, outbox, sendlog, verify
 from act.errors import AnswerConflict, AnswerStale, HeldGone, SendRefused
+from common.remote_ids import REMOTE_PANE_ID
 from common.timefmt import _parse_ts
 from domain.ask_cards import file_answer_cards, resolve_lead_dialog
 from domain.asks import ask_id, request_recommendation
 from domain import question_text
 from domain.remote import outbox_project, send_refusal
-import herdr
 import infer
+from orc.base import terminal
+from orc.base.terminal import TerminalError
 import lead_questions
 import screen_dialog
 import store.state
@@ -52,19 +54,19 @@ def _answer_label(ask, number):
 
 def type_text(pane, text):
     """Type one message into the pane's prompt. The outbox calls this; no other module may call Herdr's prompt."""
-    herdr.prompt(pane, text)
+    sendlog.prompt(pane, text)
 
 
 
 def press_key(pane, key):
     """Press one digit key in the pane. The outbox calls this; no other module may call Herdr's send_keys."""
-    herdr.send_keys(pane, key)
+    sendlog.send_keys(pane, key)
 
 
 
 def press_escape(pane):
     """Press Esc in the pane for bottom usage-limit dialogs. The outbox calls this; no other module may call Herdr's send_keys."""
-    herdr.send_keys(pane, "esc")
+    sendlog.send_keys(pane, "esc")
 
 
 
@@ -82,9 +84,9 @@ class SendActions:
         text = body.get("text")
         reader = None  # a local reply reads no screen tail (unchanged); a remote one does
         with self.lock:
-            if isinstance(pane, str) and herdr.REMOTE_PANE_ID.match(pane):
+            if isinstance(pane, str) and REMOTE_PANE_ID.match(pane):
                 refused = send_refusal(pane, self.machines_snapshot())
-                project, reader = outbox_project(pane, self.board), herdr.read
+                project, reader = outbox_project(pane, self.board), sendlog.read_screen
             else:
                 snap = self.snap or {}
                 agent = next((a for a in snap.get("agents", []) if a.get("pane_id") == pane), None)
@@ -93,15 +95,18 @@ class SendActions:
                 project = (agent or {}).get("workspace_id", "")
         if refused:
             raise SendRefused(refused)
-        item = outbox.send_now(
-            {
-                "id": body.get("item_id") if isinstance(body.get("item_id"), str) and body.get("item_id") else None,
-                "project": project, "pane": pane, "kind": "chat",
-                "text": text, "source": "/api/reply",
-            },
-            poller=self,
-            reader=reader,
-        )
+        try:
+            item = outbox.send_now(
+                {
+                    "id": body.get("item_id") if isinstance(body.get("item_id"), str) and body.get("item_id") else None,
+                    "project": project, "pane": pane, "kind": "chat",
+                    "text": text, "source": "/api/reply",
+                },
+                poller=self,
+                reader=reader,
+            )
+        except TerminalError as e:  # the web layer answers 400 for a ValueError; same status and words for the page
+            raise ValueError(str(e)) from e
         if (item or {}).get("status") != "delivered":
             return
         explicit = question_text._OWNER_ANSWER.match(str(text or ""))
@@ -153,8 +158,8 @@ class SendActions:
             text = text.strip()
             if text.startswith(OLD_CHAT_OPENING):
                 text = text[len(OLD_CHAT_OPENING):].strip()
-            if len(text) > herdr.MAX_PROMPT:
-                raise ValueError(f"超过 {herdr.MAX_PROMPT} 字，未截断")
+            if len(text) > sendlog.MAX_PROMPT:
+                raise ValueError(f"超过 {sendlog.MAX_PROMPT} 字，未截断")
         with self.lock:
             snap = self.snap or {}
             agent = next((a for a in snap.get("agents", []) if a.get("pane_id") == pane), None)
@@ -632,7 +637,7 @@ class SendActions:
             return
         if isinstance(body.get("tool_id"), str) and body["tool_id"].startswith("hook:"):
             return self._answer_hook_dialog(body)
-        if isinstance(body.get("pane"), str) and herdr.REMOTE_PANE_ID.match(body["pane"]):
+        if isinstance(body.get("pane"), str) and REMOTE_PANE_ID.match(body["pane"]):
             return answer_remote.answer_dialog(self, body)
         with self.lock:
             pane = body.get("pane")
@@ -660,8 +665,8 @@ class SendActions:
         screen_tool = isinstance(tool_id, str) and tool_id.startswith("screen:")
         if screen_tool:
             try:
-                fresh_screen = screen_dialog.parse(herdr.read(pane, "visible"))
-            except herdr.HerdrError:
+                fresh_screen = screen_dialog.parse(terminal.read(pane, source="visible"))
+            except TerminalError:
                 fresh_screen = None
         else:
             # facts refreshes every WATCH_SECONDS; re-read now so a question the Owner
