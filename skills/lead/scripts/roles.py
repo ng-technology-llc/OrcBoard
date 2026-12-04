@@ -5228,6 +5228,15 @@ def command_set(options: argparse.Namespace) -> int:
         return 0
 
 
+def can_reset_role(
+    role: str, base_roles: dict[str, Any], local_roles: Any
+) -> bool:
+    """Whether `role` can be targeted by a reset (present in default or local roles)."""
+    return role in base_roles or (
+        isinstance(local_roles, dict) and role in local_roles
+    )
+
+
 def command_reset(options: argparse.Namespace) -> int:
     local_path = get_local_table_path()
     with local_table_write_lock(getattr(options, "expect_sha256", None)):
@@ -5237,10 +5246,12 @@ def command_reset(options: argparse.Namespace) -> int:
             return 0
 
         base_table, _ = read_valid_base_table(options.table)
-        if options.role not in base_table.get("roles", {}):
+        local_data = read_editable_local(local_path)
+        if not can_reset_role(
+            options.role, base_table.get("roles", {}), local_data.get("roles")
+        ):
             print(f"unknown role {options.role!r}", file=sys.stderr)
             return 2
-        local_data = read_editable_local(local_path)
         reset_role_override(local_data, options.role)
         validate_merged_candidate(base_table, local_data, options.table)
         save_and_snapshot_local(local_path, local_data, options.command_text)
@@ -5252,7 +5263,11 @@ APPLY_MAX_CHANGES = 40
 APPLY_FIELD_KEYS = ("agent", "model", "effort", "fallback")
 
 
-def parse_apply_changes(text: str, roles: dict[str, Any]) -> list[dict[str, Any]] | str:
+def parse_apply_changes(
+    text: str,
+    roles: dict[str, Any],
+    local_roles: Any = None,
+) -> list[dict[str, Any]] | str:
     """The --changes JSON array checked item by item; a string is the reason to refuse the batch."""
     try:
         changes = json.loads(text)
@@ -5269,12 +5284,16 @@ def parse_apply_changes(text: str, roles: dict[str, Any]) -> list[dict[str, Any]
         role = item.get("role")
         if not isinstance(role, str) or not role:
             return f"{where}: needs a role"
-        if role not in roles:
+        is_reset = item.get("reset") is True and set(item) == {"role", "reset"}
+        allowed = (
+            can_reset_role(role, roles, local_roles) if is_reset else role in roles
+        )
+        if not allowed:
             return f"{where}: unknown role {role!r}"
         if role == "relay":
             return f"{where}: role 'relay' is a process and takes no agent"
         if "reset" in item:
-            if item["reset"] is not True or set(item) != {"role", "reset"}:
+            if not is_reset:
                 return f'{where}: a reset item is exactly {{"role": ..., "reset": true}}'
             continue
         extra = sorted(set(item) - {"role", "risk", *APPLY_FIELD_KEYS})
@@ -5315,14 +5334,17 @@ def command_apply(options: argparse.Namespace) -> int:
     """Several role changes as one write: one lock, one hash check, one validation, one history record."""
     base_table, _ = read_valid_base_table(options.table)
     agents = base_table.get("agents", {})
-    changes = parse_apply_changes(options.changes, base_table.get("roles", {}))
-    if isinstance(changes, str):
-        print(f"apply: {changes}", file=sys.stderr)
-        return 2
-
     local_path = get_local_table_path()
     with local_table_write_lock(options.expect_sha256):
         local_data = read_editable_local(local_path)
+        changes = parse_apply_changes(
+            options.changes,
+            base_table.get("roles", {}),
+            local_data.get("roles"),
+        )
+        if isinstance(changes, str):
+            print(f"apply: {changes}", file=sys.stderr)
+            return 2
         for item in changes:
             if item.get("reset"):
                 reset_role_override(local_data, item["role"])
