@@ -39,6 +39,7 @@ import cisignal
 import cleanup as lead_cleanup
 import roles as lead_roles
 import reruns as lead_reruns
+import stats as lead_stats
 
 SETTLE_RETRY_INTERVAL = 60.0
 SETTLE_QUIET_DEADLINE = 1800.0  # 30 minutes
@@ -684,13 +685,13 @@ def parse_review_conclusion(body: str) -> tuple[str, str | None]:
 
 
 def parse_review_fail_categories(body: str) -> list[str]:
-    """Parse FAIL category numbers from lines starting with '类别 N' (N in 1..5)."""
+    """Parse FAIL category numbers from lines starting with '类别 N' (N in 1..6)."""
     if not body:
         return []
     found: list[str] = []
     for line in body.splitlines():
         line = line.strip()
-        m = re.match(r"^(?:[-*•]\s+|\d+\.\s+)?类别\s*([1-5])(?=[：:\s]|$)", line)
+        m = re.match(r"^(?:[-*•]\s+|\d+\.\s+)?类别\s*([1-6])(?=[：:\s]|$)", line)
         if m:
             cat = m.group(1)
             if cat not in found:
@@ -4085,6 +4086,7 @@ class Relay:
             self.log("cleanup retry skipped: no main CI wait")
 
         self.record_delivery_stat(sha)
+        self.record_test_defect_stats()
         self.save_state("merged")
         # Print the single final line; a first deploy failure replaces it with its wake line
         print(final_line or f"merged: #{self.issue} PR #{pr} {sha}", flush=True)
@@ -8333,6 +8335,45 @@ class Relay:
             f"delivery:{sha}",
             arguments,
         )
+
+    def record_test_defect_stats(self) -> None:
+        res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        if res.returncode != 0:
+            self.log(f"skipping test-defect stats: gh issue view exited {res.returncode}")
+            return
+        try:
+            data = json.loads(res.stdout)
+        except Exception as exc:
+            self.log(f"skipping test-defect stats: invalid json from gh issue view ({exc})")
+            return
+        comments = data.get("comments", []) if isinstance(data, dict) else []
+        if not isinstance(comments, list):
+            return
+        valid_rules = lead_stats.load_valid_rule_numbers()
+        for comment in comments:
+            if not isinstance(comment, dict):
+                continue
+            body = comment.get("body")
+            if not isinstance(body, str) or not body.strip():
+                continue
+            first_line = _comment_first_line(comment)
+            if not re.match(r"^DONE(?:\s|$)", first_line):
+                continue
+            for raw_line in body.splitlines():
+                stripped = raw_line.strip()
+                if not lead_stats.RE_TEST_DEFECT_PREFIX.match(stripped):
+                    continue
+                parsed = lead_stats.parse_test_defect_line(stripped, valid_rules)
+                if parsed is None:
+                    self.log(f"invalid test defect line in issue #{self.issue}: {stripped}")
+                    continue
+                test_file, defect_type, cause = parsed
+                key = f"test-defect:{test_file}:{defect_type}:{cause}"
+                self.record_stat_event(
+                    "record-test-defect",
+                    key,
+                    ["--test-file", test_file, "--type", defect_type, "--cause", cause],
+                )
 
     def record_main_red_stat(self, sha: str, failure: str = "") -> None:
         arguments = ["--sha", sha]

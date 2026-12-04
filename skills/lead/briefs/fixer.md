@@ -142,6 +142,8 @@ PID 停，或 `kill $(lsof -ti tcp:<自己的端口>)`，不用 `pkill -f`；容
 
 Before pasting command output into the final comment, remove absolute paths and machine names. If the privacy scan refuses the text, rewrite it as the hint says; never look for another way to post it (回执里贴命令输出前，去掉绝对路径和机器名；被隐私扫描拦下就按提示改，不换办法绕开).
 
+When you fix a test defect (false negative, false positive, or flaky test), add one line per fixed defect in the final comment in the exact format `测试问题：<测试文件路径> <漏报|误报|不稳> <第N条|没管到>` (`漏报` = missed defect, `误报` = false alarm, `不稳` = flaky; `第N条` cites the rule number in `skills/lead/TEST-RULES.md`, or `没管到` if not covered). Write only path, type, and cause—never paste test output (每修一处测试问题，在交活留言里按固定格式写一行 `测试问题：<测试文件路径> <漏报|误报|不稳> <第N条|没管到>`，只写路径、种类、条号，不贴测试输出).
+
 Your last action is one comment on `ISSUE`. Its first line is exactly
 `DONE <head sha>` when every finding is fixed and verified or
 `BLOCKED <reason>` when stopped. Post that comment from the shell so the sha is produced by `git rev-parse` inside the posting command (e.g. `gh issue comment <n> --body "DONE $(git rev-parse HEAD) ..."`), never typed; when the body comes from a file the sha must be expanded before writing it (e.g. `sha=$(git rev-parse HEAD); printf "DONE %s\n..." "$sha" > file; gh issue comment <n> --body-file file`). After posting, read the comment back (`gh issue view <n> --comments`) and confirm its first line is `DONE` plus a 40-character hex sha equal to the PR head, reposting if not. Then give the `PR` number, each review

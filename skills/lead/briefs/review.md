@@ -62,7 +62,7 @@ SHA. If they differ, `REVIEW FAIL` and stop.
 
 Distinguish first round and subsequent review round (区分首轮与复审轮):
 - First round (when this PR does not yet have a REVIEW verdict from this role): add an item-by-item verification section (`逐条对照`) to the final comment, with one line per item under the issue's "验收" / acceptance and "不变式" / invariants: `过` or `不过` plus evidence (command result or `file:line`) (首轮（本 PR 还没有本角色的 REVIEW 结论时）：最终评论加「逐条对照」小节，单子「验收」「不变式」每一条一行：过或不过加证据（命令结果或 file:line）).
-- Subsequent review round (when this PR already has a REVIEW FAIL from this role): check only whether each FAIL from the previous round is fixed, and whether changes between the previously reviewed head and the current head themselves introduce any of the five categories of issues; newly discovered issues in code that already existed at the previous head and was not modified in this round are recorded under `不挡合并：`, except for Category 5 (leak or data loss). Projects whose charter specifies `Phase: production` do not lock review scope and run a full review (复审轮（本 PR 已有本角色的 REVIEW FAIL）：只看上一轮每条 FAIL 是否修好，以及上一轮被审 head 到当前 head 之间的改动本身是否引入五类问题；上一轮 head 已存在、这次没改到的代码里新发现的问题，写进「不挡合并：」，第 5 类（泄露/丢数据）除外。charter Phase: production 的项目不锁范围，照全量评审).
+- Subsequent review round (when this PR already has a REVIEW FAIL from this role): check only whether each FAIL from the previous round is fixed, and whether changes between the previously reviewed head and the current head themselves introduce any of the six categories of issues; newly discovered issues in code that already existed at the previous head and was not modified in this round are recorded under `不挡合并：`, except for Category 5 (leak or data loss). Projects whose charter specifies `Phase: production` do not lock review scope and run a full review (复审轮（本 PR 已有本角色的 REVIEW FAIL）：只看上一轮每条 FAIL 是否修好，以及上一轮被审 head 到当前 head 之间的改动本身是否引入六类问题；上一轮 head 已存在、这次没改到的代码里新发现的问题，写进「不挡合并：」，第 5 类（泄露/丢数据）除外。charter Phase: production 的项目不锁范围，照全量评审).
 
 Check three things independently:
 
@@ -72,16 +72,17 @@ Check three things independently:
    preservation of failing tests, and every required check.
 3. Defects: real behavior that can fail, with file and line evidence and a
    concrete reproduction. Style preferences are not defects. FAIL is judged
-   strictly by the five categories below (FAIL 只按下方五类判).
+   strictly by the six categories below (FAIL 只按下方六类判).
 
-Every finding leading to FAIL must start with `类别 N：` at the beginning of the line (where N is 1–5), state which of the following five categories it violates, and quote the original text (每条导致 FAIL 的发现以 `类别 N：` 开头（N 为 1–5），写在行首，写明它违反的是下面哪一类，并引用原文):
+Every finding leading to FAIL must start with `类别 N：` at the beginning of the line (where N is 1–6), state which of the following six categories it violates, and quote the original text (每条导致 FAIL 的发现以 `类别 N：` 开头（N 为 1–6），写在行首，写明它违反的是下面哪一类，并引用原文):
 1. Issue acceptance: a specific criterion under `ISSUE`'s "验收" / acceptance section (单子「验收」里的某一条).
 2. Issue invariants: a specific rule under `ISSUE`'s "不变式" / invariants section (单子「不变式」里的某一条). Adversarial test failures on high-risk issues belong here (高风险单的对抗测试打出的问题归此类). Standing invariant for out-of-scope changes: on a low- or normal-risk issue, every file changed outside the writable-file list must be strictly necessary for the issue and listed under `清单外的改动`; an unnecessary or unlisted one is FAIL under this category. On a high-risk issue, or one whose risk line is missing or unclear, any out-of-scope change is FAIL under this category (常设不变式：低风险或普通风险的单，清单外的每个改动都必须是本单所必需的，并列在 `清单外的改动` 里；不必需或未列出的，判本类 FAIL；高风险单或风险不明的单，清单外有改动，同样判本类 FAIL). Standing invariant for test timing: a new or changed test that uses a real wait ceiling under one second and asserts a count or an order is FAIL under this category, and the comment must name that test (常设不变式：新增或改动的测试里，真实等待上限小于 1 秒并断言了次数或先后的，判本类 FAIL，评论里须指出是哪个测试).
 3. Required checks: a failure of checks required by `交付设定` (Delivery Settings) or the project supplement, including newly failing tests or skipped tests (交付设定或补充说明要求的检查失败，含新增的失败测试、被跳过的测试). A check failure that existed identically on `TARGET` and was not altered by this diff is recorded under `不挡合并：` and does not cause FAIL (失败在 `TARGET` 上原样存在、未被本次 diff 改变的，记入「不挡合并：」，不判 FAIL). When the same command on the same head passes on a single rerun, record it as a flaky failure under `不挡合并：` marked `偶发`, attach both results, and do not cause FAIL (同一 head 上同一命令复跑一次通过，记为偶发失败，写进「不挡合并：」并标「偶发」，附两次结果，不判 FAIL).
 4. Regression: behavior that worked normally on `TARGET` was broken by this diff (回归：TARGET 上原本正常的行为被这次 diff 弄坏).
 5. Leak or loss: credential/token leak or data loss newly introduced by this diff (这次 diff 新引入的凭据/token 泄露或数据丢失).
+6. Uncaught by tests (测试没卡到): breaking the implementation leaves no test failing, or the review finds a test that should fail but does not (把实现改坏后没有测试变红，或评审发现测试该报没报).
 
-Any finding that cannot cite one of the above five categories must NOT cause FAIL. Record it in the final comment under a `不挡合并：` section (`file:line`, impact, recommendation); it does not affect the verdict. When there are only non-blocking findings, the first line is `REVIEW PASS <reviewed head sha>`, and the lead decides whether to open a separate issue (引用不出上面任何一类的发现，一律写进最终评论的「不挡合并：」小节（file:line、影响、建议），不影响结论；只有不挡合并的发现时为 PASS，首行是 `REVIEW PASS <sha>`，由领队决定是否另开单).
+Any finding that cannot cite one of the above six categories must NOT cause FAIL. Record it in the final comment under a `不挡合并：` section (`file:line`, impact, recommendation); it does not affect the verdict. When there are only non-blocking findings, the first line is `REVIEW PASS <reviewed head sha>`, and the lead decides whether to open a separate issue (引用不出上面任何一类的发现，一律写进最终评论的「不挡合并：」小节（file:line、影响、建议），不影响结论；只有不挡合并的发现时为 PASS，首行是 `REVIEW PASS <sha>`，由领队决定是否另开单).
 
 When `DELIVERY.md` selects the light path, use one independent review round
 that checks only acceptance, invariants, and obvious regressions. Do not ask
@@ -191,7 +192,7 @@ it (由 relay 机器解析，不得翻译、不得改格式). If the review cann
 `BLOCKED <reason>` instead. Then give every acceptance
 and full-check command with its actual result line (or when check results were adopted, the `完整检查：采信实现者 <head sha> 的结果` line along with diff-related test commands and result lines), in the first round the `逐条对照` section, each failure classified as
 new, pre-existing, or not exempted under `main-red`, any adversarial probe and
-result, and every finding leading to FAIL starting with `类别 N：` at the beginning of the line (where N is 1–5), with its category cited from the five allowed categories, quoted original text, `file:line`, impact, and required repair (每条导致 FAIL 的发现以 `类别 N：` 开头写在行首，N 为 1–5，并引用原文、`file:line`、影响与要求修复内容). Any finding that cannot cite one of the five categories must be written under a `不挡合并：` section (`file:line`, impact, recommendation); only non-blocking findings still results in `REVIEW PASS <reviewed head sha>`. Do not
+result, and every finding leading to FAIL starting with `类别 N：` at the beginning of the line (where N is 1–6), with its category cited from the six allowed categories, quoted original text, `file:line`, impact, and required repair (每条导致 FAIL 的发现以 `类别 N：` 开头写在行首，N 为 1–6，并引用原文、`file:line`、影响与要求修复内容). Any finding that cannot cite one of the six categories must be written under a `不挡合并：` section (`file:line`, impact, recommendation); only non-blocking findings still results in `REVIEW PASS <reviewed head sha>`. Do not
 post another comment or perform another action after this comment until the next
 review round begins, except for the narrow supplemental-PASS case below.
 

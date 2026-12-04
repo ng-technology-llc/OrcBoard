@@ -92,7 +92,7 @@ conducts review following `briefs/review.md`.
 
 When the PR carries check results in the fixed format (`CHECK <exit code> <head sha> <target sha> <command>`) for the reviewed head, `<target sha>` matches `origin/<TARGET>` (or diff is unchanged after clean merge), all exit codes are 0, and risk is not high, the reviewer must adopt the implementer's check results; execution of acceptance commands and diff-relevant tests follows `briefs/review.md`. A project can opt out by writing `评审员必须亲自跑完整检查` (reviewer must run full check personally) in its `交付设定`. In all cases, post-merge checks (relay `--fast-check-cmd`) remain unchanged as the safety backstop.
 
-On the light path, review follows `briefs/review.md`: first round conducts item-by-item verification, subsequent review rounds lock scope to previous FAIL items and new changes, FAIL is judged strictly by the five allowed categories, and non-blocking findings are recorded under 「不挡合并：」 without blocking merge (the lead decides whether to open a separate issue).
+On the light path, review follows `briefs/review.md`: first round conducts item-by-item verification, subsequent review rounds lock scope to previous FAIL items and new changes, FAIL is judged strictly by the six allowed categories, and non-blocking findings are recorded under 「不挡合并：」 without blocking merge (the lead decides whether to open a separate issue).
 
 For a high-risk issue, the reviewer also writes adversarial tests for the
 issue invariants and breaks each new rule once to see a test fail. A failure is

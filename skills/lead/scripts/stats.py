@@ -383,6 +383,144 @@ def cmd_record_deploy_failed(args: argparse.Namespace) -> int:
     return 0
 
 
+TEST_DEFECT_TYPES = ("漏报", "误报", "不稳")
+MAX_TEST_RULES = 12
+TEST_RULE_TAIL = "先看能不能做成自动检查，做不成再改规矩和写测试的任务书"
+TEST_RULES_PATH = Path(__file__).resolve().parents[1] / "TEST-RULES.md"
+RE_TEST_DEFECT_PREFIX = re.compile(r"^(?:[-*•]\s+)?测试问题[：:]\s*(.*)$")
+
+
+def load_valid_rule_numbers(rules_path: Path = TEST_RULES_PATH) -> set[int]:
+    """Read rule numbers under `## 规矩` in TEST-RULES.md; fall back to 1..12."""
+    if rules_path.is_file():
+        in_rules = False
+        fence: str | None = None
+        numbers: set[int] = set()
+        for raw_line in rules_path.read_text(encoding="utf-8").splitlines():
+            stripped = raw_line.strip()
+            if fence is not None:
+                if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                    fence = None
+                continue
+            fence_match = re.match(r" {0,3}(`{3,}|~{3,})", raw_line)
+            if fence_match:
+                fence = fence_match.group(1)
+                continue
+            if re.match(r"#{1,2} ", raw_line):
+                if in_rules:
+                    break
+                in_rules = raw_line.startswith("## ") and raw_line[3:].strip() == "规矩"
+                continue
+            if in_rules:
+                item_match = re.match(r"(\d+)[.)][ \t]+\S", raw_line)
+                if item_match:
+                    numbers.add(int(item_match.group(1)))
+        if numbers:
+            return numbers
+    return set(range(1, MAX_TEST_RULES + 1))
+
+
+def is_valid_test_file_path(test_file: str) -> bool:
+    return bool(
+        test_file
+        and not test_file.startswith("-")
+        and not (test_file.startswith("<") and test_file.endswith(">"))
+        and ("/" in test_file or "." in test_file)
+    )
+
+
+def parse_test_cause(
+    value: str,
+    *,
+    allow_max_range: bool = False,
+    valid_rules: set[int] | None = None,
+) -> str:
+    text = str(value).strip()
+    if text == "没管到":
+        return text
+    match = re.fullmatch(r"第([1-9]\d*)条", text)
+    if not match:
+        raise argparse.ArgumentTypeError(
+            f"invalid cause {value!r}; expected 第N条 or 没管到"
+        )
+    rule_num = int(match.group(1))
+    allowed = valid_rules if valid_rules is not None else load_valid_rule_numbers()
+    if allow_max_range:
+        allowed = allowed | set(range(1, MAX_TEST_RULES + 1))
+    if rule_num not in allowed:
+        raise argparse.ArgumentTypeError(
+            f"invalid rule number in {value!r}; expected one of {sorted(allowed)}"
+        )
+    return text
+
+
+def parse_test_defect_line(
+    line: str,
+    valid_rules: set[int] | None = None,
+) -> tuple[str, str, str] | None:
+    """Parse `测试问题：<path> <漏报|误报|不稳> <第N条|没管到>` or return None."""
+    match = RE_TEST_DEFECT_PREFIX.match(line.strip())
+    if not match:
+        return None
+    parts = match.group(1).strip().split()
+    if len(parts) != 3:
+        return None
+    test_file, defect_type, raw_cause = parts
+    test_file = test_file.strip("`")
+    if not is_valid_test_file_path(test_file) or defect_type not in TEST_DEFECT_TYPES:
+        return None
+    try:
+        cause = parse_test_cause(raw_cause, valid_rules=valid_rules)
+    except argparse.ArgumentTypeError:
+        return None
+    return (test_file, defect_type, cause)
+
+
+def cmd_record_test_defect(args: argparse.Namespace) -> int:
+    test_file = args.test_file.strip()
+    if not is_valid_test_file_path(test_file):
+        print(f"error: invalid --test-file: {args.test_file!r}", file=sys.stderr)
+        return 2
+    record = {
+        "kind": "test-defect",
+        "timestamp": getattr(args, "timestamp", None)
+        or datetime.now(timezone.utc).isoformat(),
+        "project": args.project,
+        "issue": parse_issue_number(args.issue),
+        "test_file": test_file,
+        "defect_type": args.type,
+        "cause": args.cause,
+    }
+    append_stat_record(record)
+    return 0
+
+
+def cmd_close_test_cause(args: argparse.Namespace) -> int:
+    what = (args.what or "").strip()
+    if not what:
+        print("error: --what must not be empty", file=sys.stderr)
+        return 2
+    why = (args.why_not_check or "").strip()
+    if args.how == "改规矩" and not why:
+        print(
+            "error: --why-not-check is required when --how 改规矩",
+            file=sys.stderr,
+        )
+        return 2
+    record: dict[str, Any] = {
+        "kind": "test-cause-closed",
+        "timestamp": getattr(args, "timestamp", None)
+        or datetime.now(timezone.utc).isoformat(),
+        "cause": args.cause,
+        "how": args.how,
+        "what": what,
+    }
+    if why:
+        record["why_not_check"] = why
+    append_stat_record(record)
+    return 0
+
+
 def cmd_set_cause(args: argparse.Namespace) -> int:
     target_issue = parse_issue_number(args.issue)
     target_round = args.round
@@ -505,7 +643,7 @@ def format_fail_distribution(cat_counts: dict[int, int], unmarked: int) -> str:
     if total == 0:
         return "-"
     parts = []
-    for c in (1, 2, 3, 4, 5):
+    for c in (1, 2, 3, 4, 5, 6):
         if cat_counts.get(c, 0) > 0:
             parts.append(f"{c}: {cat_counts[c]}")
     if unmarked > 0:
@@ -549,7 +687,7 @@ def summarize_review_records(
         ticket_count = 0
         first_pass_count = 0
         total_rounds = 0
-        cat_counts: dict[int, int] = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
+        cat_counts: dict[int, int] = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
         unmarked = 0
 
         for t_recs in ticket_map.values():
@@ -820,7 +958,7 @@ def render_review_table(
     compared: bool,
 ) -> str:
     if table_type == "review":
-        headers = ["评审模型", "风险档", "单数", "首轮 PASS 数", "首过率", "平均轮数", "FAIL 类别分布 1–5 与未标"]
+        headers = ["评审模型", "风险档", "单数", "首轮 PASS 数", "首过率", "平均轮数", "FAIL 类别分布 1–6 与未标"]
     else:
         headers = ["实现者模型", "风险档", "单数", "首轮 PASS 数", "首过率", "平均轮数", "备注"]
 
@@ -922,6 +1060,68 @@ def render_review_table(
     return "\n".join(lines)
 
 
+def _cause_sort_key(cause: str) -> tuple[int, int, str]:
+    match = re.fullmatch(r"第(\d+)条", cause)
+    if match:
+        return (0, int(match.group(1)), cause)
+    return (1, 0, cause)
+
+
+def summarize_test_defects(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate unclosed test-defect records per cause in chronological order."""
+    relevant: list[tuple[datetime, int, dict[str, Any]]] = []
+    epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+    for idx, record in enumerate(records):
+        if record.get("kind") in {"test-defect", "test-cause-closed"}:
+            ts = parse_timestamp(record.get("timestamp")) or epoch_min
+            relevant.append((ts, idx, record))
+    relevant.sort(key=lambda item: (item[0], item[1]))
+
+    active: dict[str, list[dict[str, Any]]] = {}
+    for _, _, record in relevant:
+        cause = str(record.get("cause") or "").strip()
+        if not cause:
+            continue
+        if record.get("kind") == "test-cause-closed":
+            active.pop(cause, None)
+        else:
+            active.setdefault(cause, []).append(record)
+
+    entries: list[dict[str, Any]] = []
+    for cause, recs in active.items():
+        issues: list[int] = []
+        for rec in recs:
+            try:
+                issue_num = parse_issue_number(rec.get("issue"))
+            except argparse.ArgumentTypeError:
+                continue
+            if issue_num not in issues:
+                issues.append(issue_num)
+        entries.append({"cause": cause, "count": len(recs), "issues": issues})
+    entries.sort(key=lambda entry: (-entry["count"], _cause_sort_key(entry["cause"])))
+    return entries
+
+
+def render_test_defects_section(records: list[dict[str, Any]]) -> str | None:
+    entries = summarize_test_defects(records)
+    if not entries:
+        return None
+    lines = ["## 测试问题"]
+    rule_lines: list[str] = []
+    for entry in entries:
+        cause = entry["cause"]
+        count = entry["count"]
+        issues_str = ", ".join(f"#{n}" for n in entry["issues"])
+        issue_part = f"（{issues_str}）" if issues_str else ""
+        lines.append(f"- {cause}：{count} 次{issue_part}")
+        if count >= 2:
+            rule_lines.append(
+                f"test-rule: {cause} 已出现 {count} 次{issue_part}：{TEST_RULE_TAIL}"
+            )
+    lines.extend(rule_lines)
+    return "\n".join(lines)
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     now = datetime.now(timezone.utc)
     try:
@@ -1009,6 +1209,11 @@ def cmd_report(args: argparse.Namespace) -> int:
         if stage_table:
             lines.append("")
             lines.append(stage_table)
+
+    defect_section = render_test_defects_section(raw_records)
+    if defect_section:
+        lines.append("")
+        lines.append(defect_section)
 
     lines.append("")
     lines.append("改分工由 Owner 决定。")
@@ -1249,6 +1454,61 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cause.add_argument("--project", default=None, help="Project name filter")
 
+    # record-test-defect
+    p_defect = subparsers.add_parser(
+        "record-test-defect",
+        help="Record a test defect fixed on an issue",
+    )
+    p_defect.add_argument("--project", required=True, help="Project name")
+    p_defect.add_argument("--issue", required=True, help="Issue number")
+    p_defect.add_argument("--test-file", required=True, help="Test file path")
+    p_defect.add_argument(
+        "--type",
+        choices=list(TEST_DEFECT_TYPES),
+        required=True,
+        help="Test defect type (漏报/误报/不稳)",
+    )
+    p_defect.add_argument(
+        "--cause",
+        type=parse_test_cause,
+        required=True,
+        help="Rule cause (第N条 or 没管到)",
+    )
+    p_defect.add_argument(
+        "--timestamp",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+
+    # close-test-cause
+    p_close_cause = subparsers.add_parser(
+        "close-test-cause",
+        help="Close a recurring test-defect cause after handling it",
+    )
+    p_close_cause.add_argument(
+        "--cause",
+        type=lambda val: parse_test_cause(val, allow_max_range=True),
+        required=True,
+        help="Rule cause (第N条 or 没管到)",
+    )
+    p_close_cause.add_argument(
+        "--how",
+        choices=["自动检查", "改规矩"],
+        required=True,
+        help="How the cause was resolved",
+    )
+    p_close_cause.add_argument("--what", required=True, help="What automated check or rule change was made")
+    p_close_cause.add_argument(
+        "--why-not-check",
+        default=None,
+        help="Required when --how 改规矩: why it cannot be an automated check",
+    )
+    p_close_cause.add_argument(
+        "--timestamp",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+
     # report
     p_report = subparsers.add_parser("report", help="Generate weekly review report")
     p_report.add_argument(
@@ -1296,6 +1556,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_record_deploy_failed(args)
     elif args.command == "set-cause":
         return cmd_set_cause(args)
+    elif args.command == "record-test-defect":
+        return cmd_record_test_defect(args)
+    elif args.command == "close-test-cause":
+        return cmd_close_test_cause(args)
     elif args.command == "report":
         return cmd_report(args)
     elif args.command == "rounds":
