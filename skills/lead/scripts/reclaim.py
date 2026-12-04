@@ -48,6 +48,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import owed  # noqa: E402
+
 GH_TIMEOUT_SECONDS = 60
 # A temp worktree touched inside this window may still be in use (#823 rule 9).
 TEMP_WORKTREE_IDLE_SECONDS = 2 * 60 * 60
@@ -2067,17 +2072,8 @@ def _comment_time(value: object) -> datetime | None:
 
 
 def _session_started_at(session: str, paths: Iterable[Path]) -> datetime | None:
-    """The first timestamped record of the Claude session file for session (#2391), or None.
-
-    The session id is `agent_session.value` from `herdr agent get <name>`; the file
-    is <claude config>/projects/<cwd with every non-alphanumeric as ->/<id>.jsonl,
-    found by its id in any project folder when the cwd does not lead to it.
-    """
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", session) or session.startswith("."):
-        return None
-    projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-    candidates = [projects / re.sub(r"[^A-Za-z0-9]", "-", str(path)) / f"{session}.jsonl" for path in paths]
-    for path in [*candidates, *sorted(projects.glob(f"*/{session}.jsonl"))]:
+    """The first timestamped record of the Claude session file for session (#2391), or None."""
+    for path in owed.session_transcript_paths(session, paths):
         try:
             with path.open(encoding="utf-8", errors="replace") as handle:
                 for line in handle:

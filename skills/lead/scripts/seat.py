@@ -18,6 +18,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import coordfile
+import owed
 import roles
 
 
@@ -314,6 +315,15 @@ def restore_lead_name(caller_pane: str, caller_agent: dict | None) -> None:
         sys.stderr.write(f"rename-failed:{detail}\n")
 
 
+def _print_owed_lines(coord_dir: Path) -> None:
+    try:
+        for line in owed.overdue_lines(coord_dir, reconcile=True):
+            print(line)
+    except Exception as exc:
+        msg = str(exc).splitlines()[0] if str(exc).splitlines() else repr(exc)
+        sys.stderr.write(f"owed: {msg}\n")
+
+
 def cmd_mine() -> int:
     caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
     caller_agent = get_herdr_agent(caller_pane) if caller_pane else None
@@ -325,12 +335,14 @@ def cmd_mine() -> int:
 
     if not seat_file.is_file():
         print("lost: none")
+        _print_owed_lines(coord_dir)
         return 1
 
     try:
         seat_data = json.loads(seat_file.read_text(encoding="utf-8"))
     except Exception:
         print("lost: none")
+        _print_owed_lines(coord_dir)
         return 1
 
     recorded_pane = seat_data.get("pane_id", "")
@@ -345,10 +357,12 @@ def cmd_mine() -> int:
     ):
         print("mine")
         restore_lead_name(caller_pane, caller_agent)
+        _print_owed_lines(coord_dir)
         return 0
 
     target_pane = recorded_pane if recorded_pane else "none"
     print(f"lost: {target_pane}")
+    _print_owed_lines(coord_dir)
     return 1
 
 
