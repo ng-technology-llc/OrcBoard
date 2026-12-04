@@ -1,1 +1,0 @@
-skills/lead/scripts/go.py -> run gh | 次数：3 | 清零：B17b | 开工脚本查询议题与评论起 gh
