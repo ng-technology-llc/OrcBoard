@@ -51,6 +51,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base.procs import SHELL_NAMES, WORKER_PROCESS_NAMES, is_worker_name, is_worker_process, worker_name  # noqa: E402,F401  转引用，B22 删
 import owed  # noqa: E402
 
 GH_TIMEOUT_SECONDS = 60
@@ -1342,20 +1344,10 @@ def _target_ref(path: Path, target: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# #824: the shared pane helpers. cleanup.py and audit.py read these from here.
+# #824: the shared pane helpers. SHELL_NAMES and the worker process helpers
+# now live in orc/base/procs.py and are re-exported at the top of this file;
+# cleanup.py and audit.py still read them and the regexes below from here.
 # ---------------------------------------------------------------------------
-
-SHELL_NAMES = frozenset({
-    "bash",
-    "zsh",
-    "sh",
-    "fish",
-    "-zsh",
-    "-bash",
-    "-sh",
-    "csh",
-    "tcsh",
-})
 
 CHARTER_PREFIX_RE = re.compile(r"^Worker prefix:\s*([a-z][a-z0-9]*)\b", re.MULTILINE)
 
@@ -2179,35 +2171,6 @@ DATABASE_CONTAINER_RE = re.compile(
     re.IGNORECASE,
 )
 
-WORKER_PROCESS_NAMES = frozenset({
-    "python",
-    "node",
-    "npm",
-    "npx",
-    "pnpm",
-    "bun",
-    "deno",
-    "vite",
-    "workerd",
-    "wrangler",
-    "esbuild",
-    "sh",
-    "bash",
-    "zsh",
-    "tail",
-    "sleep",
-    "grep",
-    "ugrep",
-    "egrep",
-    "fgrep",
-    "playwright",
-    "chrome",
-    "chromium",
-    "google-chrome",
-    "chrome-headless-shell",
-    "headless_shell",
-})
-
 
 def command_name(command_line: str) -> str:
     """Return the executable name from a process command line."""
@@ -2218,48 +2181,6 @@ def command_name(command_line: str) -> str:
     if not parts:
         return ""
     return Path(parts[0]).name.lower()
-
-
-def worker_name(command_line: str) -> str:
-    """Return the worker executable name, including paths with spaces."""
-    try:
-        parts = shlex.split(command_line)
-    except ValueError:
-        parts = command_line.split()
-    if not parts:
-        return ""
-    executable = parts[0].strip("\"'")
-    name = Path(executable).name.lower()
-    if is_worker_name(name):
-        return name
-    if not executable.startswith("/"):
-        return ""
-
-    # A macOS app executable path can contain spaces. Extend only through
-    # that leading path, never through later arguments.
-    candidate = executable
-    for part in parts[1:]:
-        if part.startswith(("/", "-")):
-            break
-        candidate = f"{candidate} {part}"
-        if ".app/Contents/MacOS/" not in candidate:
-            continue
-        name = Path(candidate).name.lower()
-        if is_worker_name(name):
-            return name
-    return ""
-
-
-def is_worker_name(name: str) -> bool:
-    return bool(name) and (
-        name in WORKER_PROCESS_NAMES
-        or name.startswith(("python", "chrome", "chromium"))
-        or name.startswith("google chrome")
-    )
-
-
-def is_worker_process(command_line: str) -> bool:
-    return bool(worker_name(command_line))
 
 
 def is_pane_shell(command_line: str) -> bool:

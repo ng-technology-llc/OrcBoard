@@ -228,11 +228,29 @@ def check_ui_dist(repo, runner):
     return [ok("ui dist", f"产物版本与 HEAD:ui 一致（{head_tree[:7]}）")]
 
 
-def check_gh_auth(which_fn, runner):
-    path = which_fn("gh")
-    if not path:
+def _github():
+    """Import orc.base.github on demand so standalone copies without orc/ can still run other checks."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from orc.base import github
+    return github
+
+
+def check_gh_auth(which_fn, gh_call=None):
+    if not which_fn("gh"):
         return [missing("gh auth", "先装 gh，再 gh auth login")]
-    out = _call(runner, [path, "auth", "status"])
+    try:
+        github = _github()
+    except ImportError:
+        return [missing("gh auth", "底座导入失败，无法检查 gh auth status")]
+    call = github.call if gh_call is None else gh_call
+    try:
+        out = call(["auth", "status"], timeout=TIMEOUT)
+    except github.GitHubError as exc:
+        if exc.kind == "readonly":
+            return [warn("gh auth", "只读开关开着，没有查 gh 登录")]
+        out = None
     if out is not None and out.returncode == 0:
         return [ok("gh auth", "gh auth status 通过")]
     code = "跑不起来" if out is None else f"退出码 {out.returncode}"
@@ -658,7 +676,7 @@ def check_all(*, home, repo, which_fn, runner, python, version_info, quiet_runne
     results = [check_python(version_info)]
     results += check_herdr(which_fn, runner, platform)
     results += check_commands(which_fn, platform)
-    results += check_gh_auth(which_fn, runner)
+    results += check_gh_auth(which_fn)
     results += check_link(home, repo, runner)
     results += check_path_orcboard(which_fn, repo, runner)
     results += check_hooks_path(repo, runner)

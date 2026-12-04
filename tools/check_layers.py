@@ -47,6 +47,25 @@ ROOT_MODULE_MAPPING = {
 DOMAIN_FORBIDDEN_IMPORTS = {"subprocess", "socket", "urllib", "sqlite3"}
 START_PROGRAMS = ("herdr", "gh")
 RUN_BASELINE_TARGETS = {f" -> run {prog}": prog for prog in START_PROGRAMS}
+ORC_BASE_TIER = 1
+ORC_ENTRY_TIER = 6
+
+
+def _orc_layer(rel_path: str) -> tuple[str, int] | None:
+    """Return (pkg, tier) for a file under orc/, or None if unregistered."""
+    if rel_path.startswith("orc/entry/"):
+        return ("orc.entry", ORC_ENTRY_TIER)
+    parts = Path(rel_path).parts
+    if (
+        len(parts) == 3
+        and parts[0] == "orc"
+        and parts[2] == "cli.py"
+        and not parts[1].startswith(("_", "."))
+    ):
+        return ("orc.entry", ORC_ENTRY_TIER)
+    if rel_path == "orc/__init__.py" or rel_path.startswith("orc/base/"):
+        return ("orc.base", ORC_BASE_TIER)
+    return None
 
 
 class ProductModule:
@@ -92,7 +111,7 @@ def find_all_product_modules(root: Path) -> tuple[dict[str, ProductModule], list
                 modules[dotted] = mod
                 modules[rel] = mod
 
-    # Check orc/ package (register orc/__init__.py and all orc/base/**/*.py including _-prefixed files)
+    # Check orc/ package (register orc/entry/**, orc/<block>/cli.py, orc/__init__.py, and orc/base/**/*.py)
     orc_dir = root / "orc"
     if orc_dir.is_dir():
         for p in sorted(orc_dir.rglob("*.py")):
@@ -100,8 +119,10 @@ def find_all_product_modules(root: Path) -> tuple[dict[str, ProductModule], list
             if "__pycache__" in rel_parts or any(part.startswith(".") for part in rel_parts):
                 continue
             rel = p.relative_to(root).as_posix()
-            if rel == "orc/__init__.py" or rel.startswith("orc/base/"):
-                mod = ProductModule(rel, "orc.base", 1, p)
+            layer = _orc_layer(rel)
+            if layer is not None:
+                pkg, tier = layer
+                mod = ProductModule(rel, pkg, tier, p)
                 modules[rel] = mod
                 if p.name == "__init__.py":
                     pkg_dotted = ".".join(p.parent.relative_to(root).parts)
@@ -363,7 +384,7 @@ def find_program_starts(tree: ast.AST) -> dict[str, list[int]]:
 
 def _is_program_start_allowed(rel_path: str, prog: str) -> bool:
     if prog == "herdr":
-        return rel_path.startswith("orc/base/")
+        return _orc_layer(rel_path) == ("orc.base", ORC_BASE_TIER) and rel_path != "orc/__init__.py"
     if prog == "gh":
         return rel_path == "orc/base/github.py"
     return False
@@ -586,8 +607,8 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
                 else:
                     violations.append(f"{pm.rel_path}:{lineno}: {reason} ({target_key_name})")
 
-        # 4. Check private orc.base._* imports outside orc/base/
-        if not pm.rel_path.startswith("orc/base/"):
+        # 4. Check private orc.base._* imports outside orc/base/ (and in entry-layer cli shells)
+        if not pm.rel_path.startswith("orc/base/") or pm.pkg == "orc.entry":
             _record_private_base_violations(
                 tree, pm.rel_path, baseline_entries, used_baseline, violations
             )
