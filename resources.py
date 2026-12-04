@@ -2339,7 +2339,7 @@ class Resources:
 
         The audit directory and its children stay, which is how a board started above
         several checkouts finds them. When the audit directory is itself a main checkout,
-        its sibling checkouts are included too: that is audit.py's workspace_repos, and
+        its sibling checkouts are included too: that is orc.base.projects.workspace_repos, and
         the nested-worktree, path-binding and leftover scans all read this list.
         Never walk above the audit directory. A temporary directory must not discover
         the real repository that contains it.

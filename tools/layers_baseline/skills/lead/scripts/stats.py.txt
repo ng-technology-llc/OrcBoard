@@ -1,1 +1,0 @@
-skills/lead/scripts/stats.py -> run gh | 次数：1 | 清零：B17b | 统计查询已合入合并请求起 gh

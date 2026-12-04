@@ -22,7 +22,6 @@ import importlib.util
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
 from typing import Any, Callable
 
@@ -30,6 +29,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import _product  # noqa: E402
+from orc.base import github  # noqa: E402
 import coordfile  # noqa: E402
 import owed  # noqa: E402
 
@@ -445,13 +446,13 @@ def next_page_url(headers: dict[str, str]) -> str | None:
 
 def fetch_page(target: str, etag: str | None) -> tuple[int | None, dict[str, str], str, str]:
     """One REST read of a page; returns status, headers, body, and an error line."""
-    command = ["gh", "api", "-i"]
+    command = ["api", "-i"]
     if etag:
         command += ["-H", f"If-None-Match: {etag}"]
     command.append(target)
     try:
-        result = subprocess.run(command, capture_output=True, text=True)
-    except OSError as exc:
+        result = github.call(command, timeout=None)
+    except github.GitHubError as exc:
         return None, {}, "", f"gh 不可用：{exc}"
     status, headers, body = parse_http(result.stdout)
     if status in (200, 304):

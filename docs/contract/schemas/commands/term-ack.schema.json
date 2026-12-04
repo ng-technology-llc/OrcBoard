@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/commands/term-ack.schema.json",
+  "title": "orcboard term send|keys|close",
+  "description": "orcboard term send、keys、close --json 成功时的标准输出格式。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "ok",
+    "target"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "命令执行成功"
+    },
+    "target": {
+      "type": "string",
+      "description": "命令作用的目标终端编号或 AI 名字"
+    }
+  }
+}
