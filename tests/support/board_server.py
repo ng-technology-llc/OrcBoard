@@ -1,6 +1,7 @@
 """测试里起的那份看板的子进程入口（#60），不是测试。
 
-`python3 -I -B tests/support/board_server.py --tmp <目录> --audit-cwd <目录> [--watch] [--ci]`
+`python3 -I -B tests/support/board_server.py --tmp <目录> --audit-cwd <目录> [--watch] [--ci] [--machines]
+[--remote-send] [--notify-now]`
 
 只由 `tests/support/board.py` 的 `start_board` 起。照 `web/app.py` 的 `main` 接，但只接采集和清理两样：不整份起
 `server.py`，页面构建、用量、网页推送、模型推理这几个后台和终端动作无关，还会碰到测试外的东西。推理器只建不起线程，
@@ -40,6 +41,12 @@ def main(argv=None):
     parser.add_argument("--audit-cwd", required=True)
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--ci", action="store_true")
+    # 远程机器的采集线程（照 web/app.py 的 main）；不给时 /api/board 里没有远程机器。
+    parser.add_argument("--machines", action="store_true")
+    # 远程发件箱的发送线程：远程答选择框的按键只由它按，不开它按键永远发不出去。
+    parser.add_argument("--remote-send", action="store_true")
+    # 自动消息不等问题持续 180 秒（auto_notify.DEBOUNCE_SECONDS）就发：测试等不起。
+    parser.add_argument("--notify-now", action="store_true")
     args = parser.parse_args(argv)
     tmp = Path(args.tmp)
 
@@ -52,10 +59,19 @@ def main(argv=None):
     infer._agy_cache_until = float("inf")
     infer._agy_cache_models = []
 
+    if args.notify_now:
+        import auto_notify
+
+        auto_notify.DEBOUNCE_SECONDS = 0
+
     poller = web.app.Poller()
     # 采集首轮对每个工作区调 inferrer.mark；Inferrer 的构造只建定位器和读取器，不起它的线程。
     poller.inferrer = jobs.inferrer.Inferrer(poller)
     poller.start()
+    if args.machines:
+        poller.machines.start()
+    if args.remote_send:
+        poller.remote_send.start()
 
     board = resources.Resources(
         audit=CHECKOUT / "skills" / "lead" / "scripts" / "audit.py",

@@ -485,6 +485,26 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(error_code(self.herdr("agent", "get", "orc-x7")), "agent_not_found")
         self.ok("agent", "get", "orc-x7")
 
+    def test_failure_rule_limited_to_one_machine(self):
+        self.build_two_machines()
+        fh.add_failure(self.state, command="api snapshot", machine="m1", code="server_not_running")
+        fh.add_failure(self.state, command="agent read", machine="", code="pane_not_found")
+
+        self.assertEqual(error_code(self.herdr("--machine", "m1", "api", "snapshot")), "server_not_running")
+        self.assertEqual(self.ok_json("api", "snapshot")["result"]["type"], "api_snapshot")
+        self.assertEqual(error_code(self.herdr("agent", "read", "w1:p1")), "pane_not_found")
+        self.assertEqual(self.ok("--machine", "m1", "agent", "read", "w1:p1", "--source", "visible").out,
+                         "remote screen\n")
+
+    def test_failure_rule_without_machine_hits_every_machine(self):
+        self.build_two_machines()
+        fh.add_failure(self.state, command="api snapshot", code="server_not_running")
+
+        for argv in (("--machine", "m1", "api", "snapshot"), ("api", "snapshot")):
+            done = self.herdr(*argv)
+            self.assertEqual(done.code, 1, argv)
+            self.assertEqual(error_code(done), "server_not_running", argv)
+
     # 反应
 
     def test_poll_reaction_steps_then_stays(self):
