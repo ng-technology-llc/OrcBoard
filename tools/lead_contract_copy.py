@@ -153,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         print("skills/lead/contract/ 与本仓库 docs/contract 不一致：")
         for line in problems:
             print(f"  {line}")
+        print("运行 `python3 tools/lead_contract_copy.py --write` 同步")
         return 1
     print("skills/lead/contract/ 与本仓库一致")
     return 0
