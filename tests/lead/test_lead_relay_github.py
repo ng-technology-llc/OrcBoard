@@ -447,6 +447,38 @@ class ConditionalReadTest(RelayGitHubCase):
             self.assertIsNotNone(env, "要求拦截时条件读交给 call 的 env 不许是 None")
             self.assertEqual(env.get("LEAD_PRIVACY"), "required")
             self.assertEqual(env["PATH"].split(os.pathsep)[0], str(shim))
+            cwd = call.get("cwd")
+            self.assertIsNotNone(cwd, "条件读交给 call 的 cwd 不许是 None")
+            self.assertEqual(Path(cwd).resolve(), runner.repo)
+
+    def test_weak_etag_304_without_w_prefix_is_unchanged(self):
+        """真 GitHub 在 200 时回 `W/\"...\"`、304 时回不带 `W/` 的 `\"...\"`：弱比较判为未变。"""
+        gh_dir = self.tmp / "weak-etag-gh"
+        gh_dir.mkdir()
+        gh_script = gh_dir / "gh"
+        gh_script.write_text(
+            "#!/bin/sh\n"
+            "for arg in \"$@\"; do\n"
+            "  if [ \"$arg\" = 'If-None-Match: W/\"tag-7\"' ]; then\n"
+            "    printf 'HTTP/2.0 304 Not Modified\\r\\nETag: \"tag-7\"\\r\\n\\r\\n'\n"
+            "    printf 'gh: HTTP 304\\n' >&2\n"
+            "    exit 1\n"
+            "  fi\n"
+            "done\n"
+            "printf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\nETag: W/\"tag-7\"\\r\\n\\r\\n{\"title\":\"Seven\"}'\n",
+            encoding="utf-8",
+        )
+        gh_script.chmod(0o755)
+
+        runner = self.make_relay({})
+        with mock.patch.dict(os.environ, {"PATH": f"{gh_dir}{os.pathsep}{os.environ['PATH']}"}):
+            first = runner.github_conditional_get("repos/example-org/demo/issues/7")
+            second = runner.github_conditional_get("repos/example-org/demo/issues/7")
+            third = runner.github_conditional_get("repos/example-org/demo/issues/7")
+
+        self.assertEqual(first, ("changed", '{"title":"Seven"}'))
+        self.assertEqual(second, ("unchanged", None))
+        self.assertEqual(third, ("unchanged", None))
 
     def test_conditional_get_logs_status_without_body_and_reraises_fatal(self):
         runner = self.make_relay({})

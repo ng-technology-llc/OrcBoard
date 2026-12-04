@@ -1778,7 +1778,7 @@ class Relay:
         self.prefix = args.prefix
         self.repo = args.repo.resolve()
         self.target = args.target
-        # Per REST path: the last ETag this process observed (200 or 304).
+        # Per REST path: the last weak-normalized ETag this process observed (200 or 304).
         self._github_seen_etags: dict[str, str | None] = {}
         # reruns.count per (head, failed (run, attempt)s): the incident scope or None (#2139).
         self._incident_scope_cache: dict[
@@ -2796,9 +2796,10 @@ class Relay:
         """Read one REST path through `orc.base.github.rest_get`; a 304 spends no quota.
 
         Returns ("unchanged", None) on 304 when this process has already seen the
-        same ETag, ("changed", body) on 200 or when 304 carries an ETag this
-        process has not seen yet, and ("failed", None) on recoverable
-        `GitHubError`s (`missing` and `readonly` still propagate).
+        same ETag (weak comparison, stripping any leading `W/`), ("changed", body)
+        on 200 or when 304 carries an ETag this process has not seen yet, and
+        ("failed", None) on recoverable `GitHubError`s (`missing` and `readonly`
+        still propagate).
         """
         try:
             res = github.rest_get(path, cwd=self.repo, env=self._gh_env())
@@ -2808,15 +2809,16 @@ class Relay:
                 raise
             return ("failed", None)
         self.log(f"conditional get {path}: {res.status}")
+        etag = res.etag.removeprefix("W/") if res.etag is not None else None
         if (
             res.status == 304
             and path in self._github_seen_etags
-            and res.etag is not None
-            and res.etag == self._github_seen_etags[path]
+            and etag is not None
+            and etag == self._github_seen_etags[path]
         ):
             return ("unchanged", None)
         if res.status in (200, 304):
-            self._github_seen_etags[path] = res.etag
+            self._github_seen_etags[path] = etag
             return ("changed", res.body)
         return ("failed", None)
 
