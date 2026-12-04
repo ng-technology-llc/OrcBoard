@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/commands/term-show.schema.json",
+  "title": "orcboard term show",
+  "description": "orcboard term show --json 的标准输出格式。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "ok",
+    "term",
+    "processes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "命令执行成功"
+    },
+    "term": {
+      "$ref": "#/$defs/term"
+    },
+    "processes": {
+      "$ref": "#/$defs/processes"
+    }
+  },
+  "$defs": {
+    "term": {
+      "type": "object",
+      "required": [
+        "ref",
+        "name",
+        "project",
+        "cwd",
+        "pane_cwd",
+        "status",
+        "kind",
+        "session_id",
+        "completion_seq",
+        "focused",
+        "title",
+        "machine",
+        "group",
+        "group_name",
+        "group_size"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pane_cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "working",
+            "done",
+            "blocked",
+            "unknown"
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completion_seq": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "group_name": {
+          "type": "string"
+        },
+        "group_size": {
+          "type": "integer"
+        }
+      }
+    },
+    "processes": {
+      "type": "object",
+      "required": [
+        "shell_pid",
+        "foreground"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "shell_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "foreground": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "pid",
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "pid": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
