@@ -14,6 +14,10 @@
 
 重置清得掉默认表已经删掉的角色（#108）：文件末尾（`RoleTables` 往下）。被测的也是检出里的 `roles.py`，经命令行起；
 默认表和本机表都是临时目录里的，经 `LEAD_ROLES_DEFAULT_TABLE`、`LEAD_ROLES_LOCAL` 指过去，命令一律不带 `--table`。
+
+开新窗口改调底座、拦截环境原样带进新窗口（#144）：文件最末的 `LaunchViaBaseTest`。经命令行起检出里的 `roles.py`，
+假 herdr 是 `tests/support/fake_herdr.py` 的，夹具从 `tests.lead.test_base_dispatch` 照名字导入。失败信息会进公开的
+检查日志：比输出、新窗格环境的断言先算成真假再断言，配固定的说明文字，不把 `PATH` 打出来。
 """
 
 import contextlib
@@ -39,6 +43,8 @@ SHIM = SCRIPTS / "shim"
 sys.path.insert(0, str(SCRIPTS))
 import roles  # noqa: E402
 
+from tests.lead.test_base_dispatch import (  # noqa: E402
+    base_env, dispatch_args, make_github, make_project, make_roles, make_world)
 from tests.support import fake_herdr as fh  # noqa: E402
 from tests.support import run as run_support  # noqa: E402
 from tests.support.run import clear_fakes, install_fake, lead, run  # noqa: E402
@@ -1174,6 +1180,185 @@ class LocalOnlyRoleTest(unittest.TestCase):
             self.assertEqual(done.code, 4, done.out + done.err)
             self.assertIn("unknown role 'ghost' in roles", done.err.splitlines())
             self.assert_untouched(tables, before, history, "默认表自己列了 ghost")
+
+
+# ---------------------------------------------------------------------------------------------- #144
+
+LAUNCH_ISSUE = "7"
+LAUNCH_WORKER = "orc-x7"
+LAUNCH_RELAY_TAB = "orc-q7"
+# 检出里的外壳目录：拦截环境的 `PATH` 拿它打头。
+CHECKOUT_SHIM = run_support.CHECKOUT / "skills" / "lead" / "scripts" / "shim"
+LAUNCH_TAB_LINE = re.compile(r"tab: (\S+) pane: (\S+)")
+LAUNCH_RELAY_LINE = re.compile(r"relay: (\S+)")
+# 一次性的 herdr：`tab create` 照真 herdr 的样子把全部参数回显进报错、退出 1；别的命令原样交给假 herdr。
+# `@PYTHON@`、`@FAKE_HERDR@` 在写文件时换成解释器路径和假 herdr 的路径（后者是 Python 字面量）。
+ECHOING_HERDR = """#!@PYTHON@
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["tab", "create"]:
+    error = {"error": {"code": "invalid_request", "message": " ".join(args)}}
+    sys.stderr.write(json.dumps(error) + "\\n")
+    sys.exit(1)
+fake = @FAKE_HERDR@
+os.execv(fake, [fake, *args])
+"""
+
+
+class LaunchViaBaseTest(unittest.TestCase):
+    """#144：`roles.py tab`、`dispatch --new-tab`、`relay-restart` 开新窗口改调底座的 `terminal.launch`。
+
+    前四条：`tab create` 失败时 herdr 回显的参数里带着拦截环境，输出里只许见到 `<env>`，不许见到外壳目录；
+    只读实例下一个窗口都不开。后三条：新窗口的环境就是拦截环境，同样的键、同样的值、同样的次序。
+    """
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="launch-via-base-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.worktree_root = self.tmp / "worktrees"
+        self.worktree_root.mkdir()
+        self.coord = self.project / ".scratch" / "coord"
+        make_roles(self.tmp)
+        path_before = run_support.fake_env()["PATH"].split(os.pathsep)
+        self.herdr = make_world(self.tmp)
+        added = [entry for entry in run_support.fake_env()["PATH"].split(os.pathsep) if entry not in path_before]
+        # 假 herdr 所在的目录：装之后 PATH 上多出来的、里面有 `herdr` 这个文件的那一项。
+        herdr_dirs = [entry for entry in added if (Path(entry) / "herdr").is_file()]
+        self.assertEqual(len(herdr_dirs), 1, "装假 herdr 以后 PATH 上多出来的目录里，有 herdr 的不是正好一项")
+        self.fake_herdr_dir = Path(herdr_dirs[0])
+        self.github = make_github(self.tmp)
+        self.env = base_env(self.tmp)
+
+    # ------------------------------------------------------------------ 夹具
+
+    def write_privacy(self, value):
+        (self.coord / "dispatch.json").write_text(json.dumps({"privacy": value}) + "\n", encoding="utf-8")
+
+    def roles(self, *args, env=None, path_first=()):
+        return run_support.lead("roles.py", *args, cwd=self.project, env=self.env if env is None else env,
+                                path_first=path_first)
+
+    def tab_args(self):
+        return ["tab", "--prefix", "orc", "--issue", LAUNCH_ISSUE, "--cwd", str(self.project)]
+
+    def restart_args(self):
+        return ["relay-restart", "--prefix", "orc", "--issue", LAUNCH_ISSUE]
+
+    def echoing_herdr(self):
+        """装一个一次性的 `herdr`（见 `ECHOING_HERDR`），返回它所在的目录，经 `path_first` 放到最前面。"""
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        program = directory / "herdr"
+        fake = str(self.fake_herdr_dir / "herdr")
+        program.write_text(
+            ECHOING_HERDR.replace("@PYTHON@", sys.executable).replace("@FAKE_HERDR@", repr(fake)), encoding="utf-8")
+        program.chmod(0o755)
+        return directory
+
+    def stopped_relay(self):
+        """照 `tests/lead/test_base_relay_tab.py` 的 `RelayRestartCase` 摆一个停住的接力：旧标签页 `orc-q7` 还在，
+        记下的进程号已经结束。"""
+        fh.add_tab(self.herdr, "w1:t3", ws="w1", label=LAUNCH_RELAY_TAB)
+        fh.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.project)
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        finished.wait(timeout=TIMEOUT)
+        state = {
+            "pid": finished.pid,
+            "step": "woken",
+            "launch_args": [
+                "--issue", LAUNCH_ISSUE, "--prefix", "orc", "--repo", str(self.project), "--target", "dev",
+                "--worktree-root", str(self.worktree_root), "--risk", "high", "--start", "test-writer",
+            ],
+        }
+        (self.coord / "relay-7.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+    def assert_echo_hidden(self, done):
+        """退出 4；标准输出和标准错误合起来不含检出里的外壳目录，含 `<env>`。"""
+        both = done.out + done.err
+        self.assertEqual(done.code, 4, "退出码不是 4")
+        self.assertFalse(str(CHECKOUT_SHIM) in both, "标准输出或标准错误里带了检出里外壳目录的路径")
+        self.assertTrue("<env>" in both, "标准输出或标准错误里没有 <env>")
+
+    def assert_env_is_guard_env(self, pane):
+        """新窗格的环境正好是 `LEAD_PRIVACY`、`PATH` 两个键，值是 `required` 和外壳目录加子进程收到的整串 `PATH`。"""
+        env = fh.env_of(self.herdr, pane)
+        # `run.lead` 不带 `path_first` 时，子进程的 PATH 就是 `run.fake_env()["PATH"]`。
+        expected_path = str(CHECKOUT_SHIM) + os.pathsep + run_support.fake_env()["PATH"]
+        self.assertEqual(list(env), ["LEAD_PRIVACY", "PATH"], "新窗格环境的键或次序不对")
+        self.assertTrue(env["LEAD_PRIVACY"] == "required", "新窗格的 LEAD_PRIVACY 不是 required")
+        self.assertTrue(env["PATH"] == expected_path, "新窗格的 PATH 不是外壳目录后面跟子进程收到的整串 PATH")
+
+    # ------------------------------------------------------------------ 第 1 步第 1 小条：报错回显不带 PATH
+
+    def test_tab_create_echo_does_not_print_path(self):
+        self.write_privacy("required")
+
+        done = self.roles(*self.tab_args(), path_first=[self.echoing_herdr()])
+
+        self.assert_echo_hidden(done)
+
+    def test_dispatch_tab_create_echo_does_not_print_path(self):
+        self.write_privacy("required")
+
+        done = self.roles(*dispatch_args(self.project, self.worktree), path_first=[self.echoing_herdr()])
+
+        self.assert_echo_hidden(done)
+
+    def test_relay_restart_tab_create_echo_does_not_print_path(self):
+        self.write_privacy("required")
+        self.stopped_relay()
+
+        done = self.roles(*self.restart_args(), path_first=[self.echoing_herdr()])
+
+        self.assert_echo_hidden(done)
+
+    def test_readonly_tab_opens_nothing(self):
+        before = fh.tabs(self.herdr)
+
+        done = self.roles(*self.tab_args(), env={**self.env, "ORCBOARD_READONLY": "1"})
+
+        self.assertEqual(done.code, 4, "只读实例下 roles.py tab 的退出码不是 4")
+        self.assertTrue(fh.tabs(self.herdr) == before, "只读实例下假 herdr 里的标签页变了")
+
+    # ------------------------------------------------------------------ 第 1 步第 2 小条：新窗口的环境整个比一遍
+
+    def test_tab_env_is_exactly_the_guard_env(self):
+        self.write_privacy("required")
+
+        done = self.roles(*self.tab_args())
+
+        self.assertEqual(done.code, 0, "roles.py tab 的退出码不是 0")
+        lines = done.out.splitlines()
+        match = LAUNCH_TAB_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
+        self.assertTrue(match is not None, "标准输出不是恰好一行 tab: <标签页> pane: <窗格>")
+        self.assert_env_is_guard_env(match[2])
+
+    def test_dispatch_new_tab_env_is_exactly_the_guard_env(self):
+        self.write_privacy("required")
+        fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+
+        done = self.roles(*dispatch_args(self.project, self.worktree))
+
+        self.assertEqual(done.code, 0, "roles.py dispatch --new-tab 的退出码不是 0")
+        self.assert_env_is_guard_env(LAUNCH_WORKER)
+
+    def test_relay_restart_env_is_exactly_the_guard_env(self):
+        self.write_privacy("required")
+        self.stopped_relay()
+
+        done = self.roles(*self.restart_args())
+
+        self.assertEqual(done.code, 0, "roles.py relay-restart 的退出码不是 0")
+        lines = done.out.splitlines()
+        match = LAUNCH_RELAY_LINE.fullmatch(lines[-1]) if lines else None
+        self.assertTrue(match is not None, "标准输出最后一行不是 relay: <窗格>")
+        self.assert_env_is_guard_env(match[1])
 
 
 if __name__ == "__main__":
