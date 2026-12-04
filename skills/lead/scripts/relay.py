@@ -40,6 +40,8 @@ import cleanup as lead_cleanup
 import roles as lead_roles
 import reruns as lead_reruns
 import stats as lead_stats
+import _product
+from orc.base.github import comment_time as parse_comment_time  # 转引用，B22 删
 
 SETTLE_RETRY_INTERVAL = 60.0
 SETTLE_QUIET_DEADLINE = 1800.0  # 30 minutes
@@ -749,19 +751,6 @@ def parse_only_tests_blocked(body: str) -> list[str]:
 # server clock. A DONE less than this long after a local-clock failure event is
 # read as "not later": the lead would rather ask for one more DONE (#1019).
 CONCLUSION_CLOCK_SKEW = timedelta(seconds=10)
-
-
-def parse_comment_time(value: Any) -> datetime | None:
-    """Parse an ISO-8601 timestamp (a comment's createdAt, a wake's woken_at)."""
-    if not value or not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
 
 
 def _comment_first_line(comment: dict[str, Any]) -> str:
