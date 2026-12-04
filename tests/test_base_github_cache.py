@@ -389,6 +389,19 @@ class ConditionalReadTest(CacheCase):
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""), "缓存里可能有私有仓库的留言：不打印")
 
 
+class EnvTest(CacheCase):
+    NEEDS = ("rest_get", "changed", "quota")
+
+    def test_env_is_forwarded_to_gh_for_rest_get_changed_and_quota(self):
+        empty = self.tmp / "empty-path"
+        empty.mkdir()
+        given = {**os.environ, "PATH": str(self.fake_dir)}
+        with self.path(empty):
+            self.assertEqual(self.github.rest_get(ISSUE_7, repo=REPO, env=given).status, 200)
+            self.assertIsNotNone(self.github.changed("issue", 9, repo=REPO, env=given))
+            self.assertEqual(self.github.quota("core", env=given).limit, 5000)
+
+
 # ---------------------------------------------------------------------------------------- 几个进程共用
 
 
