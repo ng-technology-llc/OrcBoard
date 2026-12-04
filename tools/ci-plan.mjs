@@ -128,11 +128,12 @@ function isFullRun({ event, full, baseRef, headRef }) {
 // 领队技能（#1359）：tests/lead 约 6 万行，只在改动碰到领队的那几处时才跑。
 //   scope 决定 tools/check.sh 跑哪一组 Python 测试：
 //   - "lead"：只改了领队的文件（技能、领队测试），只跑领队那一组；
-//   - "all"：改了合约（docs/contract/、tools/contract_check.py），或领队的文件和别的文件混在一起：两组都跑；
+//   - "all"：改了合约（docs/contract/、tools/contract_check.py）、改了共用的测试工具或底座（tests/support/、tests/__init__.py、tests/_*.py、orc/），或领队的文件和别的文件混在一起：两组都跑；
 //   - "without-lead"：其余 PR 照常决定跑不跑 Python，跑的时候不带 tests/lead；
 //   - "none"：不跑 Python。
 const LEAD_RES = [/^skills\/lead\//, /^tests\/lead\//];
 const CONTRACT_RES = [/^docs\/contract\//, /^tools\/contract_check\.py$/];
+const SHARED_RES = [/^tests\/support\//, /^tests\/__init__\.py$/, /^tests\/_[^/]*\.py$/, /^orc\//];
 const isLeadFile = (file) => LEAD_RES.some((re) => re.test(file.path));
 
 function planPython(mode, files) {
@@ -141,6 +142,9 @@ function planPython(mode, files) {
   if (!files.length) return { run: true, scope: "all", reason: "没取到改动文件，Python 全量" };
   if (files.some((file) => CONTRACT_RES.some((re) => re.test(file.path)))) {
     return { run: true, scope: "all", reason: "改了合约，领队和看板两组 Python 都跑" };
+  }
+  if (files.some((file) => SHARED_RES.some((re) => re.test(file.path)))) {
+    return { run: true, scope: "all", reason: "改了领队和看板共用的测试工具或底座，两组 Python 都跑" };
   }
   const leadCount = files.filter(isLeadFile).length;
   if (leadCount === files.length) return { run: true, scope: "lead", reason: "只改了领队技能，只跑领队那组 Python" };
