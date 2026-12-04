@@ -210,13 +210,11 @@ def _session_of(agent):
 
 
 def _pane_common(world, pane_id):
-    """窗格和 AI 共有的那些字段。"""
+    """窗格和 AI 共有的那些字段。窗格上没有 AI 时不带 `agent`、`agent_session` 两个键（真 herdr 0.9.5 如此）。"""
     pane = world["panes"][pane_id]
     tab = world["tabs"][pane["tab"]]
     agent = _agent_on(world, pane_id)
     entry = {
-        "agent": agent["kind"] if agent else None,
-        "agent_session": _session_of(agent) if agent else None,
         "agent_status": agent["status"] if agent else "unknown",
         "cwd": pane["cwd"],
         "focused": world["focused"] == pane_id,
@@ -229,6 +227,9 @@ def _pane_common(world, pane_id):
         "terminal_title_stripped": _strip(agent["title"]) if agent else "",
         "workspace_id": tab["ws"],
     }
+    if agent:
+        entry["agent"] = agent["kind"]
+        entry["agent_session"] = _session_of(agent)
     return entry
 
 

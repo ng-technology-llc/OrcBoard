@@ -197,6 +197,29 @@ def health_ok(port):
         return False
 
 
+def signal_group(group):
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # 组里已经没有进程
+
+
+def live_group_members(group):
+    """组里还活着的进程，每个一行「进程号 命令行」；僵尸已经不会写文件，不算。"""
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return []
+    listing = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat=,args="], capture_output=True, text=True,
+                             timeout=10, check=True).stdout
+    left = []
+    for line in listing.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) >= 3 and fields[1] == str(group) and not fields[2].startswith("Z"):
+            left.append(f"{fields[0]} {fields[3] if len(fields) > 3 else ''}".rstrip())
+    return left
+
+
 class RealServerLockTest(unittest.TestCase):
     """真起 server.py：A 起得来；同一份数据的 B 退出码 3；SIGKILL 掉 A 后锁文件还在，C 照样起得来。"""
 
@@ -230,16 +253,27 @@ class RealServerLockTest(unittest.TestCase):
         err = (self.work / f"{name}.err").open("w", encoding="utf-8")
         self.addCleanup(out.close)
         self.addCleanup(err.close)
+        # 自成一个进程组（组号 = 它的进程号）：收尾连它起的子进程一起停，不只停它自己。
         proc = subprocess.Popen([sys.executable, str(REPO_ROOT / "server.py")], cwd=REPO_ROOT, env=self.env(port),
-                                stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
         self.addCleanup(self.stop, proc)
         return proc
 
-    @staticmethod
-    def stop(proc):
-        if proc.poll() is None:
-            proc.kill()
+    def stop(self, proc):
+        # 只杀 server.py 时，它起的 tools/rec-bin/_rec 还活着，删临时目录的同时又往最上层的 rec.log 追加，
+        # 最后一步 rmdir 就报「目录非空」。所以对整个组发 SIGKILL，等组里没有活着的进程再往下走。
+        group = proc.pid
+        signal_group(group)
         proc.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while True:
+            left = live_group_members(group)
+            if not left:
+                return
+            if time.monotonic() >= deadline:
+                self.fail(f"进程组 {group} 10 秒内没有停干净，还剩：\n" + "\n".join(left))
+            signal_group(group)
+            time.sleep(0.02)
 
     def stderr_of(self, name):
         return (self.work / f"{name}.err").read_text(encoding="utf-8", errors="replace")

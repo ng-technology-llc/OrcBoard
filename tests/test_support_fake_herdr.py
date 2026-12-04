@@ -37,6 +37,11 @@ PANE_KEYS = {
     "agent", "agent_session", "agent_status", "cwd", "focused", "foreground_cwd", "pane_id", "revision", "scroll",
     "tab_id", "terminal_id", "terminal_title", "terminal_title_stripped", "workspace_id",
 }
+# 没有 AI 的窗格：真 herdr 0.9.5 不带 `agent`、`agent_session` 两个键（#97）。
+NO_AGENT_PANE_KEYS = {
+    "agent_status", "cwd", "focused", "foreground_cwd", "pane_id", "revision", "scroll", "tab_id", "terminal_id",
+    "terminal_title", "terminal_title_stripped", "workspace_id",
+}
 SESSION_KEYS = {"agent", "kind", "source", "value"}
 SCROLL_KEYS = {"max_offset_from_bottom", "offset_from_bottom", "viewport_rows"}
 TAB_KEYS = {"agent_status", "focused", "label", "number", "pane_count", "tab_id", "workspace_id"}
@@ -112,14 +117,20 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertIsInstance(entry["revision"], int)
         self.assertNotIsInstance(entry["revision"], bool)
 
-    def assert_pane_entry(self, entry):
-        self.assertEqual(set(entry), PANE_KEYS)
+    def assert_pane_entry(self, entry, keys=PANE_KEYS):
+        self.assertEqual(set(entry), keys)
         self.assertEqual(set(entry["scroll"]), SCROLL_KEYS)
         self.assertIsInstance(entry["focused"], bool)
         self.assertIsInstance(entry["revision"], int)
         self.assertNotIsInstance(entry["revision"], bool)
-        if entry["agent"]:
+        if keys == PANE_KEYS:
             self.assertEqual(set(entry["agent_session"]), SESSION_KEYS)
+        else:
+            self.assertEqual(entry["agent_status"], "unknown")
+
+    def assert_world_pane_entry(self, entry):
+        """build_world 里只有 w1:p2 上没有 AI。"""
+        self.assert_pane_entry(entry, NO_AGENT_PANE_KEYS if entry["pane_id"] == "w1:p2" else PANE_KEYS)
 
     def assert_numbered(self, entry, keys):
         self.assertEqual(set(entry), keys)
@@ -152,10 +163,10 @@ class FakeHerdrTest(unittest.TestCase):
         self.assert_outer(data, "cli:pane:list", "pane_list")
         self.assertEqual(len(data["result"]["panes"]), 4)
         for entry in data["result"]["panes"]:
-            self.assert_pane_entry(entry)
+            self.assert_world_pane_entry(entry)
         data = self.ok_json("pane", "get", "w1:p2")
         self.assert_outer(data, "cli:pane:get", "pane_info")
-        self.assert_pane_entry(data["result"]["pane"])
+        self.assert_pane_entry(data["result"]["pane"], NO_AGENT_PANE_KEYS)
         self.assertEqual(self.ok("pane", "read", "w1:p3", "--source", "recent", "--lines", "2").out, "two\nthree\n")
 
         data = self.ok_json("pane", "process-info", "--pane", "w1:p1")
@@ -190,7 +201,7 @@ class FakeHerdrTest(unittest.TestCase):
         for entry in snap["agents"]:
             self.assert_agent_entry(entry, AGENT_KEYS)
         for entry in snap["panes"]:
-            self.assert_pane_entry(entry)
+            self.assert_world_pane_entry(entry)
         self.assertEqual(len(snap["layouts"]), 3)
         for layout in snap["layouts"]:
             self.assertEqual(set(layout), LAYOUT_KEYS)
@@ -210,12 +221,12 @@ class FakeHerdrTest(unittest.TestCase):
         self.ok("pane", "run", "w1:p2", "make test")
         created = self.ok_json("tab", "create", "--workspace", "w2", "--cwd", d, "--label", "orc-x8", "--no-focus")
         self.assert_outer(created, "cli:tab:create", "tab_create")
-        self.assert_pane_entry(created["result"]["root_pane"])
+        self.assert_pane_entry(created["result"]["root_pane"], NO_AGENT_PANE_KEYS)
         self.assert_numbered(created["result"]["tab"], TAB_KEYS)
         made = self.ok_json("workspace", "create", "--cwd", d, "--label", "spare", "--no-focus")
         self.assert_outer(made, "cli:workspace:create", "workspace_create")
         self.assert_numbered(made["result"]["workspace"], WORKSPACE_KEYS)
-        self.assert_pane_entry(made["result"]["root_pane"])
+        self.assert_pane_entry(made["result"]["root_pane"], NO_AGENT_PANE_KEYS)
         self.ok("workspace", "rename", "w2", "renamed")
         self.ok("pane", "close", created["result"]["root_pane"]["pane_id"])
         self.ok("tab", "close", made["result"]["workspace"]["active_tab_id"])
@@ -223,6 +234,28 @@ class FakeHerdrTest(unittest.TestCase):
         agents = self.ok_json("agent", "list")["result"]["agents"]
         self.assertEqual(sorted(a["name"] for a in agents), ["orc-lead2", "orc-x7", "orc-x8", "orc-x9"])
         self.assertEqual(fh.load(self.state)["machines"][""]["agents"]["w1:p2"]["args"], ["--model", "m"])
+
+    def test_pane_without_agent_has_no_agent_keys(self):
+        s, d = self.state, self.directory("repo")
+        fh.add_workspace(s, "w1", label="orc", cwd=d)
+        fh.add_tab(s, "w1:t1", ws="w1", label="t")
+        fh.add_pane(s, "w1:p1", tab="w1:t1", cwd=d)
+        fh.add_pane(s, "w1:p2", tab="w1:t1", cwd=d)
+        fh.add_agent(s, "w1:p1", name="orc-x1")
+
+        listed = {p["pane_id"]: p for p in self.ok_json("pane", "list")["result"]["panes"]}
+        got = self.ok_json("pane", "get", "w1:p2")["result"]["pane"]
+        snapped = {p["pane_id"]: p for p in self.ok_json("api", "snapshot")["result"]["snapshot"]["panes"]}
+        for where, without, with_agent in (("pane list", listed["w1:p2"], listed["w1:p1"]),
+                                            ("pane get", got, None),
+                                            ("api snapshot", snapped["w1:p2"], snapped["w1:p1"])):
+            with self.subTest(where):
+                self.assertEqual(set(without), NO_AGENT_PANE_KEYS)
+                self.assertEqual(without["agent_status"], "unknown")
+                if with_agent is not None:
+                    self.assertEqual(set(with_agent), PANE_KEYS)
+                    self.assertEqual(with_agent["agent"], "claude")
+        self.assertEqual(set(self.ok_json("pane", "get", "w1:p1")["result"]["pane"]), PANE_KEYS)
 
     def test_agent_read_and_pane_read_sources(self):
         self.build_world()
