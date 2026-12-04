@@ -29,6 +29,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import readonly
 from tests.support import fake_github
 from tests.support import run
 
@@ -116,7 +117,7 @@ class RelayGitHubCase(unittest.TestCase):
         coord = base / "coord"
         worktrees = base / "worktrees"
         for directory in (self.repo, coord, worktrees / "orc-x7"):
-            directory.mkdir(parents=True)
+            directory.mkdir(parents=True, exist_ok=True)
         (coord / "dispatch.json").write_text(json.dumps(dispatch, indent=2), encoding="utf-8")
         args = argparse.Namespace(
             issue=7, prefix="orc", repo=self.repo, target="dev", worktree_root=worktrees, risk="high",
@@ -348,6 +349,175 @@ class GuardEnvTest(RelayGitHubCase):
         self.assertEqual(len(recorded), 1, recorded)
         self.assertIn("timeout", recorded[0], "要明确交 timeout=None 给 call，不用底座默认的 60 秒")
         self.assertIsNone(recorded[0]["timeout"])
+
+
+class ConditionalReadTest(RelayGitHubCase):
+    """接力条件读与读额度透传拦截环境、跨进程共享缓存时按本进程见过 ETag 判变化。"""
+
+    def setUp(self):
+        super().setUp()
+        fake_github.add_issue(self.github, 7, title="Seven", body="seven body")
+
+    def test_states(self):
+        runner = self.make_relay({})
+        first = runner.github_conditional_get("repos/example-org/demo/issues/7")
+        second = runner.github_conditional_get("repos/example-org/demo/issues/7")
+        missing = runner.github_conditional_get("repos/example-org/demo/issues/99")
+        marker1 = runner.github_update_marker("issue", 7)
+        marker2 = runner.github_update_marker("issue", 7)
+        missing_marker = runner.github_update_marker("issue", 99)
+
+        self.assertEqual(first[0], "changed")
+        self.assertEqual(json.loads(first[1])["title"], "Seven")
+        self.assertEqual(second, ("unchanged", None))
+        self.assertEqual(missing, ("failed", None))
+        self.assertIsNotNone(marker1)
+        self.assertEqual(marker1, marker2)
+        self.assertIsNone(missing_marker)
+        self.assertEqual(
+            [call["http"] for call in fake_github.calls(self.github)],
+            [200, 304, 404, 200, 304, 404],
+        )
+
+    def test_two_relays_on_one_head(self):
+        head = hashlib.sha1(b"shared ci head").hexdigest()
+        fake_github.add_pr(
+            self.github,
+            8,
+            title="Closed PR",
+            head_ref="issue-8",
+            head_sha=head,
+            state="CLOSED",
+            checks=[("test", "in_progress", None)],
+        )
+        relay_x = self.make_relay({})
+        relay_y = self.make_relay({})
+
+        self.assertEqual(relay_x._ci_probe_changed(head), (True, False))
+        self.assertEqual(relay_y._ci_probe_changed(head), (True, False))
+        self.assertEqual(relay_x._ci_probe_changed(head), (False, False))
+
+        fake_github.add_pr(
+            self.github,
+            9,
+            title="Open PR",
+            head_ref="issue-9",
+            head_sha=head,
+            checks=[("test", "completed", "success")],
+        )
+
+        self.assertEqual(relay_y._ci_probe_changed(head), (True, False))
+        self.assertEqual(relay_x._ci_probe_changed(head), (True, False))
+        self.assertEqual(relay_x._ci_probe_changed(head), (False, False))
+
+    def test_quota_read_carries_guard_env(self):
+        runner = self.make_relay({"privacy": "required"})
+        shim = self.shim()
+        with mock.patch.object(relay.lead_roles, "SHIM_DIR", shim):
+            runner.load_guard_env()
+        github = self.base()
+        seen_envs = []
+
+        def fake_quota(resource="graphql", *, timeout=github.GH_TIMEOUT, env=None):
+            seen_envs.append(env)
+            raise github.GitHubError("x", "failed")
+
+        with mock.patch.object(github, "quota", fake_quota):
+            self.assertIs(runner._github_rate_limit_waiter(["run", "view", "5"])(None), False)
+
+        self.assertTrue(seen_envs)
+        for env in seen_envs:
+            self.assertIsNotNone(env)
+            self.assertEqual(env.get("LEAD_PRIVACY"), "required")
+            self.assertEqual(env["PATH"].split(os.pathsep)[0], str(shim))
+
+    def test_conditional_read_carries_guard_env(self):
+        runner = self.make_relay({"privacy": "required"})
+        shim = self.shim()
+        with mock.patch.object(relay.lead_roles, "SHIM_DIR", shim):
+            runner.load_guard_env()
+        recorded = self.record_calls()
+
+        self.assertEqual(runner.github_conditional_get("repos/example-org/demo/issues/7"), ("failed", None))
+        self.assertIsNone(runner.github_update_marker("issue", 7))
+
+        self.assertEqual(len(recorded), 2, recorded)
+        for call in recorded:
+            env = call.get("env")
+            self.assertIsNotNone(env, "要求拦截时条件读交给 call 的 env 不许是 None")
+            self.assertEqual(env.get("LEAD_PRIVACY"), "required")
+            self.assertEqual(env["PATH"].split(os.pathsep)[0], str(shim))
+            cwd = call.get("cwd")
+            self.assertIsNotNone(cwd, "条件读交给 call 的 cwd 不许是 None")
+            self.assertEqual(Path(cwd).resolve(), runner.repo)
+
+    def test_weak_etag_304_without_w_prefix_is_unchanged(self):
+        """真 GitHub 在 200 时回 `W/\"...\"`、304 时回不带 `W/` 的 `\"...\"`：弱比较判为未变。"""
+        gh_dir = self.tmp / "weak-etag-gh"
+        gh_dir.mkdir()
+        gh_script = gh_dir / "gh"
+        gh_script.write_text(
+            "#!/bin/sh\n"
+            "for arg in \"$@\"; do\n"
+            "  if [ \"$arg\" = 'If-None-Match: W/\"tag-7\"' ]; then\n"
+            "    printf 'HTTP/2.0 304 Not Modified\\r\\nETag: \"tag-7\"\\r\\n\\r\\n'\n"
+            "    printf 'gh: HTTP 304\\n' >&2\n"
+            "    exit 1\n"
+            "  fi\n"
+            "done\n"
+            "printf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\nETag: W/\"tag-7\"\\r\\n\\r\\n{\"title\":\"Seven\"}'\n",
+            encoding="utf-8",
+        )
+        gh_script.chmod(0o755)
+
+        runner = self.make_relay({})
+        with mock.patch.dict(os.environ, {"PATH": f"{gh_dir}{os.pathsep}{os.environ['PATH']}"}):
+            first = runner.github_conditional_get("repos/example-org/demo/issues/7")
+            second = runner.github_conditional_get("repos/example-org/demo/issues/7")
+            third = runner.github_conditional_get("repos/example-org/demo/issues/7")
+
+        self.assertEqual(first, ("changed", '{"title":"Seven"}'))
+        self.assertEqual(second, ("unchanged", None))
+        self.assertEqual(third, ("unchanged", None))
+
+    def test_conditional_get_logs_status_without_body_and_reraises_fatal(self):
+        runner = self.make_relay({})
+        runner.github_conditional_get("repos/example-org/demo/issues/7")
+        runner.github_conditional_get("repos/example-org/demo/issues/7")
+        runner.github_conditional_get("repos/example-org/demo/issues/99")
+
+        log_text = runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("conditional get repos/example-org/demo/issues/7: 200", log_text)
+        self.assertIn("conditional get repos/example-org/demo/issues/7: 304", log_text)
+        self.assertIn("conditional get repos/example-org/demo/issues/99: not_found", log_text)
+        self.assertNotIn("seven body", log_text)
+
+        fake_github.set_quota(self.github, "core", remaining=0)
+        self.assertEqual(
+            runner.github_conditional_get("repos/example-org/demo/issues/99"),
+            ("failed", None),
+        )
+        self.assertIn(
+            "conditional get repos/example-org/demo/issues/99: rate_limited",
+            runner.log_file.read_text(encoding="utf-8"),
+        )
+
+        github = self.base()
+        broken_dir = self.tmp / "broken-gh"
+        broken_dir.mkdir()
+        broken_gh = broken_dir / "gh"
+        broken_gh.write_text("#!/nonexistent/interpreter\n", encoding="utf-8")
+        broken_gh.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(broken_dir)}):
+            with self.assertRaises(github.GitHubError) as caught_missing:
+                runner.github_conditional_get("repos/example-org/demo/issues/7")
+        self.assertEqual(caught_missing.exception.kind, "missing")
+
+        refusal = readonly.ReadOnlyRefused("readonly: refused gh api")
+        with mock.patch.object(readonly, "check_exec", side_effect=refusal):
+            with self.assertRaises(github.GitHubError) as caught_ro:
+                runner.github_conditional_get("repos/example-org/demo/issues/7")
+        self.assertEqual(caught_ro.exception.kind, "readonly")
 
 
 if __name__ == "__main__":
