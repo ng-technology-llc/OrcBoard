@@ -1778,9 +1778,8 @@ class Relay:
         self.prefix = args.prefix
         self.repo = args.repo.resolve()
         self.target = args.target
-        # Per REST path: the ETag of the last 200 and the update marker it carried.
-        self._github_etags: dict[str, str] = {}
-        self._github_markers: dict[str, str] = {}
+        # Per REST path: the last ETag this process observed (200 or 304).
+        self._github_seen_etags: dict[str, str | None] = {}
         # reruns.count per (head, failed (run, attempt)s): the incident scope or None (#2139).
         self._incident_scope_cache: dict[
             tuple[str, tuple[tuple[int, int], ...]], str | None
@@ -2709,6 +2708,9 @@ class Relay:
             self.workspace, str(cwd), label, self.guard_env, self.run_cmd
         )
 
+    def _gh_env(self) -> dict[str, str] | None:
+        return {**os.environ, **self.guard_env} if self.guard_env else None
+
     def gh(
         self,
         args: Sequence[str],
@@ -2717,7 +2719,7 @@ class Relay:
         summary_log: bool = False,
     ) -> github.Result:
         """Run `gh` through `orc.base.github.call`, carrying `guard_env` when set."""
-        env = {**os.environ, **self.guard_env} if self.guard_env else None
+        env = self._gh_env()
         target_cwd = cwd or self.repo
         cmd_text = "gh " + shlex.join(str(arg) for arg in args)
         self.log(f"RUN: {cmd_text} (cwd={target_cwd})")
@@ -2751,10 +2753,11 @@ class Relay:
             nonlocal started
             if started is None:
                 started = self.clock()
+            env = self._gh_env()
             quotas: list[tuple[str, github.Quota]] = []
             try:
                 for kind in ("core", "graphql"):
-                    quotas.append((kind, github.quota(kind)))
+                    quotas.append((kind, github.quota(kind, env=env)))
             except github.GitHubError as exc:
                 self.log(f"github rate limited, quota unreadable: {exc}")
                 return False
@@ -2790,29 +2793,31 @@ class Relay:
         return wait
 
     def github_conditional_get(self, path: str) -> tuple[str, str | None]:
-        """Read one REST path with its stored ETag; a 304 spends no quota.
+        """Read one REST path through `orc.base.github.rest_get`; a 304 spends no quota.
 
-        Returns ("unchanged", None) on 304, ("changed", body) on 200 and keeps the
-        response's ETag for the next call, and ("failed", None) when stdout has no
-        `HTTP/<ver> <code>` line or the status is neither 200 nor 304. The exit code
-        is not read: gh exits 1 on 304.
+        Returns ("unchanged", None) on 304 when this process has already seen the
+        same ETag, ("changed", body) on 200 or when 304 carries an ETag this
+        process has not seen yet, and ("failed", None) on recoverable
+        `GitHubError`s (`missing` and `readonly` still propagate).
         """
-        etag = self._github_etags.get(path)
-        cmd = ["gh", "api", "-i"]
-        if etag is not None:
-            cmd += ["-H", f"If-None-Match: {etag}"]
-        cmd.append(path)
-        res = self.run_cmd(cmd, summary_log=True)
-        parsed = parse_http_response(res.stdout)
-        if parsed.status == 304:
+        try:
+            res = github.rest_get(path, cwd=self.repo, env=self._gh_env())
+        except github.GitHubError as exc:
+            self.log(f"conditional get {path}: {exc.kind}")
+            if exc.kind in ("missing", "readonly"):
+                raise
+            return ("failed", None)
+        self.log(f"conditional get {path}: {res.status}")
+        if (
+            res.status == 304
+            and path in self._github_seen_etags
+            and res.etag is not None
+            and res.etag == self._github_seen_etags[path]
+        ):
             return ("unchanged", None)
-        if parsed.status == 200:
-            new_etag = parsed.headers.get("etag")
-            if new_etag:
-                self._github_etags[path] = new_etag
-            else:
-                self._github_etags.pop(path, None)
-            return ("changed", parsed.body)
+        if res.status in (200, 304):
+            self._github_seen_etags[path] = res.etag
+            return ("changed", res.body)
         return ("failed", None)
 
     def github_update_marker(
@@ -2823,24 +2828,9 @@ class Relay:
         Returns None when the read failed, so the caller falls back to its
         once-a-minute read.
         """
-        resource = "pulls" if kind == "pull" else "issues"
-        path = f"repos/{{owner}}/{{repo}}/{resource}/{number}"
-        state, body = self.github_conditional_get(path)
-        if state == "unchanged":
-            return self._github_markers.get(path)
-        if state != "changed" or body is None:
-            return None
-        try:
-            payload = json.loads(body)
-        except (TypeError, ValueError):
-            payload = None
-        updated_at = payload.get("updated_at") if isinstance(payload, dict) else None
-        if not updated_at:
-            self._github_etags.pop(path, None)
-            return None
-        marker = str(updated_at)
-        self._github_markers[path] = marker
-        return marker
+        return github.changed(
+            kind, int(number), cwd=self.repo, env=self._gh_env()
+        )
 
     def get_brief_path(self, role: str) -> Path:
         return get_brief_path(role)
