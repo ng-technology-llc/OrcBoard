@@ -145,9 +145,12 @@ class _DispatchBase(unittest.TestCase):
         self.worktree = self.tmp / "wt-7"
         self.coord = self.project / ".scratch" / "coord"
         make_roles(self.tmp)
+        path_before = run.fake_env()["PATH"].split(os.pathsep)
         self.herdr = make_world(self.tmp)
         self.github = make_github(self.tmp)
         self.env = base_env(self.tmp)
+        # 测试装的假 herdr、假 gh 所在的目录：装之后 PATH 上多出来的那几项。
+        self.fake_dirs = [entry for entry in run.fake_env()["PATH"].split(os.pathsep) if entry not in path_before]
 
     def dispatch(self, cwd=None, path_first=()):
         cwd = self.worktree if cwd is None else cwd
@@ -310,17 +313,9 @@ class PrivacyRefusedCase(_DispatchBase):
         self.assertEqual(fg.calls(self.github), [])
         both = done.out + done.err
         self.assertNotIn(run.fake_env()["PATH"], both)
-        for fake_dir in self.fake_dirs():
+        self.assertEqual(len(self.fake_dirs), 2)
+        for fake_dir in self.fake_dirs:
             self.assertNotIn(fake_dir, both)
-
-    def fake_dirs(self):
-        """测试装的假 herdr、假 gh 所在的目录。"""
-        temp_root = Path(tempfile.gettempdir()).resolve()
-        found = [entry for entry in run.fake_env()["PATH"].split(os.pathsep)
-                 if Path(entry).resolve().is_relative_to(temp_root)
-                 and any(Path(entry, name).is_file() for name in ("herdr", "gh"))]
-        self.assertEqual(len(found), 2, "没找到假 herdr、假 gh 的目录")
-        return found
 
     def require_privacy(self):
         (self.coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
