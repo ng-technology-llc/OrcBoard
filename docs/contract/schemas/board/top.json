@@ -1309,6 +1309,15 @@
             },
             "excluded_7d": {
               "type": "integer"
+            },
+            "relay_steps": {
+              "type": "object",
+              "description": "进行中组里接力还在跑的工单当前步骤，键是工单号字符串，值是步骤名（domain/glance.py project_glance）；没有时是空对象",
+              "properties": {},
+              "required": [],
+              "additionalProperties": {
+                "type": "string"
+              }
             }
           },
           "required": [
