@@ -496,6 +496,15 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(self.ok("--machine", "m1", "agent", "read", "w1:p1", "--source", "visible").out,
                          "remote screen\n")
 
+    def test_failure_rule_without_machine_hits_every_machine(self):
+        self.build_two_machines()
+        fh.add_failure(self.state, command="api snapshot", code="server_not_running")
+
+        for argv in (("--machine", "m1", "api", "snapshot"), ("api", "snapshot")):
+            done = self.herdr(*argv)
+            self.assertEqual(done.code, 1, argv)
+            self.assertEqual(error_code(done), "server_not_running", argv)
+
     # 反应
 
     def test_poll_reaction_steps_then_stays(self):
