@@ -10,9 +10,14 @@
 只有高风险单先派测试写手（#46）：文件后半（`DispatchWorld` 往下）。被测的是检出里的 `roles.py`，经命令行起
 （`tests/support/run.py`），不在测试进程里导入；它会碰到的外部命令全是记账的假程序：`herdr`、`gh` 装在 `PATH`
 上，账号池经 `LEAD_POOL_SCRIPT` 指过去。仓库、协作目录、全机名额的记录都在每一行自己的临时目录里。
+
+重置清得掉默认表已经删掉的角色（#108）：文件末尾（`RoleTables` 往下）。被测的也是检出里的 `roles.py`，经命令行起；
+默认表和本机表都是临时目录里的，经 `LEAD_ROLES_DEFAULT_TABLE`、`LEAD_ROLES_LOCAL` 指过去，命令一律不带 `--table`。
 """
 
 import contextlib
+import fcntl
+import hashlib
 import io
 import json
 import os
@@ -756,6 +761,400 @@ class OldWordingTest(unittest.TestCase):
                 self.assertEqual(self.hits([wording], path), [])
         with self.subTest(文件="skills/lead 整个目录"):
             self.assertEqual(self.hits(OLD_WORDINGS, "skills/lead"), [])
+
+
+# ── 重置清得掉默认表已经删掉的角色（#108）──
+
+LEAD_SKILL = ROOT / "skills" / "lead"
+# 只在本机表里的角色（默认表早先删掉了它）；两边都没有的名字。
+GHOST = "ghost"
+NOBODY = "nobody"
+# 手工加进本机表的行，照 `roles.py set` 当年写下的样子。
+LOCAL_ONLY_ROWS = {
+    "ghost": {"use": "opus", "fallback": ["sonnet"], "model": None, "pool": None},
+    "wraith": {"by_risk": {"high": {"use": "opus", "model": None, "pool": None}}},
+}
+# 读表时为这种角色打的那一行；验收只认里头 `is not in the default table` 这几个词。
+GHOST_WARNING = "warning: roles.local.json role 'ghost' is not in the default table, ignored"
+WRAITH_WARNING = "warning: roles.local.json role 'wraith' is not in the default table, ignored"
+NOT_IN_DEFAULT = "is not in the default table"
+# 本机表里别的设置，全经 `roles.py` 的命令写出来（合并后合法）：一项顶层设置、一个本机自己加的 agent、
+# 两个默认表里有的角色。
+OTHER_SETTINGS_COMMANDS = (
+    ("top", "set", "max_working_workers", "6"),
+    ("agent", "add", "scout", "--kind", "claude", "--family", "anthropic",
+     "--args", "--model", "claude-haiku-5-5", "--permission-mode", "auto"),
+    ("set", "implement", "codex", "--fallback", "haiku"),
+    ("set", "review", "sonnet", "--risk", "low"),
+)
+# 上面四条命令写出来的本机表。清掉 ghost 以后，本机表要正好是它。
+OTHER_SETTINGS = {
+    "max_working_workers": 6,
+    "agents": {
+        "scout": {"kind": "claude", "family": "anthropic",
+                  "args": ["--model", "claude-haiku-5-5", "--permission-mode", "auto"]},
+    },
+    "roles": {
+        "implement": {"use": "codex", "fallback": ["haiku"], "model": None, "pool": None},
+        "review": {"by_risk": {"low": {"use": "sonnet", "model": None, "pool": None}}},
+    },
+}
+# `apply` 的一条重置项。
+RESET_GHOST = [{"role": "ghost", "reset": True}]
+# 和本机表文件对不上的 sha256。
+WRONG_SHA = "5" * 64
+# 等写锁的上限压到 0：锁被占着就立刻报 busy，结论不看机器快慢。
+NO_WAIT = {"LEAD_ROLES_LOCK_TIMEOUT_SECONDS": "0"}
+# 合并后不合法的一条设置：fixer 指着一个两张表里都没有的 agent。
+BROKEN_ROW = {"use": "retired-agent", "fallback": ["haiku"]}
+BROKEN_REASON = "role 'fixer' use references unknown agent 'retired-agent'"
+# 默认表自己列了 ghost 时的那一行（默认表只许有固定的那几个角色）。
+GHOST_IN_DEFAULT_ROW = {"letter": "g", "use": "opus", "fallback": ["sonnet"]}
+WORKER_108 = "orc-x108"
+PROMPT_108 = "Read and follow briefs/implement.md exactly. Parameters: ISSUE=108 BRANCH=issue-108 TARGET=dev."
+
+
+def default_table(directory, also=None):
+    """临时的默认表：检出里的 `roles.json` 和 `briefs/` 各拷一份（不读已投递的那份）。
+    `also` 是往默认表里多列的角色（名字到那一行），连它的任务书一起补上。返回表的路径。"""
+    directory.mkdir(parents=True)
+    shutil.copytree(LEAD_SKILL / "briefs", directory / "briefs")
+    table = directory / "roles.json"
+    shutil.copy2(LEAD_SKILL / "roles.json", table)
+    if also:
+        document = json.loads(table.read_text(encoding="utf-8"))
+        for name, row in also.items():
+            document["roles"][name] = row
+            (directory / "briefs" / f"{name}.md").write_text(f"# {name}\n", encoding="utf-8")
+        table.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return table
+
+
+class RoleTables:
+    """一套临时的角色表：默认表，和拷自底稿、再手工加了几行的本机表。每造一个就是新的一套，互不相干。
+
+    本机真的那张角色表不读也不写：`roles.py` 经这里给的两个环境变量找表，命令一律不带 `--table`。"""
+
+    def __init__(self, directory, table, template, local_only, broken):
+        self.directory = directory
+        config = directory / "config"
+        # 底稿连它的改动记录一起拷：和一台用了一阵子的机器一样，本机表旁边已经有几条记录。
+        shutil.copytree(template, config)
+        self.local = config / "roles.local.json"
+        self.env = {
+            "LEAD_ROLES_DEFAULT_TABLE": str(table),
+            "LEAD_ROLES_LOCAL": str(self.local),
+            "LEAD_STATE_DIR": str(directory / "state"),
+        }
+        document = self.table()
+        for name in local_only:
+            document["roles"][name] = LOCAL_ONLY_ROWS[name]
+        if broken:
+            document["roles"]["fixer"] = BROKEN_ROW
+        self.local.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def run(self, *arguments, env=None):
+        """跑一次 `roles.py <arguments…>`。"""
+        return lead("roles.py", *arguments, cwd=self.directory, env={**self.env, **(env or {})})
+
+    def apply(self, changes, sha=None, env=None):
+        """跑一次 `roles.py apply`；`--expect-sha256` 不另给时，用本机表文件现在的 sha256。"""
+        return self.run("apply", "--expect-sha256", sha or self.sha(), "--changes",
+                        json.dumps(changes, ensure_ascii=False), env=env)
+
+    def bytes(self):
+        return self.local.read_bytes()
+
+    def table(self):
+        return json.loads(self.local.read_text(encoding="utf-8"))
+
+    def sha(self):
+        return hashlib.sha256(self.bytes()).hexdigest()
+
+    def history(self):
+        """`roles.py history --json` 列出的改动记录。"""
+        done = self.run("history", "--json")
+        if done.code != 0:
+            raise AssertionError(f"roles.py history --json 没跑成（退出码 {done.code}）：{done.err.strip()}")
+        return json.loads(done.out)
+
+    @contextlib.contextmanager
+    def lock_held(self):
+        """占住本机表的写锁（`roles.py` 用的那个锁文件：本机表文件名后面加 `.lock`），出了 with 就放。"""
+        descriptor = os.open(f"{self.local}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(descriptor)
+
+
+class LocalOnlyRoleTest(unittest.TestCase):
+    """本机表里留着一个默认表已经删掉的角色 `ghost`（#108）。
+
+    每条用例是一张表，表里每一行是一个 subTest。标着「保持」的行今天就是通过的，是不许改坏的现有行为；
+    其余的行今天不通过，等实现。"""
+
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.base = Path(tempfile.mkdtemp(prefix="lead-roles-reset-")).resolve()
+        cls.addClassCleanup(shutil.rmtree, cls.base, ignore_errors=True)
+        cls.made = 0
+        cls.default = default_table(cls.base / "skill")
+        # 本机表的底稿：四条命令各跑一次，以后每套表拷一份。
+        cls.template = cls.base / "template"
+        env = {"LEAD_ROLES_DEFAULT_TABLE": str(cls.default),
+               "LEAD_ROLES_LOCAL": str(cls.template / "roles.local.json")}
+        for command in OTHER_SETTINGS_COMMANDS:
+            done = lead("roles.py", *command, cwd=cls.base, env=env)
+            if done.code != 0:
+                raise AssertionError(
+                    f"夹具：roles.py {' '.join(command)} 没跑成（退出码 {done.code}）：{done.err.strip()}")
+        written = json.loads((cls.template / "roles.local.json").read_text(encoding="utf-8"))
+        if written != OTHER_SETTINGS:
+            raise AssertionError(f"夹具：四条命令写出来的本机表和 OTHER_SETTINGS 对不上：{written!r}")
+
+    def tables(self, local_only=(GHOST,), broken=False, default_also=None):
+        """新的一套表。`local_only` 是本机表里多出来的、默认表没有的角色；`broken` 再加一条合并后不合法的设置；
+        `default_also` 给了就另造一张多列了这些角色的默认表。"""
+        cls = type(self)
+        cls.made += 1
+        directory = cls.base / f"tables{cls.made}"
+        directory.mkdir()
+        table = cls.default if default_also is None else default_table(directory / "skill", default_also)
+        return RoleTables(directory, table, cls.template, local_only, broken)
+
+    def assert_untouched(self, tables, before, history, label):
+        """被拒的命令没有写：本机表文件逐字节没变，改动记录也没多。"""
+        self.assertEqual(tables.bytes(), before, f"{label}：本机表文件不许变")
+        self.assertEqual(tables.history(), history, f"{label}：不许多出改动记录")
+
+    def test_reset_clears_a_role_the_default_table_no_longer_has(self):
+        """验收 2、3（要做的事 1、3）：本机表里有默认表没有的 ghost，还有默认表里有的角色的设置。清之前 `show`
+        退出 0、标准错误里有那行 warning；`reset ghost` 退出 0、标准输出是 `reset: ghost`；之后本机表里没有
+        ghost，别的设置原样还在；再 `show` 退出 0，标准错误里没有 `is not in the default table`。"""
+        tables = self.tables()
+        shown = tables.run("show")
+        with self.subTest(看="清之前 show 有那行 warning（保持）"):
+            self.assertEqual(shown.code, 0, shown.err)
+            self.assertIn(GHOST_WARNING, shown.err.splitlines())
+
+        done = tables.run("reset", GHOST)
+        with self.subTest(看="reset ghost 退出 0，标准输出是 reset: ghost"):
+            self.assertEqual((done.code, done.out), (0, "reset: ghost\n"), done.err)
+        with self.subTest(看="本机表里没有 ghost，别的设置原样还在"):
+            self.assertEqual(tables.table(), OTHER_SETTINGS)
+
+        shown = tables.run("show")
+        with self.subTest(看="清之后 show 没有那行 warning"):
+            self.assertEqual(shown.code, 0, shown.err)
+            self.assertNotIn(NOT_IN_DEFAULT, shown.err)
+
+    def test_reset_still_refuses_a_name_neither_table_has(self):
+        """验收 4（要做的事 1 后半）：`reset nobody`（两边都没有）退出 2，标准错误是 `unknown role 'nobody'`，
+        本机表文件逐字节没变、不留记录。同一张表上 ghost 清得掉：拒的是两边都没有的名字，不是「默认表里没有」。"""
+        tables = self.tables()
+        before, history = tables.bytes(), tables.history()
+        done = tables.run("reset", NOBODY)
+        with self.subTest(名字="nobody：两边都没有（保持）"):
+            self.assertEqual((done.code, done.out, done.err), (2, "", "unknown role 'nobody'\n"))
+            self.assert_untouched(tables, before, history, "reset nobody")
+
+        done = tables.run("reset", GHOST)
+        with self.subTest(名字="ghost：只在本机表里"):
+            self.assertEqual((done.code, done.out), (0, "reset: ghost\n"), done.err)
+
+    def test_reset_removes_only_the_role_it_names(self):
+        """要做的事 1：删掉的是「本机那一条」。本机表里有两个默认表没有的角色时，`reset ghost` 只清 ghost：
+        另一个（wraith）的设置还在，`show` 也还为它打那行 warning，不再为 ghost 打。"""
+        tables = self.tables(local_only=(GHOST, "wraith"))
+        done = tables.run("reset", GHOST)
+        self.assertEqual((done.code, done.out), (0, "reset: ghost\n"), done.err)
+        kept = {**OTHER_SETTINGS, "roles": {**OTHER_SETTINGS["roles"], "wraith": LOCAL_ONLY_ROWS["wraith"]}}
+        self.assertEqual(tables.table(), kept)
+        shown = tables.run("show")
+        self.assertEqual(shown.code, 0, shown.err)
+        self.assertEqual([line for line in shown.err.splitlines() if NOT_IN_DEFAULT in line], [WRAITH_WARNING])
+
+    def test_apply_reset_item_clears_a_role_the_default_table_no_longer_has(self):
+        """验收 5（要做的事 2 前半、3）：`apply` 带 `--expect-sha256`（当前本机表文件的 sha256）和一条
+        `{"role": "ghost", "reset": true}`，退出 0，ghost 没了，别的设置还在，之后 `show` 没有那行 warning。
+        同一批里再带一条给默认表里的角色的改动，两条都写进去。"""
+        with self.subTest(一批="只有一条重置"):
+            tables = self.tables()
+            done = tables.apply(RESET_GHOST)
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertEqual(tables.table(), OTHER_SETTINGS)
+            shown = tables.run("show")
+            self.assertEqual(shown.code, 0, shown.err)
+            self.assertNotIn(NOT_IN_DEFAULT, shown.err)
+
+        with self.subTest(一批="重置 ghost，同时给默认表里的 fixer 改 agent"):
+            tables = self.tables()
+            done = tables.apply(RESET_GHOST + [{"role": "fixer", "agent": "codex"}])
+            self.assertEqual(done.code, 0, done.out + done.err)
+            document = tables.table()
+            fixer = document.get("roles", {}).pop("fixer", {})
+            self.assertEqual(document, OTHER_SETTINGS, "ghost 清掉，原有的设置原样还在")
+            self.assertEqual(fixer.get("use"), "codex", "同一批里的另一条改动也要写进去")
+
+    def test_apply_still_refuses_what_is_not_a_reset_of_a_local_role(self):
+        """验收 6（要做的事 2 后半，不变式）：`apply` 给 ghost 改 agent 照旧拒绝（输出里有 `unknown role 'ghost'`），
+        本机表文件逐字节没变；重置项的名字两边都没有，也照旧拒绝。放行的只是重置项：同一批里先重置 ghost、
+        再给 ghost 改 agent，被拒的是第 2 条，整批不写。"""
+        rows = (
+            ("给 ghost 改 agent（保持）", [{"role": "ghost", "agent": "codex"}], "unknown role 'ghost'"),
+            ("重置一个两边都没有的名字（保持）", [{"role": "nobody", "reset": True}], "unknown role 'nobody'"),
+            ("先重置 ghost、再给 ghost 改 agent",
+             RESET_GHOST + [{"role": "ghost", "agent": "codex"}], "item 2: unknown role 'ghost'"),
+        )
+        for label, changes, said in rows:
+            with self.subTest(一批=label):
+                tables = self.tables()
+                before, history = tables.bytes(), tables.history()
+                done = tables.apply(changes)
+                self.assertEqual(done.code, 2, done.out + done.err)
+                self.assertIn(said, done.out + done.err)
+                self.assert_untouched(tables, before, history, label)
+
+    def test_expect_sha256_still_guards_the_reset_of_a_local_only_role(self):
+        """要做的事 4（`--expect-sha256` 照旧走）：带的 sha256 和本机表文件对不上时，清 ghost 的 `reset`、`apply`
+        都以 `conflict:` 拒绝、退出 3、不写；对得上时照常清掉。"""
+        rows = (
+            ("reset ghost（保持）", lambda tables: tables.run("reset", GHOST, "--expect-sha256", WRONG_SHA)),
+            ("apply 的重置项", lambda tables: tables.apply(RESET_GHOST, sha=WRONG_SHA)),
+        )
+        for label, act in rows:
+            with self.subTest(sha256对不上=label):
+                tables = self.tables()
+                before, history = tables.bytes(), tables.history()
+                found = hashlib.sha256(before).hexdigest()
+                done = act(tables)
+                self.assertEqual(done.code, 3, done.out + done.err)
+                self.assertIn(f"conflict: expected {WRONG_SHA} found {found}", done.err.splitlines())
+                self.assert_untouched(tables, before, history, label)
+
+        with self.subTest(sha256对得上="reset ghost"):
+            tables = self.tables()
+            done = tables.run("reset", GHOST, "--expect-sha256", tables.sha())
+            self.assertEqual((done.code, done.out), (0, "reset: ghost\n"), done.err)
+            self.assertEqual(tables.table(), OTHER_SETTINGS)
+
+    def test_write_lock_still_guards_the_reset_of_a_local_only_role(self):
+        """要做的事 4（写锁照旧走）：别人占着本机表的写锁时，清 ghost 的 `reset`、`apply` 都报 `busy:`、退出 3、
+        不写；锁放开以后同一条 `apply` 就清得掉。第一行是对照：占的确实是 `roles.py` 用的那把锁。"""
+        rows = (
+            ("对照：reset implement（保持）", lambda tables: tables.run("reset", "implement", env=NO_WAIT)),
+            ("reset ghost（保持）", lambda tables: tables.run("reset", GHOST, env=NO_WAIT)),
+            ("apply 的重置项", lambda tables: tables.apply(RESET_GHOST, env=NO_WAIT)),
+        )
+        for label, act in rows:
+            with self.subTest(写锁被占着=label):
+                tables = self.tables()
+                before, history = tables.bytes(), tables.history()
+                with tables.lock_held():
+                    done = act(tables)
+                self.assertEqual(done.code, 3, done.out + done.err)
+                self.assertEqual(done.err[:5], "busy:", done.err)
+                self.assert_untouched(tables, before, history, label)
+
+        with self.subTest(写锁放开以后="同一条 apply 的重置项"):
+            tables = self.tables()
+            with tables.lock_held():
+                held = tables.apply(RESET_GHOST, env=NO_WAIT)
+            done = tables.apply(RESET_GHOST, env=NO_WAIT)
+            self.assertEqual((held.code, done.code), (3, 0), held.out + held.err + done.out + done.err)
+            self.assertEqual(tables.table(), OTHER_SETTINGS)
+
+    def test_reset_of_a_local_only_role_leaves_a_snapshot_to_restore(self):
+        """要做的事 4（快照照旧留）：清 ghost 的那次写多出正好一条改动记录，记录里的 sha256 是写回后的本机表；
+        照这条记录 `restore`，本机表回到清之前的样子（逐字节）。`reset` 和 `apply` 的重置项各一行。"""
+        rows = (
+            ("reset ghost", lambda tables: tables.run("reset", GHOST)),
+            ("apply 的重置项", lambda tables: tables.apply(RESET_GHOST)),
+        )
+        for label, act in rows:
+            with self.subTest(命令=label):
+                tables = self.tables()
+                before, history = tables.bytes(), tables.history()
+                done = act(tables)
+                self.assertEqual(done.code, 0, done.out + done.err)
+                added = [record for record in tables.history() if record not in history]
+                self.assertEqual(len(added), 1, f"{label}：要多出正好一条改动记录；多出来的：{added!r}")
+                self.assertEqual(added[0].get("sha256"), tables.sha(), "记录里的 sha256 是写回后的本机表文件")
+                back = tables.run("restore", added[0]["at"])
+                self.assertEqual(back.code, 0, back.out + back.err)
+                self.assertEqual(tables.bytes(), before, "照这条记录恢复，要回到清之前的本机表")
+
+    def test_merged_table_is_still_validated_before_the_reset_is_written(self):
+        """要做的事 4（写回前对合并结果的校验照旧走）：本机表里另有一条合并后不合法的设置（fixer 指着一个不存在的
+        agent）时，清 ghost 的 `reset`、`apply` 和重置默认表里的角色一样被校验拦下：退出 4，报出那条问题，不写。"""
+        rows = (
+            ("对照：reset implement（保持）", lambda tables: tables.run("reset", "implement")),
+            ("reset ghost", lambda tables: tables.run("reset", GHOST)),
+            ("apply 的重置项", lambda tables: tables.apply(RESET_GHOST)),
+        )
+        for label, act in rows:
+            with self.subTest(合并后不合法=label):
+                tables = self.tables(broken=True)
+                before, history = tables.bytes(), tables.history()
+                done = act(tables)
+                self.assertEqual(done.code, 4, done.out + done.err)
+                self.assertIn(BROKEN_REASON, done.err.splitlines())
+                self.assert_untouched(tables, before, history, label)
+
+    def test_each_unknown_role_site_treats_a_local_only_role_as_the_issue_lists(self):
+        """同一规则的其他地方：`git grep -n 'unknown role' -- skills/lead/scripts/roles.py` 的九处各一行，
+        每行一套新的表。只有 `reset` 和 `apply` 的重置项改成认本机表里的 ghost；`set`、`get`、`letter`、派工、
+        派工的 `--pin` 和 `--pick`、默认表自己的校验照旧只认默认表里的角色。"""
+        accepted = (
+            ("reset（command_reset）", lambda tables: tables.run("reset", GHOST)),
+            ("apply 的重置项（parse_apply_changes）", lambda tables: tables.apply(RESET_GHOST)),
+        )
+        for label, act in accepted:
+            with self.subTest(哪一处=label):
+                tables = self.tables()
+                done = act(tables)
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(tables.table(), OTHER_SETTINGS)
+
+        def dispatch(role, *extra):
+            return lambda tables: tables.run(
+                "dispatch", role, "--name", WORKER_108, "--pane", OWN_PANE, "--prompt", PROMPT_108,
+                "--coord-dir", str(tables.directory / "coord"), *extra)
+
+        # （哪一处, 命令, 退出码, 哪一路输出, 里头要有的一整行）
+        refused = (
+            ("set（command_set，保持）", lambda tables: tables.run("set", GHOST, "codex"),
+             2, "err", "unknown role 'ghost'"),
+            ("get（保持）", lambda tables: tables.run("get", GHOST), 2, "err", "unknown role 'ghost'"),
+            ("letter（保持）", lambda tables: tables.run("letter", GHOST), 2, "err", "unknown role 'ghost'"),
+            ("派工（保持）", dispatch(GHOST), 4, "out", "failed: unknown role 'ghost'"),
+            ("派工的 --pin（validate_pins，保持）", dispatch("implement", "--pin", "ghost=codex"),
+             4, "out", "failed: pin unknown role ghost"),
+            ("派工的 --pick（validate_picks，保持）", dispatch("implement", "--pick", "ghost=codex"),
+             4, "out", "failed: pick unknown role ghost"),
+        )
+        for label, act, code, stream, line in refused:
+            with self.subTest(哪一处=label):
+                tables = self.tables()
+                before, history = tables.bytes(), tables.history()
+                done = act(tables)
+                self.assertEqual(done.code, code, done.out + done.err)
+                self.assertIn(line, getattr(done, stream).splitlines())
+                self.assert_untouched(tables, before, history, label)
+
+        # 默认表自己列了 ghost：默认表只许有固定的那几个角色，这张表不合法，重置也不拿它当依据。
+        with self.subTest(哪一处="默认表自己的校验（validate_table，保持）"):
+            tables = self.tables(default_also={GHOST: GHOST_IN_DEFAULT_ROW})
+            before, history = tables.bytes(), tables.history()
+            done = tables.run("reset", GHOST)
+            self.assertEqual(done.code, 4, done.out + done.err)
+            self.assertIn("unknown role 'ghost' in roles", done.err.splitlines())
+            self.assert_untouched(tables, before, history, "默认表自己列了 ghost")
 
 
 if __name__ == "__main__":
