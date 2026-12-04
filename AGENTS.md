@@ -39,7 +39,7 @@
 - 审查员只采信 PR head 上 CI 的 `drive` job 结果，不在本机重跑完整 drive，只复核和 diff 相关的项。
 - 合入后以 `main` 上 push 触发的 CI 为准；main 推送的合并树已在 PR 上整套（full 模式）测过时会跳过 drive，这时以那次 PR 上的整套 drive 结果为准。
 - 交付前要跑 webkit-390 的，用 `tools/pw-linux.sh`：和 CI 同版本的 Playwright Linux 镜像里跑，默认 `--project=webkit-390`，参数原样透传。
-- 工人不跑 `orcboard restart`、`orcboard stop`、`orcboard autostart`：它们动的是 Owner 的线上看板（launchd 自启）；`stop` 在工作树里跑一样会 bootout 线上任务，`restart` 在工作树里会被拦（plist 指向别的检出时报错、提示 `--adopt`，工人不加）。要看看板长什么样，自己起副本（`server.py` 换端口）。
+- 工人不跑 `orcboard restart`、`orcboard stop`、`orcboard autostart`：它们动的是 Owner 的线上看板（macOS 上是 launchd 自启任务，Linux 上是 systemd 用户服务）。自启配置（plist 或单元文件）指向别的检出时，这三个命令在工作树里都会被拦，提示加 `--adopt`，工人不加。要看看板长什么样，照 `docs/readonly.md` 第 3 节做一份只读副本，在自己的端口起；同一份数据已经有看板在用时，第二个看板起不来。
 - 工人自己起的 `server.py`（看板副本）或别的长期进程，交 `DONE`/`BLOCKED` 前必须停掉。只按自己启动时记下的 PID 结束，或用 `kill $(lsof -ti tcp:<自己的端口>)`，不用 `pkill -f`。交付前用 `ps -axo pid,etime,command | grep '[s]erver.py'` 核对，自己起的已不在。领队收工人窗口时也查一遍；看到不是自己起的，先确认不是 Owner 或在跑的工人在用，再停。
 - 测试不依赖本机装了什么（agy、codex、claude、技能目录下的文件），CI 机器上没有这些：探测要打桩，路径要能注入。
 - 改了 `server.py` 的线程、锁或轮询，要用状态副本在自己的端口真起一次服务，确认 `/api/board` 连续取得到、数据在更新；单测用的是桩，测不出死锁。
@@ -57,9 +57,10 @@
 
 ## 领队技能 `skills/lead/`
 
-- 本机在用的领队工具改从本仓库取之前，领队技能的 PR 和别的改动一样进 `dev`；之后才直接合进 `main`，不走 `dev`（现在是前一种，到换来源的那张单再来改这一句）；一张单不同时改领队技能和看板代码。
+- 领队技能的改动和别的改动一样先进 `dev`，随整批发布进 `main`；一张单不同时改领队技能和看板代码。
 - 只用标准库，不加依赖；测试不读已投递副本。
-- 「完成」= 本机在用的领队工具改从本仓库取之前（现在是前一种），合入 `dev`；之后才是合入 `main`，并且已投递副本 `.ng-managed.json` 的 `repository_commit` 到了合并提交。
+- 「完成」= 合入 `dev`；随下一次整批发布进 `main` 后，才到达已投递副本（`.ng-managed.json` 的 `repository_commit` 到了那次发布的合并提交）。
+- 改 `.gitleaks.toml` 要在同一个提交里把它原样拷到 `skills/lead/scripts/gitleaks.toml`：两份逐字节相同，由 `tests/test_contract_gitleaks_copy.py` 比对。
 - 改了技能的单，合入后会让所有项目的领队收到一次技能升级的叫醒，单子要在 PR 里写明。
 
 旧仓库的测试没有搬进公开版，测试按工单补；下面提到的某一组没有测试文件时，对应的检查打印「没有测试，跳过」，有测试文件时按下面的规则跑。
