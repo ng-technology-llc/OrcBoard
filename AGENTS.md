@@ -68,7 +68,7 @@
 
 检查怎么分流（`tools/ci-plan.mjs`、`tools/check.sh`、`tools/check-fast.sh` 里的同一条规则）：
 
-- 改动只在 `skills/lead/`、`tests/lead/` 里：`test` 任务只跑 `tests/test_contract_*.py` 和 `check_copy`；`tests/lead` 整组由 `lead-slow` 任务跑（和 `test` 并行）；`drive 1/4` 到 `drive 4/4` 由 `plan` 任务判定没活，整个跳过（SKIPPED），不起测试机。
+- 改动只在 `skills/lead/`、`tests/lead/` 里：`test` 任务只跑 `tests/test_contract_*.py`、`check_copy` 和分层检查；`tests/lead` 整组由 `lead-slow` 任务跑（和 `test` 并行）；`drive 1/4` 到 `drive 4/4` 由 `plan` 任务判定没活，整个跳过（SKIPPED），不起测试机。
 - 改动不碰上面那些路径、也不碰 `docs/contract/` 和 `tools/contract_check.py`：不跑 `tests/lead`；PR 上 `lead-slow` 由 `plan` 任务判定没活，整个跳过（SKIPPED），不起测试机。
 - 碰了 `docs/contract/` 或 `tools/contract_check.py`：两边都跑。
 - 改了两边共用的测试工具和底座（`tests/support/`、`tests/__init__.py`、`tests/_*.py`、`orc/`）：两边都跑。
