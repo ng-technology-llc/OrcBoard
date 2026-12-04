@@ -29,8 +29,8 @@ if ! "$PYTHON" -c 'import tomllib' >/dev/null 2>&1; then
   fi
 fi
 
-# 领队技能（#1359）：改了 skills/lead/ 或 tests/lead/ 时，跑对应的领队测试。
-# skills/lead/scripts/<x>.py 对到 tests/lead/test_lead_<x>.py；对不上的，以及 skills/lead/ 与 tests/lead/ 下的其余文件，跑整个 tests/lead。
+# 领队技能（#1359）：改了 skills/lead/、tests/lead/ 或两组共用的 tests/support/、tests/__init__.py、tests/_*.py 时，跑对应的领队测试（这几处是两组共用的）。
+# skills/lead/scripts/<x>.py 对到 tests/lead/test_lead_<x>.py；对不上的，以及 skills/lead/、tests/lead/ 和这几处共用路径，跑整个 tests/lead。
 # 快检的选择器（check_fast_runner.py）只认 tests/test_*.py，这组由这里补上；整套仍在 CI 上跑。
 if [ -n "$1" ]; then
   LEAD_FILES=$(git diff --name-only "${1%%..*}" "${1#*..}" 2>/dev/null || true)
@@ -58,6 +58,9 @@ while IFS= read -r f; do
       ;;
     tests/lead/test_*.py)
       if [ -f "$f" ]; then add_lead_test "$f"; fi
+      ;;
+    tests/support/*|tests/__init__.py|tests/_*.py)
+      LEAD_WHOLE=yes
       ;;
     skills/lead/*|tests/lead/*)
       LEAD_WHOLE=yes

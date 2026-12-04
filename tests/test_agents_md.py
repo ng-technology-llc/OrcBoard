@@ -300,6 +300,23 @@ class RuleFilesTest(unittest.TestCase):
             with self.subTest(heading=heading):
                 self.assertEqual(lines.count(heading), 1, f"AGENTS.md 里整行是「{heading}」的标题应当恰好一处")
 
+    # ── 合入规矩合成一条（#118）────────────────────────────────────
+
+    def test_agents_md_no_longer_forbids_touching_lead_and_board_together(self):
+        """验收：AGENTS.md 里没有「一张单不同时改」这几个字。"""
+        self.assert_phrase_gone("AGENTS.md", "一张单不同时改")
+
+    def test_delivery_section_documents_hotfix_fast_track(self):
+        """验收：「交付设定」一节里有一条同时含「急修」「直接对 `main`」「修隐私或安全的口子」「合回 `dev`」。"""
+        found = section(self.read("AGENTS.md"), "交付设定")
+        self.assertIsNotNone(found, "AGENTS.md 里没有标题是「交付设定」的一节")
+        required = ("急修", "直接对 `main`", "修隐私或安全的口子", "合回 `dev`")
+        matches = [
+            line for line in found[2]
+            if line.lstrip().startswith("- ") and all(token in line for token in required)
+        ]
+        self.assertTrue(matches, f"「交付设定」一节里没有同时包含 {'、'.join(required)} 的一条")
+
 
 def red_cases(root):
     """把 RuleFilesTest 的每条用例在 root 下的三个文件上跑一遍，返回 {不通过的用例名: 第一条报错}。"""
@@ -470,6 +487,21 @@ class MutationTest(unittest.TestCase):
         """不变式（只放开这一种提交）：别的小节里再写一处可以用 `--no-verify`，「恰好两处」变红。"""
         self.assert_goes_red("AGENTS.md", with_no_verify_allowed_in_a_third_place,
                              ("test_no_verify_is_written_in_exactly_two_places",))
+
+    # ── 合入规矩合成一条（#118）────────────────────────────────────
+
+    def test_putting_back_no_joint_change_rule_turns_test_red(self):
+        """验收：把 AGENTS.md 第 60 行的后半句加回去，新加的第一条变红。"""
+        def put_back(text):
+            return text.replace(
+                "随整批发布进 `main`（见「交付设定」第一条）。",
+                "随整批发布进 `main`；一张单不同时改领队技能和看板代码。",
+            )
+
+        self.assert_goes_red(
+            "AGENTS.md", put_back,
+            ("test_agents_md_no_longer_forbids_touching_lead_and_board_together",),
+        )
 
 
 if __name__ == "__main__":
