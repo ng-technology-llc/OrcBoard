@@ -44,7 +44,9 @@ sys.path.insert(0, str(SCRIPTS))
 import roles  # noqa: E402
 
 from tests.lead.test_base_dispatch import (  # noqa: E402
-    base_env, dispatch_args, make_github, make_project, make_roles, make_world)
+    BRIEF, EMPTY_INPUT, MODEL_ARGS, TRUST_DIALOG, base_env, dispatch_args, make_github, make_project,
+    make_roles, make_world)
+from tests.support import clock  # noqa: E402
 from tests.support import fake_herdr as fh  # noqa: E402
 from tests.support import run as run_support  # noqa: E402
 from tests.support.run import clear_fakes, install_fake, lead, run  # noqa: E402
@@ -1359,6 +1361,271 @@ class LaunchViaBaseTest(unittest.TestCase):
         match = LAUNCH_RELAY_LINE.fullmatch(lines[-1]) if lines else None
         self.assertTrue(match is not None, "标准输出最后一行不是 relay: <窗格>")
         self.assert_env_is_guard_env(match[1])
+
+
+# 一次性的 herdr 包装：首次 `agent wait` 模拟 herdr 丢掉名字（返回 `agent_not_found`），
+# 只有在看到第二次 `agent start` 后才记下重启完成并把后续 `agent wait` 交回假 herdr。
+RESTART_AFTER_NOT_FOUND_HERDR = """#!@PYTHON@
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+state_dir = Path(@STATE_DIR@)
+started_once = state_dir / "started_once"
+restarted = state_dir / "restarted"
+fake = @FAKE_HERDR@
+
+if args[:2] == ["agent", "wait"]:
+    if not restarted.exists():
+        error = {"error": {"code": "agent_not_found", "message": "agent target not found"}}
+        sys.stderr.write(json.dumps(error) + "\\n")
+        sys.exit(1)
+    os.execv(fake, [fake, *args])
+
+if args[:2] == ["agent", "start"]:
+    if started_once.exists():
+        restarted.write_text("ok", encoding="utf-8")
+        sys.stdout.write(json.dumps({"id": "cli:agent:start", "result": {"type": "ok"}}) + "\\n")
+        sys.exit(0)
+    started_once.write_text("ok", encoding="utf-8")
+
+os.execv(fake, [fake, *args])
+"""
+
+
+class DispatchAndRestartPathsViaBaseTest(unittest.TestCase):
+    """#146 / PR #202 领队裁定补测：起 AI、答启动弹窗、agy 换号前置与 `relay-restart` 关旧页五条路径。"""
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="roles-base-paths-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.worktree_root = self.tmp / "worktrees"
+        self.worktree_root.mkdir()
+        self.coord = self.project / ".scratch" / "coord"
+        self.table = make_roles(self.tmp)
+        path_before = run_support.fake_env()["PATH"].split(os.pathsep)
+        self.herdr = make_world(self.tmp)
+        added = [entry for entry in run_support.fake_env()["PATH"].split(os.pathsep) if entry not in path_before]
+        herdr_dirs = [entry for entry in added if (Path(entry) / "herdr").is_file()]
+        self.assertEqual(len(herdr_dirs), 1, "装假 herdr 以后 PATH 上多出来的目录里，有 herdr 的不是正好一项")
+        self.fake_herdr_dir = Path(herdr_dirs[0])
+        self.github = make_github(self.tmp)
+        self.env = {
+            **base_env(self.tmp),
+            "LEAD_ROLES_LOCAL": str(self.tmp / "roles" / "local.json"),
+        }
+
+    def tab_ids(self):
+        return {tab["tab_id"] for tab in fh.tabs(self.herdr)}
+
+    def assert_closed_new_tab(self, before):
+        closed_tabs = [record["tab"] for record in fh.closed(self.herdr) if record["what"] == "tab"]
+        self.assertEqual(len(closed_tabs), 1, closed_tabs)
+        self.assertNotIn(closed_tabs[0], before)
+        self.assertEqual(self.tab_ids(), before)
+
+    def update_roles_table(self, *, agents=None, implement=None, claude_usage_threshold=None):
+        table = json.loads(self.table.read_text(encoding="utf-8"))
+        if agents is not None:
+            table["agents"].update(agents)
+        if implement is not None:
+            table["roles"]["implement"].update(implement)
+        if claude_usage_threshold is not None:
+            table["claude_usage_threshold"] = claude_usage_threshold
+        self.table.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def stopped_relay(self):
+        fh.add_tab(self.herdr, "w1:t3", ws="w1", label=LAUNCH_RELAY_TAB)
+        fh.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.project)
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        finished.wait(timeout=TIMEOUT)
+        state = {
+            "pid": finished.pid,
+            "step": "woken",
+            "launch_args": [
+                "--issue", LAUNCH_ISSUE, "--prefix", "orc", "--repo", str(self.project), "--target", "dev",
+                "--worktree-root", str(self.worktree_root), "--risk", "high", "--start", "test-writer",
+            ],
+        }
+        (self.coord / f"relay-{LAUNCH_ISSUE}.json").write_text(
+            json.dumps(state, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def test_busy_pane_retries_start_until_ready(self):
+        fh.add_failure(self.herdr, command="agent start", who=LAUNCH_WORKER, code="agent_pane_busy", times=1)
+        fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+        env = {
+            **self.env,
+            "LEAD_PANE_BUSY_TIMEOUT_SECONDS": str(max(2.0, 2.0 * clock.SCALE)),
+            "LEAD_PANE_BUSY_INTERVAL_SECONDS": "0",
+        }
+
+        done = run_support.lead(
+            "roles.py", *dispatch_args(self.project, self.worktree), cwd=self.project, env=env
+        )
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertTrue(
+            any(line.startswith(f"started: name={LAUNCH_WORKER} ") for line in done.out.splitlines()),
+            done.out,
+        )
+        self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [BRIEF])
+
+    def test_agy_subprocess_timeout_without_code_falls_back_to_next_agent(self):
+        self.update_roles_table(
+            agents={
+                "a_agy": {"kind": "agy", "args": [], "family": "google"},
+                "w": {"kind": "claude", "args": list(MODEL_ARGS), "family": "anthropic"},
+            },
+            implement={"use": "a_agy", "fallback": ["w"]},
+            claude_usage_threshold="off",
+        )
+        fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+
+        def run_with_agy_timeout(cmd, *args, **kwargs):
+            if (
+                isinstance(cmd, (list, tuple))
+                and cmd[:3] == ["herdr", "agent", "start"]
+                and "--kind" in cmd
+                and "--pane" in cmd
+            ):
+                kind_idx = cmd.index("--kind")
+                pane_idx = cmd.index("--pane")
+                if kind_idx + 1 < len(cmd) and cmd[kind_idx + 1] == "agy" and pane_idx + 1 < len(cmd):
+                    fh.set_screen(self.herdr, cmd[pane_idx + 1], "Individual quota reached\nResets in 1h.\n")
+                    raise subprocess.TimeoutExpired(cmd, 40)
+            return REAL_RUN(cmd, *args, **kwargs)
+
+        previous = os.getcwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, previous)
+        env = {
+            **run_support.fake_env(),
+            **self.env,
+            "HOME": str(self.tmp),
+            "LEAD_ROLES_LOCAL": str(self.tmp / "roles" / "local.json"),
+            "ACCOUNT_POOL_STATE_DIR": str(self.tmp / "pool-state"),
+            "LEAD_POOL_SCRIPT": str(self.tmp / "no-pool.py"),
+            "CLAUDE_LIMITS_FILE": str(self.tmp / "no-claude-limits.json"),
+            "CLAUDE_CONFIG_PATH": str(self.tmp / "no-claude-config.json"),
+            "CLAUDE_DIR": str(self.tmp / "no-claude-dir"),
+            "CODEX_HOME": str(self.tmp / "codex-home"),
+        }
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with mock.patch("subprocess.run", side_effect=run_with_agy_timeout), \
+                mock.patch.dict(os.environ, env, clear=False), \
+                contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            code = roles.main(dispatch_args(self.project, self.worktree))
+
+        out = out_buf.getvalue()
+        err = err_buf.getvalue()
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(
+            any(
+                line.startswith(f"started: name={LAUNCH_WORKER} ") and "agent=w " in line
+                for line in out.splitlines()
+            ),
+            out,
+        )
+        agents = fh.load(self.herdr)["machines"][""]["agents"]
+        started = [agent for agent in agents.values() if agent.get("name") == LAUNCH_WORKER]
+        self.assertEqual(len(started), 1, agents)
+        self.assertEqual(started[0]["kind"], "claude")
+        self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [BRIEF])
+
+    def test_answer_startup_dialogs_restarts_agent_after_agent_not_found_wait(self):
+        fh.add_failure(
+            self.herdr, command="agent start", who=LAUNCH_WORKER, code="agent_not_ready", apply=True, times=1
+        )
+        fh.add_reaction(self.herdr, on="start", who=LAUNCH_WORKER, then=[{"screen": TRUST_DIALOG}])
+        fh.add_reaction(self.herdr, on="send-keys", who=LAUNCH_WORKER, key="enter", then=[{"screen": EMPTY_INPUT}])
+        fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+
+        wrapper_dir = self.tmp / "wrap-herdr"
+        wrapper_state = self.tmp / "wrap-state"
+        wrapper_dir.mkdir()
+        wrapper_state.mkdir()
+        program = wrapper_dir / "herdr"
+        fake = str(self.fake_herdr_dir / "herdr")
+        program.write_text(
+            RESTART_AFTER_NOT_FOUND_HERDR
+            .replace("@PYTHON@", sys.executable)
+            .replace("@STATE_DIR@", repr(str(wrapper_state)))
+            .replace("@FAKE_HERDR@", repr(fake)),
+            encoding="utf-8",
+        )
+        program.chmod(0o755)
+        env = {
+            **self.env,
+            "LEAD_STARTUP_DIALOG_POLL_SECONDS": str(max(1.0, 1.0 * clock.SCALE)),
+        }
+
+        done = run_support.lead(
+            "roles.py",
+            *dispatch_args(self.project, self.worktree),
+            cwd=self.project,
+            env=env,
+            path_first=[wrapper_dir],
+        )
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertTrue(
+            any(line.startswith(f"started: name={LAUNCH_WORKER} ") for line in done.out.splitlines()),
+            done.out,
+        )
+        self.assertEqual(fh.keys(self.herdr, LAUNCH_WORKER), ["enter"])
+        self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [BRIEF])
+
+    def test_agy_swap_run_line_failure_prints_failed_and_closes_new_tab(self):
+        self.update_roles_table(
+            agents={"v": {"kind": "agy", "args": [], "family": "google", "launcher": "agy-swap-run"}},
+            implement={"use": "v"},
+        )
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "agy-swap"
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        fh.add_failure(self.herdr, command="pane run", stderr="pane run failed", exit=1)
+        fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+        before = self.tab_ids()
+
+        done = run_support.lead(
+            "roles.py",
+            *dispatch_args(self.project, self.worktree),
+            cwd=self.project,
+            env=self.env,
+            path_first=[bin_dir],
+        )
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        failed_lines = [line for line in done.out.splitlines() if line.startswith("failed: ")]
+        self.assertEqual(len(failed_lines), 1, done.out)
+        self.assertIn("pane run failed", failed_lines[0])
+        self.assert_closed_new_tab(before)
+        self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [])
+
+    def test_relay_restart_close_old_tab_failure_exits_4_without_new_relay(self):
+        self.stopped_relay()
+        fh.add_failure(self.herdr, command="tab close", code="close_failed")
+        before = self.tab_ids()
+
+        done = run_support.lead(
+            "roles.py", "relay-restart", "--prefix", "orc", "--issue", LAUNCH_ISSUE,
+            cwd=self.project, env=self.env,
+        )
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        failed_lines = [line for line in done.out.splitlines() if line.startswith("failed: ")]
+        self.assertEqual(failed_lines, ["failed: close failed"], done.out)
+        self.assertEqual(self.tab_ids(), before)
+        self.assertFalse(any(line.startswith("relay: ") for line in done.out.splitlines()), done.out)
 
 
 if __name__ == "__main__":
