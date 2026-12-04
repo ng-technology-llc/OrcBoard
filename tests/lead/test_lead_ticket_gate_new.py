@@ -808,6 +808,7 @@ class MainPathTests(GateCase):
         err_lines = lines_of(res.stderr)
         self.assertEqual(len(err_lines), 1, shown(res))
         self.assertTrue(err_lines[0].startswith("error: gh issue list: "), shown(res))
+        self.assertIn("No such file or directory", err_lines[0], shown(res))
         self.assertFalse((self.coord / "gate-last.json").exists(), shown(res))
 
     def test_main_path_ignores_unreadable_herdr_and_still_reports_startable(self):
