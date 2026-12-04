@@ -163,10 +163,10 @@ class _DispatchBase(unittest.TestCase):
     def tab_ids(self):
         return {tab["tab_id"] for tab in fh.tabs(self.herdr)}
 
-    def trust_dialog_on_start(self):
+    def trust_dialog_on_start(self, screen=TRUST_DIALOG):
         """`agent start` 报 `agent_not_ready`（AI 照样登记）；新窗格起来时屏幕上是信任弹窗，按 `enter` 后是空输入框。"""
         fh.add_failure(self.herdr, command="agent start", who=WORKER, code="agent_not_ready", apply=True)
-        fh.add_reaction(self.herdr, on="start", who=WORKER, then=[{"screen": TRUST_DIALOG}])
+        fh.add_reaction(self.herdr, on="start", who=WORKER, then=[{"screen": screen}])
         fh.add_reaction(self.herdr, on="send-keys", who=WORKER, key="enter", then=[{"screen": EMPTY_INPUT}])
 
     def starts_working_on_prompt(self):
@@ -350,6 +350,119 @@ class PrivacyRefusedCase(_DispatchBase):
     def test_dispatch_json_unknown_privacy_refuses(self):
         (self.coord / "dispatch.json").write_text('{"privacy": "sometimes"}\n', encoding="utf-8")
         self.assert_refused(self.dispatch())
+
+
+def _claude_trust_dialog(decline_line, accept_line):
+    """Claude Code 目录信任弹窗：`No, exit` 紧挨在 `Yes, I trust this folder` 上面。"""
+    return (
+        "Accessing workspace:\n"
+        "\n"
+        "Quick safety check: Is this a project you created or one you trust?\n"
+        "\n"
+        f"{decline_line}\n"
+        f"{accept_line}\n"
+        "\n"
+        "Enter to confirm · Esc to cancel\n"
+    )
+
+
+class ClaudeTrustDialogCase(_DispatchBase):
+    """#110：Claude Code 目录信任框（`No, exit` 紧挨在 `Yes, I trust this folder` 上面）。"""
+
+    def test_claude_trust_dialog_cursor_on_no_moves_down_before_enter(self):
+        screen = _claude_trust_dialog("❯ No, exit", "  Yes, I trust this folder")
+        self.trust_dialog_on_start(screen=screen)
+        self.starts_working_on_prompt()
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        lines = done.out.splitlines()
+        self.assertGreaterEqual(len(lines), 1, done.out)
+        self.assertTrue(lines[-1].startswith(f"started: name={WORKER} "), lines)
+        self.assertEqual(fh.keys(self.herdr, WORKER), ["down", "enter"])
+        self.assertEqual(fh.received(self.herdr, WORKER), [BRIEF])
+
+    def test_claude_trust_dialog_numbered_greater_cursor_on_no_moves_down(self):
+        screen = _claude_trust_dialog(" > 1. No, exit", "   2. Yes, I trust this folder")
+        self.trust_dialog_on_start(screen=screen)
+        self.starts_working_on_prompt()
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(fh.keys(self.herdr, WORKER), ["down", "enter"])
+        self.assertEqual(fh.received(self.herdr, WORKER), [BRIEF])
+
+    def test_claude_trust_dialog_outside_repository_is_not_answered(self):
+        screen = _claude_trust_dialog("❯ No, exit", "  Yes, I trust this folder")
+        self.trust_dialog_on_start(screen=screen)
+        self.starts_working_on_prompt()
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        before = self.tab_ids()
+
+        done = self.dispatch(cwd=plain)
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        self.assertTrue(
+            any(line.startswith("failed: agent_not_ready") for line in done.out.splitlines()),
+            done.out,
+        )
+        self.assertEqual(fh.keys(self.herdr, WORKER), [])
+        self.assertEqual(fh.received(self.herdr, WORKER), [])
+        self.assert_closed_new_tab(before)
+
+    def test_claude_trust_dialog_cursor_on_yes_sends_only_enter(self):
+        screen = _claude_trust_dialog("  No, exit", "❯ Yes, I trust this folder")
+        self.trust_dialog_on_start(screen=screen)
+        self.starts_working_on_prompt()
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertTrue(
+            any(line.startswith(f"started: name={WORKER} ") for line in done.out.splitlines()),
+            done.out,
+        )
+        self.assertEqual(fh.keys(self.herdr, WORKER), ["enter"])
+        self.assertEqual(fh.received(self.herdr, WORKER), [BRIEF])
+
+    def test_claude_trust_dialog_without_cursor_is_not_answered(self):
+        screen = _claude_trust_dialog("  No, exit", "  Yes, I trust this folder")
+        self.trust_dialog_on_start(screen=screen)
+        self.starts_working_on_prompt()
+        before = self.tab_ids()
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        failed = [line for line in done.out.splitlines() if line.startswith("failed: ")]
+        self.assertEqual(len(failed), 1, done.out)
+        self.assertIn("Yes, I trust this folder", failed[0])
+        self.assertEqual(fh.keys(self.herdr, WORKER), [])
+        self.assertEqual(fh.received(self.herdr, WORKER), [])
+        self.assert_closed_new_tab(before)
+
+    def test_agy_trust_dialog_yes_above_no_sends_only_enter(self):
+        screen = (
+            "Accessing workspace:\n"
+            "\n"
+            "Do you trust the contents of this project?\n"
+            "\n"
+            "> Yes, I trust this folder\n"
+            "  No, exit\n"
+            "\n"
+            "↑/↓ Navigate · enter Confirm\n"
+        )
+        self.trust_dialog_on_start(screen=screen)
+        self.starts_working_on_prompt()
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(fh.keys(self.herdr, WORKER), ["enter"])
+        self.assertEqual(fh.received(self.herdr, WORKER), [BRIEF])
 
 
 if __name__ == "__main__":
