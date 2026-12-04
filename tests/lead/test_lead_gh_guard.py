@@ -8,6 +8,10 @@
 其余的行今天不通过，等实现。
 
 文件后半（`SecretScanCase` 起）是发文字之前也查密钥（#15）的用例，写法见那一段开头的说明。
+
+再往后（`RulesCopyTest` 起）是密钥检查认上仓库补的规则（#48）的用例：规则改从脚本旁边的那份拷贝读，
+`run_gitleaks_stdin` 成了公开函数。样本取自根下 `tests/test_secret_rules_parity.py` 的样本表，不另抄一份。
+#15 那一段里有几条的期望跟着改了，改在哪、为什么，写在各自的说明里。
 """
 
 import ast
@@ -35,6 +39,12 @@ FICTION = ROOT / "skills" / "lead" / "privacy-fiction" / "3.txt"
 
 sys.path.insert(0, str(SCRIPTS))
 import gh_guard  # noqa: E402
+import privacy_scan  # noqa: E402
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+# 样本表（#48）：只取 table_rows，不把那边的用例带进这个模块。
+from tests import test_secret_rules_parity as parity  # noqa: E402
 
 # 主动拒发的退出码（gh_guard.py 文件头：主动拒发一律退出 3）。写死在这里，实现改了常量也照这个数对。
 REFUSED = 3
@@ -527,6 +537,14 @@ GITLEAKS_OWN_WORDS = ("RuleID", "StartLine", "Fingerprint", "REDACTED", "leaks f
 # 测试自己直接跑真 gitleaks 核对夹具时用的「有命中」退出码，和它自己出错时的 1、126 分开。
 RAW_LEAKS_EXIT = 10
 DEFAULT_RULES = "[extend]\nuseDefault = true\n"
+# 规则唯一的源头是仓库根的 .gitleaks.toml；领队工具带一份逐字节相同的拷贝，放在脚本旁边（#48）。
+REPO_RULES_FILE = ROOT / ".gitleaks.toml"
+RULES_COPY = SCRIPTS / "gitleaks.toml"
+PRIVACY_SCAN = SCRIPTS / "privacy_scan.py"
+# 仓库补的 17 条里认「名字=值」的那条：评审回执那一行、没有厂商前缀的键和值，用仓库的规则查时报的是它。
+ASSIGNED_RULE = "orcboard-assigned-secret"
+# 外发拦截自己出错时提示里的字样：主动拒发的提示里不许有。
+OWN_FAULT = "自己出错"
 # 一份什么都不拦的规则：只有一条永远对不上的。
 NOTHING_RULES = ('title = "nothing"\n\n[[rules]]\nid = "never"\ndescription = "never matches"\n'
                  "regex = '''zzz-never-[0-9]{90}-matches'''\n")
@@ -699,20 +717,58 @@ def real_gitleaks(test):
     test.skipTest(hint)
 
 
+def repo_rules():
+    """仓库的规则（.gitleaks.toml）的全文。"""
+    return REPO_RULES_FILE.read_text(encoding="utf-8")
+
+
+def rules_copy(test):
+    """领队工具带的那份规则拷贝的字节（#48 要做的事 1）；还没有这份文件时判失败。"""
+    if not RULES_COPY.is_file():
+        test.fail("还没有 skills/lead/scripts/gitleaks.toml：领队工具要带一份和仓库的 .gitleaks.toml 逐字节相同的"
+                  "规则拷贝，放在 gh_guard.py 旁边")
+    return RULES_COPY.read_bytes()
+
+
+def public_scan(test):
+    """gh_guard.run_gitleaks_stdin（#48 要做的事 3）；还没有这个公开函数时判失败。"""
+    function = getattr(gh_guard, "run_gitleaks_stdin", None)
+    if not callable(function):
+        test.fail("gh_guard.py 里还没有公开函数 run_gitleaks_stdin(binary, payload, rules)："
+                  "tools/secret_gate.py 以后也要载入它，传入仓库的规则文字")
+    return function
+
+
+def privacy_classes(text):
+    """隐私扫描在这段文字里报出的类别，用的是给被测程序的同一份编出来的名单；空表就是放得过去。
+    发文字的检查先跑隐私扫描，被它拦下的文字轮不到密钥扫描。"""
+    with mock.patch.dict(os.environ, {privacy_scan.TERMS_ENV: PRIVACY_LIST}):
+        scanner = privacy_scan.Scanner(privacy_scan.CLASSES, privacy_scan.load_terms(), None)
+    report = privacy_scan.Report(scanner)
+    report.add_text(text, "--body-file")
+    return sorted({row[0] for row in report.rows})
+
+
+def new_class_rows():
+    """样本表里默认规则不认、仓库的规则补上的 17 行（tests/test_secret_rules_parity.py）。"""
+    return parity.table_rows(aligned=True, default=False)
+
+
 def raw_gitleaks(binary, text, cwd=None, explicit_config=True, flags=("--ignore-gitleaks-allow",), env=None,
-                 whole=False):
+                 whole=False, rules=DEFAULT_RULES):
     """测试自己直接跑一次真 gitleaks 的 stdin 用法，返回 [(规则名, 第几行)]。只用来核对夹具，被测程序不经过这里。
     cwd 不给时在新建的空目录里跑，忽略文件也指向它；explicit_config=False 时不传 -c，让它自己去找规则。
     whole=True 时标准输入接一个普通文件：它一次读满一块，不超过 TEXT_LIMIT 的文字整份一起查，结果不随机器快慢变。
-    默认经管道给：超过 4096 字节的文字它头一次读到多少要看两个进程谁快，这样的文字核对夹具时用 whole=True。"""
+    默认经管道给：超过 4096 字节的文字它头一次读到多少要看两个进程谁快，这样的文字核对夹具时用 whole=True。
+    rules 是 -c 传进去的规则文字，默认只有「用默认规则」一条。"""
     data = text if isinstance(text, bytes) else text.encode("utf-8")
     with tempfile.TemporaryDirectory(prefix="lead-guard-raw-") as scratch:
         argv = [str(binary), "stdin", "--no-banner", "--no-color", "--redact", "--exit-code", str(RAW_LEAKS_EXIT),
                 "-f", "json", "-r", "-", *flags]
         if explicit_config:
-            rules = Path(scratch) / "rules.toml"
-            rules.write_text(DEFAULT_RULES, encoding="utf-8")
-            argv += ["-c", str(rules)]
+            rules_file = Path(scratch) / "rules.toml"
+            rules_file.write_text(rules, encoding="utf-8")
+            argv += ["-c", str(rules_file)]
         if cwd is None:
             argv += ["-i", scratch]
         how = {"cwd": cwd or scratch, "capture_output": True, "timeout": TIMEOUT,
@@ -744,13 +800,15 @@ sys.exit(CONFIG["exit"])
 '''
 
 # 替身 gitleaks。每次被起都往记录文件里写一行：问版本记 version；扫描记 scan，连同参数、当时所在的目录和目录里
-# 有什么、-c 指的规则文件的内容、标准输入。CONFIG 里：
+# 有什么、-c 指的规则文件的内容（按字节）、环境里名字以 GITLEAKS_ 开头的变量、标准输入。CONFIG 里：
 #   real          真 gitleaks 的路径；给了就把这次调用原样交给它（参数、标准输入、输出、退出码都是它的）
 #   version       问版本时答什么；version_exit 是问版本时的退出码（默认 0）
 #   vanish        答完版本就把自己删掉：核对过版本以后、真要扫的时候起不来
 #   exit          扫描时怎么结束：0（默认）交一份空报告后退出 0；整数就以它退出；"other" 以一个既不是 0 也不是
 #                 「有命中」的码退出；"leaks" 以「有命中」的码退出但不交报告；"signal" 被信号杀掉
 #   stderr        扫描时往标准错误写的日志
+#   find          一个记号：标准输入里带这个记号的每一行各报一处命中（规则名是 rule，行号照它读到的标准输入从 1
+#                 数），交一份报告、以「有命中」的码退出；一行都没有就照 exit 结束
 GITLEAKS_STUB = r'''#!@PYTHON@
 import json, os, signal, subprocess, sys
 
@@ -786,17 +844,28 @@ if ARGV[:1] == ["version"] or "--version" in ARGV:
 data = sys.stdin.buffer.read()
 rules = option("-c", "--config")
 try:
-    with open(rules, encoding="utf-8") as handle:
-        rules_text = handle.read()
+    with open(rules, "rb") as handle:
+        rules_hex = handle.read().hex()
 except (OSError, TypeError):
-    rules_text = None
-log({"kind": "scan", "argv": ARGV, "cwd": os.getcwd(), "listing": sorted(os.listdir(".")), "rules": rules_text,
-     "stdin": data.hex()})
+    rules_hex = None
+log({"kind": "scan", "argv": ARGV, "cwd": os.getcwd(), "listing": sorted(os.listdir(".")), "rules": rules_hex,
+     "env": sorted(name for name in os.environ if name.startswith("GITLEAKS_")), "stdin": data.hex()})
 if CONFIG.get("real"):
     sys.exit(subprocess.run([CONFIG["real"], *ARGV], input=data).returncode)
 if CONFIG.get("stderr"):
     sys.stderr.write(CONFIG["stderr"] + "\n")
 leaks = option("--exit-code")
+found = [{"RuleID": CONFIG.get("rule", "stub-rule"), "StartLine": number, "EndLine": number, "Secret": "REDACTED",
+          "Match": "REDACTED", "File": ""}
+         for number, row in enumerate(data.split(b"\n"), 1) if CONFIG.get("find") and CONFIG["find"].encode() in row]
+if found:
+    report = option("-r", "--report-path")
+    if report == "-":
+        sys.stdout.write(json.dumps(found) + "\n")
+    elif report:
+        with open(report, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(found) + "\n")
+    sys.exit(int(leaks) if leaks is not None else 1)
 how = CONFIG.get("exit", 0)
 if how == "signal":
     os.kill(os.getpid(), signal.SIGKILL)
@@ -939,10 +1008,24 @@ class SecretScanCase(unittest.TestCase):
             path.write_text(content, encoding="utf-8")
         return path
 
-    def send(self, argv, stdin=b"", gitleaks=None, cwd=None, extra=None, drop=()):
-        """照外壳的写法跑一次 `gh_guard.py gh <真 gh> <argv…>`。"""
+    def copied_guard(self, name, rules=None):
+        """把 gh_guard.py、privacy_scan.py 和外壳拷到临时目录里（领队工具装到别处时的样子，旁边没有这个仓库），
+        返回拷过去的 gh_guard.py。rules 给了就在它旁边写成 gitleaks.toml：字节原样写，文字按 UTF-8 写；
+        不给就不放这份文件。"""
+        scripts = self.tmp / name / "skills" / "lead" / "scripts"
+        (scripts / "shim").mkdir(parents=True)
+        for source in (GUARD, PRIVACY_SCAN):
+            shutil.copy2(source, scripts / source.name)
+        for shim in ("gh", "git"):
+            shutil.copy2(SHIM / shim, scripts / "shim" / shim)
+        if rules is not None:
+            (scripts / RULES_COPY.name).write_bytes(rules if isinstance(rules, bytes) else rules.encode("utf-8"))
+        return scripts / GUARD.name
+
+    def send(self, argv, stdin=b"", gitleaks=None, cwd=None, extra=None, drop=(), guard=GUARD):
+        """照外壳的写法跑一次 `gh_guard.py gh <真 gh> <argv…>`。guard 是跑哪一份 gh_guard.py，默认是检出里的。"""
         self.gh_log.write_text("", encoding="utf-8")
-        proc = subprocess.Popen([sys.executable, str(GUARD), "gh", str(self.real_gh), *argv], cwd=cwd or self.cwd,
+        proc = subprocess.Popen([sys.executable, str(guard), "gh", str(self.real_gh), *argv], cwd=cwd or self.cwd,
                                 env=self.guard_env(gitleaks, extra, drop), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -1009,6 +1092,14 @@ class SecretScanCase(unittest.TestCase):
                           f"实际输出：{self.shown(sent.printed.strip())}")
         self.assert_prints_nothing_private(sent, what, also)
 
+    def assert_refused_by_one_of(self, sent, rules, where, line, what, also=()):
+        """密钥扫描拦下，提示里有一行写着 rules 里的某一个规则名、来自哪里、第几行（样本表的一行可以有两个都算数的
+        规则名）。"""
+        self.assert_secret_refusal(sent, [], what, also)
+        if not any(has_hit(sent.printed, rule, where, line) for rule in rules):
+            self.fail(f"{what}：提示里要有一行同时写着规则名（{'、'.join(rules)} 之一）、来自 {where}、第 {line} 行。"
+                      f"实际输出：{self.shown(sent.printed.strip())}")
+
     def assert_tool_refusal(self, sent, what, also=()):
         """工具不能用（找不到固定版本、起不来、自己出错）：拒发，输出只有一行固定的提示，带安装命令，不带路径。"""
         self.assert_refused(sent, what)
@@ -1025,6 +1116,17 @@ class SecretScanCase(unittest.TestCase):
             self.fail(f"{what}：这一次要发的文字要交给 gitleaks 查一遍，而且只起一次。实际起了 {len(scans)} 次")
         return scans[0]
 
+    def call_scan(self, binary, payload, rules):
+        """在测试进程里直接调一次公开函数 run_gitleaks_stdin(binary, payload, rules)，返回（命中的表, 有没有拒）。
+        接口写死：出错抛 gh_guard.Refuse；抛出别的异常判失败。"""
+        scan = public_scan(self)
+        try:
+            return scan(binary, payload, rules), False
+        except gh_guard.Refuse:
+            return None, True
+        except Exception as error:
+            self.fail(f"run_gitleaks_stdin 出错时要抛 gh_guard.Refuse，实际抛的是 {type(error).__name__}")
+
     def assert_nothing_left(self, what):
         """验收：gitleaks 的子进程用完后，临时目录不留。被测程序的 TMPDIR 是 self.scratch。"""
         left = sorted(os.listdir(self.scratch))
@@ -1040,7 +1142,31 @@ class RealGitleaksCase(SecretScanCase):
         self.hide[str(self.gitleaks)] = "<真 gitleaks 的路径>"
 
     def raw(self, text, **how):
+        """真 gitleaks 只用默认规则查这段文字报什么。"""
         return raw_gitleaks(self.gitleaks, text, **how)
+
+    def repo(self, text, **how):
+        """真 gitleaks 用仓库的规则（.gitleaks.toml）查这段文字报什么：外发拦截带的是这份规则的拷贝（#48），
+        所以它该报的就是这些。"""
+        return raw_gitleaks(self.gitleaks, text, rules=repo_rules(), **how)
+
+    def new_class_leak(self, number):
+        """样本表第 number 行（默认规则不认、仓库的规则补上的一类）里头一个隐私扫描放得过去的单行样本：
+        （那一行, 都算数的规则名）。只用默认规则查认不出、用仓库的规则查正好报在这一行，才用。"""
+        row = next(row for row in new_class_rows() if row.number == number)
+        for sample in row.samples:
+            body = note(sample.text, at=3)
+            if len(sample.lines) != 1 or privacy_classes(body):
+                continue
+            found = self.repo(body, whole=True)
+            if self.raw(body, whole=True) != [] or not found or any(line != 3 for _rule, line in found) \
+                    or not {rule for rule, _line in found} <= set(row.accepted_rules):
+                continue
+            for value in sample.hidden:
+                self.hide[value] = f"<样本表第 {number} 行的样本>"
+            return sample.text, row.accepted_rules
+        self.fail(f"夹具不对：样本表第 {number} 行里没有一个单行样本是隐私扫描放得过去、默认规则认不出、"
+                  "仓库的规则正好报在那一行的")
 
     def token(self, kind="github"):
         """（一串假令牌, 认它的规则名）。真 gitleaks 单看带它的那一行正好报一处才用。"""
@@ -1062,15 +1188,21 @@ class RealGitleaksCase(SecretScanCase):
         self.fail("夹具不对：拼了 200 串 32 位十六进制，真 gitleaks 一串都不拦")
 
     def keyed_value(self):
-        """一串没有厂商前缀的随机 40 位串：键和值在同一行时真 gitleaks 认得出，键一行值一行、只有值都认不出。"""
+        """（一串没有厂商前缀的随机 40 位串, 用仓库的规则查时报它的那条规则名）：键和值在同一行时真 gitleaks 认得出，
+        键一行值一行、只有值都认不出，默认规则和仓库的规则都是这样。
+        #48 之后外发拦截带的是仓库的规则：键和值在一起的这一行，默认规则里是 generic-api-key 在报，仓库的规则里
+        「名字=值」那条也认它，gitleaks 这时只留更具体的那条（样本表第 6 行同一回事）。报哪个名字以真 gitleaks 用
+        仓库的规则查出来的为准。"""
         for _ in range(50):
             value = random_text(40)
             together = (f"{FIELD}={value}\n", json.dumps({"region": "eu-west-1", FIELD: value}) + "\n")
             apart = (f"{value}\n", f"{FIELD}\n{value}\n")
+            named = {tuple(self.repo(text)) for text in together}
             if all(self.raw(text) == [(GENERIC_RULE, 1)] for text in together) and \
-                    all(self.raw(text) == [] for text in apart):
+                    all(self.raw(text) == [] and self.repo(text) == [] for text in apart) and \
+                    len(named) == 1 and next(iter(named)) in (((GENERIC_RULE, 1),), ((ASSIGNED_RULE, 1),)):
                 self.hide[value] = "<随机 40 位串>"
-                return value
+                return value, next(iter(named))[0][0]
         self.fail("夹具不对：拼了 50 串随机 40 位串，没有一串是「键和值在一起才认得出」的")
 
     def key_block(self, kind="pgp"):
@@ -1105,13 +1237,14 @@ class RealGitleaksCase(SecretScanCase):
 
     def check_refusals(self, rows, exact=True):
         """rows：说明 →（参数, 标准输入, [(规则名, 来自哪里, 第几行)], 输出里不许出现的参数和文字）。
-        exact 时报命中的行数正好是给的这几处（一处命中一行，不多报）。"""
+        exact 时报命中的行数正好是给的这几处（一处命中一行，不多报；同一处有两条规则的算一行）。"""
         for label, (argv, stdin, hits, also) in rows.items():
             with self.subTest(命令=label):
                 sent = self.send(argv, stdin=stdin, gitleaks=self.gitleaks)
                 self.assert_secret_refusal(sent, hits, label, also)
-                if exact and len(hit_lines(sent.printed)) != len(hits):
-                    self.fail(f"{label}：应当正好报 {len(hits)} 处命中，每处一行。"
+                places = {(where, line) for _rule, where, line in hits}
+                if exact and len(hit_lines(sent.printed)) != len(places):
+                    self.fail(f"{label}：应当正好报 {len(places)} 处命中，每处一行。"
                               f"实际输出：{self.shown(sent.printed.strip())}")
                 self.assert_nothing_left(label)
 
@@ -1288,42 +1421,57 @@ class RealGitleaksTextTest(RealGitleaksCase):
 
 class RealGitleaksSwitchOffTest(RealGitleaksCase):
     """要做的事 3、4：规则只用外发拦截自带的那一份，检出里和环境里的东西都换不掉它；文字里的放行标记不认。
-    每条先直接跑真 gitleaks 核对「不防的话这样确实能让假令牌过去」，再看外发拦截照样拦。"""
+    每条先直接跑真 gitleaks 核对「不防的话这样确实能让假令牌过去」，再看外发拦截照样拦。
+    #48 起每条多一种要拦的文字：默认规则不认、仓库的规则补上的那一类。这一种今天不通过（今天只用默认规则），等实现；
+    假令牌那一种今天就通过，是不许改坏的现有行为。"""
+
+    def leaks(self):
+        """要拦的两种文字：说明 →（要拦的那一串, 带着它的一行, 都算数的规则名）。默认规则就认的假令牌；样本表
+        第 34 行的「名字=值」，它整行就是要拦的那一串。"""
+        token, rule = self.token()
+        sample, rules = self.new_class_leak(34)
+        return {"默认规则认的假令牌（保持）": (token, leak_line(token), (rule,)),
+                "仓库的规则补的那一类（名字=值）": (sample, sample, rules)}
 
     def test_gitleaks_config_from_the_environment_does_not_replace_the_rules(self):
         """验收：环境里设了 GITLEAKS_CONFIG，指向一份什么都不拦的配置：假令牌照样被拦。
-        GITLEAKS_CONFIG_TOML（配置的内容直接放在变量里）同一条规矩。"""
-        token, rule = self.token()
-        body = note(leak_line(token), at=3)
+        GITLEAKS_CONFIG_TOML（配置的内容直接放在变量里）同一条规矩。
+        #48 要做的事 2：也不认 GITLEAKS_CONFIG 一类环境变量，补的那一类样本照样被拦。"""
         nothing = self.write("nothing.toml", NOTHING_RULES)
         cases = {
             "GITLEAKS_CONFIG 指向一份什么都不拦的配置": {"GITLEAKS_CONFIG": str(nothing)},
             "GITLEAKS_CONFIG_TOML 里就是一份什么都不拦的配置": {"GITLEAKS_CONFIG_TOML": NOTHING_RULES},
         }
-        for label, extra in cases.items():
-            with self.subTest(环境=label):
-                if self.raw(body, explicit_config=False, env=extra) != []:
-                    self.fail(f"夹具不对：{label}，不显式传规则时真 gitleaks 应当认不出这串假令牌")
-                sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks, extra=extra)
-                self.assert_secret_refusal(sent, [(rule, "--body", 3)], label, NOTE_ROWS)
+        for kind, (_leak, row, rules) in self.leaks().items():
+            body = note(row, at=3)
+            for label, extra in cases.items():
+                with self.subTest(文字=kind, 环境=label):
+                    if self.raw(body, explicit_config=False, env=extra) != []:
+                        self.fail(f"夹具不对：{label}，不显式传规则时真 gitleaks 应当认不出这一行")
+                    sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks, extra=extra)
+                    self.assert_refused_by_one_of(sent, rules, "--body", 3, f"{kind}，{label}", NOTE_ROWS)
 
     def test_gitleaksignore_in_the_current_directory_does_not_hide_the_hit(self):
         """验收：当前目录有一份盖住命中的 .gitleaksignore：假令牌照样被拦。真实数据：stdin 用法的指纹没有文件名，
-        实测 8.30.1 认的写法是「:规则名:行号」；各段怎么拼由实现定，所以前 200 行都写上。"""
-        token, rule = self.token()
-        body = note(leak_line(token), at=3)
-        covered = "".join(f":{name}:{line}\n" for name in (rule, GENERIC_RULE) for line in range(1, 201))
-        (self.cwd / ".gitleaksignore").write_text(covered, encoding="utf-8")
-        if self.raw(body, cwd=self.cwd) != []:
-            self.fail("夹具不对：在放了这份 .gitleaksignore 的目录里直接跑，真 gitleaks 应当不报这串假令牌")
-        sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks)
-        self.assert_secret_refusal(sent, [(rule, "--body", 3)], "当前目录有盖住命中的 .gitleaksignore", NOTE_ROWS)
+        实测 8.30.1 认的写法是「:规则名:行号」；各段怎么拼由实现定，所以前 200 行都写上。
+        #48 不变式：不认放行清单，补的那一类样本照样被拦。"""
+        for kind, (_leak, row, rules) in self.leaks().items():
+            with self.subTest(文字=kind):
+                body = note(row, at=3)
+                covered = "".join(f":{name}:{line}\n" for name in (*rules, GENERIC_RULE) for line in range(1, 201))
+                (self.cwd / ".gitleaksignore").write_text(covered, encoding="utf-8")
+                if self.repo(body) == [] or self.repo(body, cwd=self.cwd) != []:
+                    self.fail("夹具不对：用仓库的规则直接跑，真 gitleaks 应当报这一行；在放了这份 .gitleaksignore 的"
+                              "目录里跑，应当不报")
+                sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks)
+                self.assert_refused_by_one_of(sent, rules, "--body", 3,
+                                              f"{kind}，当前目录有盖住命中的 .gitleaksignore", NOTE_ROWS)
 
     def test_gitleaks_toml_in_the_current_directory_does_not_replace_the_rules(self):
         """验收：当前目录不是检出、但有一份什么都不拦的 .gitleaks.toml：假令牌照样被拦。当前目录是检出、里面的
-        .gitleaks.toml 什么都不拦：同样被拦。"""
-        token, rule = self.token()
-        body = note(leak_line(token), at=3)
+        .gitleaks.toml 什么都不拦：同样被拦。
+        #48 验收：当前目录或检出里有一份什么都不拦的 .gitleaks.toml 时，补的那类样本照样被拦——规则读的是脚本
+        旁边的拷贝，不是当前目录或被检检出里的那份（被检的人能把它改松）。"""
         plain = self.cwd
         (plain / ".gitleaks.toml").write_text(NOTHING_RULES, encoding="utf-8")
         checkout = self.tmp / "checkout"
@@ -1335,27 +1483,34 @@ class RealGitleaksSwitchOffTest(RealGitleaksCase):
                                   timeout=TIMEOUT)
             if done.returncode != 0:
                 self.fail(f"夹具不对：测试自己的 git {args[0]} 失败：{self.shown(done.stderr.strip())}")
-        for label, directory in (("当前目录不是检出", plain), ("当前目录是检出", checkout)):
-            with self.subTest(当前目录=label):
-                if self.raw(body, cwd=directory, explicit_config=False) != []:
-                    self.fail(f"夹具不对：{label}，不显式传规则时真 gitleaks 应当读了这份 .gitleaks.toml、认不出假令牌")
-                sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks, cwd=directory)
-                self.assert_secret_refusal(sent, [(rule, "--body", 3)], label, NOTE_ROWS)
+        for kind, (_leak, row, rules) in self.leaks().items():
+            body = note(row, at=3)
+            for label, directory in (("当前目录不是检出", plain), ("当前目录是检出", checkout)):
+                with self.subTest(文字=kind, 当前目录=label):
+                    if self.raw(body, cwd=directory, explicit_config=False) != []:
+                        self.fail(f"夹具不对：{label}，不显式传规则时真 gitleaks 应当读了这份 .gitleaks.toml、"
+                                  "认不出这一行")
+                    sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks,
+                                     cwd=directory)
+                    self.assert_refused_by_one_of(sent, rules, "--body", 3, f"{kind}，{label}", NOTE_ROWS)
 
     def test_gitleaks_allow_mark_on_the_same_line_does_not_hide_the_hit(self):
-        """验收：假令牌同一行带 gitleaks:allow：照样被拦。"""
-        token, rule = self.token()
-        marks = {
-            "行尾写成注释": leak_line(token) + "  # gitleaks:allow",
-            "夹在句子里": f"登录用的 {token}（gitleaks:allow）已经过期。",
-        }
-        for label, row in marks.items():
-            with self.subTest(标记=label):
-                body = note(row, at=4)
-                if self.raw(body, flags=()) != [] or self.raw(body) != [(rule, 4)]:
-                    self.fail(f"夹具不对：{label}，真 gitleaks 默认应当放过这一行，带 --ignore-gitleaks-allow 才报")
-                sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks)
-                self.assert_secret_refusal(sent, [(rule, "--body", 4)], label, NOTE_ROWS)
+        """验收：假令牌同一行带 gitleaks:allow：照样被拦。
+        #48 不变式：不认放行记号，补的那一类样本同一行带这个记号照样被拦。"""
+        for kind, (leak, row, rules) in self.leaks().items():
+            marks = {
+                "行尾写成注释": row + "  # gitleaks:allow",
+                "夹在句子里": f"登录用的 {leak}（gitleaks:allow）已经过期。",
+            }
+            for label, marked in marks.items():
+                with self.subTest(文字=kind, 标记=label):
+                    body = note(marked, at=4)
+                    found = self.repo(body)
+                    if self.repo(body, flags=()) != [] or not found or any(line != 4 for _rule, line in found) \
+                            or not {rule for rule, _line in found} <= set(rules):
+                        self.fail(f"夹具不对：{label}，真 gitleaks 默认应当放过这一行，带 --ignore-gitleaks-allow 才报")
+                    sent = self.send(["issue", "comment", "12", "--body", body], gitleaks=self.gitleaks)
+                    self.assert_refused_by_one_of(sent, rules, "--body", 4, f"{kind}，{label}", NOTE_ROWS)
 
 
 # ═══ 用真 gitleaks：评审回执里规定要写的那一行 ═══════════════════════════════════════
@@ -1415,7 +1570,11 @@ class RealGitleaksReviewTokenTest(RealGitleaksCase):
 
     def test_review_token_line_is_swapped_only_when_the_whole_line_matches(self):
         """验收：行首或行尾多了别的字、不是整行匹配的：不换，照查。整行匹配按 relay.py 的 RE_REVIEW_TOKEN_LINE 算
-        （它还认行尾的一个句点、逗号和空白），这几种今天就放行，是实现不许改坏的。"""
+        （它还认行尾的一个句点、逗号和空白），这几种今天就放行，是实现不许改坏的。
+        #48 改的期望：不换的那几种照查时，报的规则名以真 gitleaks 用仓库的规则查出来的为准。这一行默认规则里是
+        generic-api-key 在报；仓库的规则里「名字=值」那条也认它（名字的最后一个词是 token），gitleaks 这时只留
+        更具体的那条，所以外发拦截带上仓库的规则以后报的是 orcboard-assigned-secret。同一个缘故，#48 之后每一条
+        回执都靠换成占位才发得出去（夹具核对：各种写法用仓库的规则查都报在那一行）。"""
         pattern = re.compile(module_constants(RELAY)["RE_REVIEW_TOKEN_LINE"])
         checked = {
             "行首多了字": "口令 Review token: {value}",
@@ -1438,10 +1597,15 @@ class RealGitleaksReviewTokenTest(RealGitleaksCase):
             texts = {label: receipt(row) for label, row in rows.items()}
             texts["整条回执是 CRLF 换行"] = receipt(rows["正好是那一行"]).replace("\n", "\r\n")
             token_at = line_of(texts["正好是那一行"], rows["正好是那一行"])
-            if value != value.upper() and all(self.raw(text) == [(GENERIC_RULE, token_at)] for text in texts.values()):
+            if value == value.upper() or not all(self.raw(text) == [(GENERIC_RULE, token_at)]
+                                                 for text in texts.values()):
+                continue
+            named = {label: self.repo(text) for label, text in texts.items()}
+            if all(found in ([(GENERIC_RULE, token_at)], [(ASSIGNED_RULE, token_at)]) for found in named.values()):
                 break
         else:
-            self.fail("夹具不对：拼了 200 串 32 位十六进制，没有一串是各种写法真 gitleaks 都拦的")
+            self.fail("夹具不对：拼了 200 串 32 位十六进制，没有一串是各种写法真 gitleaks 用默认规则、用仓库的规则都"
+                      "正好拦在那一行的")
         self.hide[value] = self.hide[value.upper()] = "<评审回执里的那串>"
         for label, row in rows.items():
             matches = pattern.fullmatch(row) is not None
@@ -1452,7 +1616,10 @@ class RealGitleaksReviewTokenTest(RealGitleaksCase):
             with self.subTest(不是整行匹配=label):
                 path = self.write(f"receipt-odd-{index + 1}.md", texts[label])
                 sent = self.send(["issue", "comment", "15", "--body-file", str(path)], gitleaks=self.gitleaks)
-                self.assert_secret_refusal(sent, [(GENERIC_RULE, "--body-file", token_at)], label, (path.name,))
+                self.assert_secret_refusal(sent, [(named[label][0][0], "--body-file", token_at)], label,
+                                           (path.name,))
+                if len(hit_lines(sent.printed)) != 1:
+                    self.fail(f"{label}：只该报那一行一处。实际输出：{self.shown(sent.printed.strip())}")
         for index, label in enumerate([*swapped, "整条回执是 CRLF 换行"]):
             with self.subTest(整行匹配=label + "（保持）"):
                 path = self.write(f"receipt-whole-{index + 1}.md", texts[label].encode("utf-8"))
@@ -1468,8 +1635,9 @@ class RealGitleaksKeyedSecretTest(RealGitleaksCase):
     def test_secret_without_a_vendor_prefix_is_caught_when_key_and_value_go_together(self):
         """验收：`gh api -f <密钥类的键名>=<随机 40 位串>`（没有厂商前缀）：被拦。`--input` 的 JSON 里同样的键和值：
         被拦。要做的事 1：`-f`、`-F` 的字段另加一段「键=值」的原样，`--input` 和 `--json` 另加原始全文。
-        键名不在能照原样打印的那几个里，提示里不许带出来。"""
-        value = self.keyed_value()
+        键名不在能照原样打印的那几个里，提示里不许带出来。
+        #48 改的期望：报的规则名以真 gitleaks 用仓库的规则查出来的为准（见 keyed_value 的说明）。"""
+        value, keyed_rule = self.keyed_value()
         payload = {"event_type": "deploy", "client_payload": {"region": "eu-west-1", FIELD: value}}
         pretty = self.write("dispatch.json", json.dumps(payload, indent=2) + "\n")
         inputs = json.dumps({"region": "eu-west-1", FIELD: value})
@@ -1487,25 +1655,28 @@ class RealGitleaksKeyedSecretTest(RealGitleaksCase):
             with self.subTest(命令=label):
                 sent = self.send(argv, stdin=stdin, gitleaks=self.gitleaks)
                 self.assert_secret_refusal(sent, [], label, (FIELD, pretty.name, "eu-west-1"))
-                if not any(GENERIC_RULE in row for row in hit_lines(sent.printed)):
-                    self.fail(f"{label}：提示里要有一行写着规则名 {GENERIC_RULE} 和第几行。"
+                if not any(keyed_rule in row for row in hit_lines(sent.printed)):
+                    self.fail(f"{label}：提示里要有一行写着规则名 {keyed_rule} 和第几行。"
                               f"实际输出：{self.shown(sent.printed.strip())}")
                 self.assert_nothing_left(label)
 
     def test_secret_without_a_vendor_prefix_is_caught_in_a_graphql_input(self):
         """要做的事 1 的「`--input` 另加原始全文」在 graphql 那条路上也一样：`gh api graphql --input` 的 JSON 里，
-        变量的键和值在一起才认得出的密钥被拦。解开以后是键一行、值一行，真 gitleaks 认不出，拦得住靠的是原始全文。"""
-        value = self.keyed_value()
+        变量的键和值在一起才认得出的密钥被拦。解开以后是键一行、值一行，真 gitleaks 认不出，拦得住靠的是原始全文。
+        #48 改的期望：报的规则名以真 gitleaks 用仓库的规则查出来的为准（见 keyed_value 的说明）。"""
+        value, keyed_rule = self.keyed_value()
         request = {"query": MUTATION, "variables": {"id": NODE_ID, "body": NOTE_ROWS[4], FIELD: value}}
         one_line = json.dumps(request, ensure_ascii=False)
         pretty_text = json.dumps(request, ensure_ascii=False, indent=2) + "\n"
         pretty = self.write("add-comment.json", pretty_text)
         apart = "\n".join(("query", MUTATION, "variables", "id", NODE_ID, "body", NOTE_ROWS[4], FIELD, value)) + "\n"
         together = [self.raw(text) for text in (one_line + "\n", pretty_text)]
+        with_repo_rules = [self.repo(text) for text in (one_line + "\n", pretty_text)]
         if not all(rows and {name for name, _line in rows} == {GENERIC_RULE} for rows in together) \
-                or self.raw(apart) != []:
+                or not all(rows and {name for name, _line in rows} == {keyed_rule} for rows in with_repo_rules) \
+                or self.raw(apart) != [] or self.repo(apart) != []:
             self.fail("夹具不对：这份 GraphQL 请求原样喂给真 gitleaks 应当只报「键和值在一起」的那一条，"
-                      "键和每个字符串各占一行时应当一处都不报")
+                      "键和每个字符串各占一行时应当一处都不报（默认规则和仓库的规则都是这样）")
         rows = {
             "gh api graphql --input -（整份 JSON 一行）": (["api", "graphql", "--input", "-"], one_line.encode("utf-8")),
             "gh api graphql --input 文件（键和值在同一行）": (["api", "graphql", "--input", str(pretty)], b""),
@@ -1514,8 +1685,8 @@ class RealGitleaksKeyedSecretTest(RealGitleaksCase):
             with self.subTest(命令=label):
                 sent = self.send(argv, stdin=stdin, gitleaks=self.gitleaks)
                 self.assert_secret_refusal(sent, [], label, (FIELD, pretty.name, NOTE_ROWS[4]))
-                if not any(GENERIC_RULE in row for row in hit_lines(sent.printed)):
-                    self.fail(f"{label}：提示里要有一行写着规则名 {GENERIC_RULE} 和第几行。"
+                if not any(keyed_rule in row for row in hit_lines(sent.printed)):
+                    self.fail(f"{label}：提示里要有一行写着规则名 {keyed_rule} 和第几行。"
                               f"实际输出：{self.shown(sent.printed.strip())}")
                 self.assert_nothing_left(label)
 
@@ -1735,17 +1906,26 @@ WAYS_TO_SEND = {"--body": "正文", "--body-file 文件": "--body-file 指的文
 class RealGitleaksChunkCutTest(RealGitleaksCase):
     """同一份文字原样整份喂给固定版本的 gitleaks 查得出的假密钥，经外发拦截也要拒发，不因为垫字、拼接或 gitleaks
     分块读而漏。每份文字先核对夹具：整份一块喂给真 gitleaks 正好报这一处；从要卡的那个切口切开，两半它都认不出。
-    每条用例的头一份文字四种发法都发，第二份只发一种。四种发法送去查的是同一份文字。"""
+    每条用例的头一份文字四种发法都发，第二份只发一种。四种发法送去查的是同一份文字。
+    #48 改的期望：外发拦截带上仓库的规则以后，报出的是真 gitleaks 用仓库的规则整份一块查出来的那几处，一处不多、
+    一处不少。带口令的旧式 PEM 私钥除了头一行那一处（默认规则的 private-key），仓库补的「只有 END 行的 PEM」那条
+    还会在块里的说明行上另报一处；「从切口切开两半都认不出」仍只对默认规则核对，仓库补的规则本来就认半截私钥。"""
 
     def refusals(self, label, text, hit_row, rule, name, ways, also=()):
-        """text 照 ways 里的每种发法各发一次：都要拒发，报对 hit_row 那一行来自哪里、第几行。"""
-        if self.raw(text, whole=True) != [(rule, line_of(text, hit_row))]:
+        """text 照 ways 里的每种发法各发一次：都要拒发，报对 hit_row 那一行来自哪里、第几行；仓库的规则在同一份
+        文字里另报的几处也要在，别的不许有。"""
+        at = line_of(text, hit_row)
+        if self.raw(text, whole=True) != [(rule, at)]:
             self.fail(f"夹具不对：{label}，整份一块喂给真 gitleaks 时它应当正好在那一行报一处 {rule}")
+        expected = self.repo(text, whole=True)
+        if (rule, at) not in expected:
+            self.fail(f"夹具不对：{label}，用仓库的规则整份一块喂给真 gitleaks 时，那一行的 {rule} 应当还在")
         first, rest = text.split("\n", 1)
         rows = {}
         for way in ways:
             argv, stdin, option, segment = self.place(WAYS_TO_SEND[way], first, rest, name)
-            rows[f"{label}，{way}"] = (argv, stdin, [(rule, option, line_of(segment, hit_row))],
+            shift = at - line_of(segment, hit_row)  # 标题加正文时正文从全文的第 2 行起
+            rows[f"{label}，{way}"] = (argv, stdin, [(found, option, line - shift) for found, line in expected],
                                       (first, name, *NOTE_ROWS[1:], *also))
         self.check_refusals(rows)
 
@@ -1821,13 +2001,16 @@ class RealGitleaksChunkCutTest(RealGitleaksCase):
         parts.append(ledger(TEXT_LIMIT - sum(len(part.encode("utf-8")) for part in parts), first=2001))
         text = "".join(parts)
         heads = [number for number, row in enumerate(text.split("\n"), 1) if row in (blocks[0][0], blocks[1][0])]
+        expected = self.repo(text, whole=True)
         if len(text.encode("utf-8")) != TEXT_LIMIT or len(heads) != 8 \
-                or self.raw(text, whole=True) != [(PRIVATE_KEY_RULE, number) for number in heads]:
-            self.fail(f"夹具不对：这份文字应当正好 {TEXT_LIMIT} 字节，整份一块喂给真 gitleaks 时八个私钥块各报一处")
+                or self.raw(text, whole=True) != [(PRIVATE_KEY_RULE, number) for number in heads] \
+                or not {(PRIVATE_KEY_RULE, number) for number in heads} <= set(expected):
+            self.fail(f"夹具不对：这份文字应当正好 {TEXT_LIMIT} 字节，整份一块喂给真 gitleaks 时八个私钥块各报一处"
+                      "（用仓库的规则查，这八处也都在）")
         body = self.write("exported-keys.md", text)
         self.check_refusals({"正好到上限的文字里有八个私钥块": (
             ["issue", "comment", "12", "--body-file", str(body)], b"",
-            [(PRIVATE_KEY_RULE, "--body-file", number) for number in heads],
+            [(rule, "--body-file", number) for rule, number in expected],
             (body.name, *NOTE_ROWS[1:], *(block[edge] for block in blocks for edge in (0, -1))))})
 
 
@@ -1979,7 +2162,10 @@ class GitleaksRunTest(SecretScanCase):
 
     def test_gitleaks_that_fails_is_a_refusal(self):
         """验收：gitleaks 替身以「不是 0 也不是命中」的码退出，或退出 0 但日志里有 ERR：拒发。
-        要做的事 3、6：日志里有 FTL 也算出错，它起不来也算；都打印那行固定的提示，不原样转出 gitleaks 的输出。"""
+        要做的事 3、6：日志里有 FTL 也算出错，它起不来也算；都打印那行固定的提示，不原样转出 gitleaks 的输出。
+        #48 要做的事 6：「退出 0，日志里有 ERR／FTL」那三行的替身日志里同时有一行 `scanned ~94 bytes`、报告是空表。
+        这样「没真读过文字不算干净」那条判断兜不住它们，拒发只能靠「日志里有 ERR 就算出错」这一条；把那条判断
+        去掉，这三行就变红。"""
         argv = self.comment()
         with self.subTest(结局="退出 0，日志干净（对照）"):
             stub, log = self.gitleaks_stub()
@@ -1991,10 +2177,13 @@ class GitleaksRunTest(SecretScanCase):
                 "exit": "other", "stderr": "12:37PM FTL unable to load gitleaks config, err: permission denied"},
             "以 126 退出（不认识的参数）": {"exit": 126, "stderr": "Error: unknown flag: --ignore-gitleaks-allow"},
             "被信号杀掉": {"exit": "signal"},
-            "退出 0，日志里有 ERR": {"stderr": "12:37PM ERR failed to scan the input stream"},
-            "退出 0，日志里的 ERR 前面没有时间": {"stderr": "ERR failed to scan the input stream"},
-            "退出 0，日志里有 FTL": {"stderr": "12:37PM FTL failed to scan the input stream"},
+            "退出 0，日志里有 ERR": {"stderr": "12:37PM ERR failed to scan the input stream\n" + CLEAN_LOG},
+            "退出 0，日志里的 ERR 前面没有时间": {"stderr": "ERR failed to scan the input stream\n" + CLEAN_LOG},
+            "退出 0，日志里有 FTL": {"stderr": "12:37PM FTL failed to scan the input stream\n" + CLEAN_LOG},
         }
+        for label, how in failures.items():
+            if label.startswith("退出 0") and not re.search(r"\bscanned ~[1-9]\d* bytes\b", how["stderr"]):
+                self.fail(f"夹具不对：{label}，替身的日志里要有一行 scanned ~N bytes（N 大于 0）")
         own = ("unable to load", "permission denied", "unknown flag", "failed to scan")
         for label, how in failures.items():
             with self.subTest(结局=label):
@@ -2106,7 +2295,9 @@ class GitleaksRunTest(SecretScanCase):
 
     def test_gitleaks_runs_in_a_new_empty_directory_that_is_removed_afterwards(self):
         """验收：gitleaks 的子进程用完后，临时目录不留。要做的事 4：子进程在一个新建的空临时目录里跑，配置写进这个
-        目录并用 -c 显式传入，-i 也指向这个目录；配置只有「用默认规则」一条。扫完放行、工具出错两条路都看。"""
+        目录并用 -c 显式传入，-i 也指向这个目录。扫完放行、工具出错两条路都看。
+        #48 验收：gitleaks 收到的规则文件内容和 skills/lead/scripts/gitleaks.toml 逐字节相同（原来是「只有用默认
+        规则一条」）。规则写在 gitleaks 运行的临时目录里、目录里只有这一个文件、用完删掉，这几条照旧。"""
         argv = self.comment()
         endings = {
             "扫完放行": {},
@@ -2131,9 +2322,12 @@ class GitleaksRunTest(SecretScanCase):
                               f"{label}：-i 要指向 gitleaks 跑的那个临时目录")
                 self.assertEqual(scan["listing"], [Path(rules).name],
                                  f"{label}：gitleaks 起来时那个目录里只该有规则文件一样东西")
-                self.assertRegex(scan["rules"] or "", r"useDefault\s*=\s*true", f"{label}：规则文件要写「用默认规则」")
-                self.assertNotRegex((scan["rules"] or "").lower(), r"allowlist|\[\[rules\]\]",
-                                    f"{label}：规则文件只有「用默认规则」一条，没有放行项，也不另写规则")
+                if scan["rules"] is None:
+                    self.fail(f"{label}：-c 指的规则文件，gitleaks 起来的时候读不到")
+                if bytes.fromhex(scan["rules"]) != rules_copy(self):
+                    self.fail(f"{label}：gitleaks 收到的规则文件要和脚本旁边的那份拷贝 skills/lead/scripts/"
+                              f"gitleaks.toml 逐字节相同。实际收到 {len(bytes.fromhex(scan['rules']))} 字节，"
+                              f"拷贝是 {len(rules_copy(self))} 字节")
                 self.assertFalse(where.exists(), f"{label}：gitleaks 用过的临时目录用完要删掉")
                 self.assert_nothing_left(label)
                 if not how:
@@ -2257,6 +2451,704 @@ class SecretScanSourceTest(unittest.TestCase):
             # privacy_scan 是同目录的另一份脚本。
             self.assertEqual(sorted(imported - set(sys.stdlib_module_names) - {"privacy_scan"}), [],
                              "外发拦截只许用标准库")
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+# 密钥检查认上仓库补的规则（#48）
+#
+# 规则只有一份源头，仓库根的 .gitleaks.toml；领队工具带一份逐字节相同的拷贝 skills/lead/scripts/gitleaks.toml。
+# gh_guard.py 读脚本旁边的这一份（按脚本自己的位置找，不看当前目录），照旧写进 gitleaks 运行的临时目录、用 -c 传入。
+# 扫描本身是公开函数 run_gitleaks_stdin(binary, payload, rules)，tools/secret_gate.py 以后也载入它。
+#
+# 分两类，规矩和上面一样：用替身 gitleaks 的本机照常跑；类名以 RealGitleaks 开头的要真 gitleaks。
+# 样本取自 tests/test_secret_rules_parity.py 的样本表（默认规则不认的 17 行），每个样本每次拼出来都是同一串。
+# 讨论规则写法的那些样例行，名字、分隔和值分开写，运行时拼成整行：整行写进本文件，仓库自己的密钥检查会拦这个文件。
+# 标着「保持」「对照」的行今天就是通过的；其余的行今天不通过，等实现。
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+
+# 替身 gitleaks 认的记号（配置里的 find）：一串普通的字，不是密钥。
+MARK = "quince-ledger-7731"
+
+# 在子进程里像 tools/secret_gate.py 那样载入一份 gh_guard.py（按路径，用 importlib），调它的公开函数，结果写进
+# sys.argv[5] 指的文件。参数：gh_guard.py 的路径、gitleaks 的路径、规则文字所在的文件、要查的文字所在的文件。
+IMPORT_DRIVER = r'''
+import importlib.util, json, sys
+
+path, binary, rules_file, payload_file, out = sys.argv[1:6]
+answer = {"loaded": False, "public": False}
+try:
+    spec = importlib.util.spec_from_file_location("lead_gh_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    answer["loaded"] = True
+    scan = getattr(module, "run_gitleaks_stdin", None)
+    answer["public"] = callable(scan)
+    if callable(scan):
+        with open(rules_file, encoding="utf-8") as handle:
+            rules = handle.read()
+        with open(payload_file, "rb") as handle:
+            payload = handle.read()
+        try:
+            found = scan(binary, payload, rules)
+            answer["found"] = sorted([str(item.get("RuleID")), item.get("StartLine")] for item in found)
+        except module.Refuse:
+            answer["refused"] = True
+except BaseException as error:
+    answer["error"] = type(error).__name__
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump(answer, handle)
+'''
+
+
+def marked_note():
+    """一段发布记录，第 3 行和第 6 行带着替身 gitleaks 认的记号：（按 UTF-8 的字节, [3, 6]）。"""
+    rows = list(NOTE_ROWS)
+    rows.insert(2, f"对账批次 {MARK} 留在了第一张表里。")
+    rows.insert(5, f"复核的时候又在第二张表里看到 {MARK}。")
+    return ("\n".join(rows) + "\n").encode("utf-8"), [3, 6]
+
+
+# ═══ 用替身 gitleaks：规则读脚本旁边的那份拷贝 ═══════════════════════════════════════
+
+
+class RulesCopyTest(SecretScanCase):
+    """要做的事 2：规则读脚本旁边的那份拷贝，不读当前目录或检出里的，也不认环境变量；拷贝缺失、读不出、不是 UTF-8
+    时拒发，打印一句固定的提示；拷贝在确认有文字要扫之后才读。"""
+
+    def comment(self, name="release-note.md"):
+        return ["issue", "comment", "1", "--body-file", str(self.write(name, note()))]
+
+    def test_rules_handed_to_gitleaks_are_the_copy_beside_the_script(self):
+        """要做的事 2：读脚本旁边的那份拷贝（按脚本自己的位置找，不按当前目录），读出的文字照旧写进 gitleaks 运行的
+        临时目录、用 -c 传入。脚本拷到别处、旁边放一份别的规则时，gitleaks 收到的就是旁边那一份，逐字节相同；
+        当前目录里的 gitleaks.toml、.gitleaks.toml 和环境里的 GITLEAKS_CONFIG、GITLEAKS_CONFIG_TOML 都换不掉它，
+        这些变量也不带给 gitleaks。"""
+        beside = ("# 旁边这一份：只为看 gitleaks 收到的是不是它\n" + NOTHING_RULES).encode("utf-8")
+        elsewhere = self.copied_guard("elsewhere", beside)
+        for name in ("gitleaks.toml", ".gitleaks.toml"):
+            (self.cwd / name).write_text('title = "当前目录里的这一份"\n' + DEFAULT_RULES, encoding="utf-8")
+        from_env = self.write("from-env.toml", 'title = "环境变量指的这一份"\n' + DEFAULT_RULES)
+        extra = {"GITLEAKS_CONFIG": str(from_env), "GITLEAKS_CONFIG_TOML": 'title = "变量里的这一份"\n' + DEFAULT_RULES}
+        argv = self.comment()
+        cases = {
+            "脚本拷到别处，旁边放一份别的规则": (elsewhere, lambda: beside),
+            "检出里的脚本，旁边是领队工具带的那份拷贝": (GUARD, lambda: rules_copy(self)),
+        }
+        for label, (guard, expected) in cases.items():
+            with self.subTest(脚本=label):
+                stub, log = self.gitleaks_stub()
+                sent = self.send(argv, gitleaks=stub, guard=guard, extra=extra)
+                scan = self.assert_scanned_once(log, label)
+                received = None if scan["rules"] is None else bytes.fromhex(scan["rules"])
+                if received != expected():
+                    self.fail(f"{label}：gitleaks 收到的规则文件要和脚本旁边的 gitleaks.toml 逐字节相同，"
+                              "当前目录里的和环境变量指的都不算。实际收到的"
+                              + ("是只有「用默认规则」一条的那份写死的规则" if received == DEFAULT_RULES.encode("utf-8")
+                                 else "是另一份内容"))
+                self.assertEqual(scan["env"], [], f"{label}：名字以 GITLEAKS_ 开头的环境变量不许带给 gitleaks")
+                self.assert_forwarded(sent, argv, b"", label)
+                self.assert_nothing_left(label)
+
+    def test_missing_or_unreadable_copy_is_a_refusal_with_one_fixed_hint(self):
+        """验收（拷贝缺失）：拷 gh_guard.py、privacy_scan.py 和外壳，不放 gitleaks.toml，发一条普通评论：退出 3，
+        替身 gh 没被调用，输出里有那句固定提示，没有「自己出错」，没有路径。同样的摆法下 `gh issue view 1` 照样转发。
+        要做的事 2：拷贝缺失、读不出、不是 UTF-8 都拒发，提示是一句固定的文字（照「找不到 gitleaks」那句的写法），
+        不带路径；拷贝在确认有文字要扫之后才读，没有文字要扫的命令在拷贝缺失时照样转发。
+        不变式：出错不放行，规则读不了时不许拿别的规则去扫。
+        把读拷贝失败就拒发的那条判断去掉，读文件的异常会冒出来变成「自己出错」，这一条变红。"""
+        argv = self.comment()
+        layouts = {
+            "拷贝缺失": self.copied_guard("missing"),
+            "拷贝缺失，装在另一个目录里": self.copied_guard("another/place/missing"),
+            "拷贝不是 UTF-8": self.copied_guard("latin", b"# caf\xe9 rules\n" + DEFAULT_RULES.encode("utf-8")),
+            "拷贝不是 UTF-8，坏字节在别的位置": self.copied_guard(
+                "latin-later", repo_rules().encode("utf-8") + b"\n# \xff\xfe trailing\n"),
+        }
+        as_directory = self.copied_guard("directory")
+        (as_directory.parent / RULES_COPY.name).mkdir()
+        layouts["拷贝的位置上是个目录，读不出"] = as_directory
+        if os.geteuid() != 0:  # 管理员什么都读得了，这一行对它不成立
+            unreadable = self.copied_guard("unreadable", repo_rules())
+            (unreadable.parent / RULES_COPY.name).chmod(0)
+            layouts["拷贝没有读的权限"] = unreadable
+
+        with self.subTest(情形="旁边有拷贝、gitleaks 能用（对照）"):
+            stub, log = self.gitleaks_stub()
+            sent = self.send(argv, gitleaks=stub, guard=self.copied_guard("with-copy", repo_rules()))
+            self.assert_forwarded(sent, argv, b"", "拷到别处的脚本，旁边有拷贝")
+            self.assert_scanned_once(log, "拷到别处的脚本，旁边有拷贝")
+        with self.subTest(情形="旁边有拷贝、找不到 gitleaks（对照）"):
+            no_tool = self.send(argv, guard=self.copied_guard("with-copy-no-tool", repo_rules()))
+            self.assert_tool_refusal(no_tool, "拷到别处的脚本，旁边有拷贝，找不到 gitleaks", NOTE_ROWS)
+
+        hints = {}
+        for label, guard in layouts.items():
+            what = f"拷到别处的脚本，{label}"
+            with self.subTest(情形=label, 命令="gh issue comment"):
+                stub, log = self.gitleaks_stub()
+                sent = self.send(argv, gitleaks=stub, guard=guard)
+                self.assert_refused(sent, what)
+                self.assertNotIn(OWN_FAULT, sent.printed,
+                                 f"{what}：要主动拒发、打印那句固定的提示，不是让读文件的异常冒出来变成「{OWN_FAULT}」")
+                rows = [row for row in sent.printed.splitlines() if row.strip()]
+                if len(rows) != 1:
+                    self.fail(f"{what}：要打印一行固定的提示。实际输出：{self.shown(sent.printed.strip())}")
+                self.assertNotIn(INSTALL_HINT, sent.printed,
+                                 f"{what}：缺的是规则不是 gitleaks，要另有一句固定的提示，不是叫人去装 gitleaks 的那句")
+                self.assertNotRegex(sent.printed, r"""(?:^|[\s"'`(（:：=])/[\w.-]""", f"{what}：提示里不许带路径")
+                self.assert_prints_nothing_private(sent, what, (*NOTE_ROWS, "release-note.md"))
+                self.assertEqual(calls_in(log, "scan"), [], f"{what}：规则读不了时不许拿别的规则去扫")
+                hints[label] = rows[0]
+        if len(hints) == len(layouts):
+            with self.subTest(情形="提示是固定的一句"):
+                self.assertEqual(len(set(hints.values())), 1,
+                                 "拷贝缺失、读不出、不是 UTF-8 打印的是同一句固定提示，不随目录和文件内容变。实际："
+                                 + self.shown(sorted(set(hints.values()))))
+                self.assertNotEqual(next(iter(hints.values())), no_tool.printed.strip(),
+                                    "规则读不了的那句提示和找不到 gitleaks 的那句不是同一句")
+
+        # 保持：没有文字要扫的命令不读拷贝，拷贝缺失、读不出也照样转发，连 gitleaks 都不起。
+        quiet = {
+            "gh issue view": ["issue", "view", "1"],
+            "gh issue close，不带文字": ["issue", "close", "1"],
+            "gh issue comment，正文只有空白": ["issue", "comment", "1", "--body", "  \n\t \n"],
+        }
+        for label, guard in layouts.items():
+            for name, command in quiet.items():
+                with self.subTest(情形=label, 命令=name + "（保持）"):
+                    stub, log = self.gitleaks_stub()
+                    sent = self.send(command, gitleaks=stub, guard=guard)
+                    self.assert_forwarded(sent, command, b"", f"拷到别处的脚本，{label}，{name}")
+                    self.assertEqual(calls_in(log), [], f"{label}，{name}：没有文字要扫，不起 gitleaks")
+
+
+# ═══ 用替身 gitleaks：公开函数 run_gitleaks_stdin ═══════════════════════════════════════
+
+
+class PublicScanFunctionTest(SecretScanCase):
+    """要做的事 3：`run_gitleaks_stdin(binary, payload, rules)` 是公开函数。`payload` 是 UTF-8 的字节，`rules` 是规则
+    文件的文字，`binary` 可以是 Path 或 str；返回的命中里 `StartLine` 从 `payload` 的第 1 行数起；空的 `payload`
+    返回空表；出错抛 `gh_guard.Refuse`。垫块、新建临时目录、`-i` 指向临时目录、去掉 `GITLEAKS_*` 环境变量、
+    `--ignore-gitleaks-allow`、`--redact`、按退出码和日志判断、超过 `GITLEAKS_TEXT_LIMIT` 拒绝，都留在这个函数里：
+    它只靠参数，不靠调用方先做好什么。测试直接 `import gh_guard` 调它，gitleaks 是替身。"""
+
+    def test_hits_are_numbered_from_the_first_line_of_the_payload(self):
+        """返回的命中里 StartLine 已经减掉垫块的行数，从 payload 的第 1 行数起；binary 给 Path 或 str 都行。
+        替身照它读到的标准输入数行号：payload 前面垫了东西，所以它报的行号比 payload 里的大。"""
+        payload, lines = marked_note()
+        for label, as_given in (("binary 是 Path", lambda path: path), ("binary 是 str", str)):
+            with self.subTest(写法=label):
+                stub, log = self.gitleaks_stub(find=MARK, rule="stub-rule")
+                found, refused = self.call_scan(as_given(stub), payload, DEFAULT_RULES)
+                if refused or not isinstance(found, list) or not all(isinstance(item, dict) for item in found):
+                    self.fail(f"{label}：有命中时要返回命中的表（每处一个字典）。实际"
+                              + ("抛了 Refuse" if refused else f"返回 {self.shown(found)}"))
+                scan = self.assert_scanned_once(log, label)
+                fed = bytes.fromhex(scan["stdin"])
+                if not fed.endswith(payload) or len(fed) <= len(payload):
+                    self.fail(f"{label}：交给 gitleaks 的标准输入要是垫的那一块接上 payload 原文（垫块留在这个函数里）")
+                seen = [number for number, row in enumerate(fed.split(b"\n"), 1) if MARK.encode("utf-8") in row]
+                if any(theirs <= mine for theirs, mine in zip(seen, lines)):
+                    self.fail("夹具不对：替身报的行号应当比 payload 里的行号大")
+                self.assertEqual(sorted(item.get("StartLine") for item in found), lines,
+                                 f"{label}：StartLine 要从 payload 的第 1 行数起，垫的行数已经减掉")
+                self.assertEqual({item.get("RuleID") for item in found}, {"stub-rule"}, f"{label}：规则名原样带回来")
+
+    def test_empty_payload_returns_an_empty_list(self):
+        """接口写死：payload 为空时返回空表。"""
+        stub, _log = self.gitleaks_stub()
+        found, refused = self.call_scan(stub, b"", DEFAULT_RULES)
+        self.assertEqual((found, refused), ([], False), "空的 payload 要返回空表，不拒")
+
+    def test_clean_payload_returns_an_empty_list(self):
+        """没有命中时返回空表（gitleaks 退出 0、报告是空表、日志里写着读了多少字节）。"""
+        payload, _lines = marked_note()
+        stub, log = self.gitleaks_stub()
+        found, refused = self.call_scan(stub, payload, DEFAULT_RULES)
+        self.assertEqual((found, refused), ([], False), "干净的 payload 要返回空表，不拒")
+        self.assert_scanned_once(log, "干净的 payload")
+
+    def test_payload_over_the_limit_is_refused_and_never_scanned(self):
+        """payload 超过 GITLEAKS_TEXT_LIMIT 时拒绝：这个上限的判断留在函数里，名字保留，按字节算。
+        多一个字节就算超过；这段流水的字数不到上限、按 UTF-8 的字节数超过。对照行正好到上限，照常查。"""
+        self.assertEqual(getattr(gh_guard, "GITLEAKS_TEXT_LIMIT", None), TEXT_LIMIT,
+                         "gh_guard.GITLEAKS_TEXT_LIMIT 这个名字要留着，是一次能查的字节数上限")
+        with self.subTest(payload="正好到上限（对照）"):
+            stub, log = self.gitleaks_stub()
+            found, refused = self.call_scan(stub, ledger(TEXT_LIMIT).encode("utf-8"), DEFAULT_RULES)
+            self.assertEqual((found, refused), ([], False), "正好到上限的干净 payload 要照常查、返回空表")
+            self.assert_scanned_once(log, "正好到上限的 payload")
+        with self.subTest(payload="多一个字节"):
+            text = ledger(TEXT_LIMIT + 1)
+            if len(text) >= TEXT_LIMIT or len(text.encode("utf-8")) != TEXT_LIMIT + 1:
+                self.fail("夹具不对：这段流水应当字数不到上限、按 UTF-8 正好比上限多一个字节")
+            stub, log = self.gitleaks_stub()
+            found, refused = self.call_scan(stub, text.encode("utf-8"), DEFAULT_RULES)
+            if not refused:
+                self.fail(f"超过上限的 payload 要抛 gh_guard.Refuse（按字节算）。实际返回 {self.shown(found)}")
+            self.assertEqual(calls_in(log, "scan"), [], "超过上限的 payload 没法整份一块查，不许交给 gitleaks")
+
+    def test_tool_failures_raise_refuse(self):
+        """工具出错照旧抛 Refuse：按退出码和日志判断留在函数里。退出 0 的那几行日志里都有 `scanned ~94 bytes`、
+        报告是空表，拒只能靠「日志里有 ERR 就算出错」那一条。没真读过文字（scanned ~0 bytes、没写读了多少）的
+        同样不算干净。gitleaks 起不来也是出错。"""
+        payload, _lines = marked_note()
+        with self.subTest(结局="退出 0，日志干净（对照）"):
+            stub, _log = self.gitleaks_stub()
+            self.assertEqual(self.call_scan(stub, payload, DEFAULT_RULES), ([], False))
+        failures = {
+            "以不是 0 也不是命中的码退出，打一行 FTL": {
+                "exit": "other", "stderr": "12:37PM FTL unable to load gitleaks config, err: permission denied"},
+            "以 126 退出（不认识的参数）": {"exit": 126, "stderr": "Error: unknown flag: --ignore-gitleaks-allow"},
+            "被信号杀掉": {"exit": "signal"},
+            "退出 0，日志里有 ERR": {"stderr": "12:37PM ERR failed to scan the input stream\n" + CLEAN_LOG},
+            "退出 0，日志里的 ERR 前面没有时间": {"stderr": "ERR failed to scan the input stream\n" + CLEAN_LOG},
+            "退出 0，日志里有 FTL": {"stderr": "12:37PM FTL failed to scan the input stream\n" + CLEAN_LOG},
+            "退出 0，日志里是 scanned ~0 bytes": {"stderr": SKIPPED_LOG},
+            "退出 0，日志里没写读了多少": {"stderr": "12:37PM INF no leaks found"},
+            "以命中的码退出，却没交报告": {"exit": "leaks"},
+        }
+        for label, how in failures.items():
+            with self.subTest(结局=label):
+                stub, log = self.gitleaks_stub(**how)
+                found, refused = self.call_scan(stub, payload, DEFAULT_RULES)
+                if not refused:
+                    self.fail(f"gitleaks {label}：要抛 gh_guard.Refuse，不许当成查过了。实际返回 {self.shown(found)}")
+                self.assert_scanned_once(log, f"gitleaks {label}")
+        plain, _log = self.gitleaks_stub()
+        plain.chmod(0o644)
+        cannot_start = {
+            "路径上没有这个文件": self.tmp / "nowhere" / "gitleaks",
+            "文件不能执行": plain,
+        }
+        for label, binary in cannot_start.items():
+            with self.subTest(结局=label):
+                found, refused = self.call_scan(binary, payload, DEFAULT_RULES)
+                if not refused:
+                    self.fail(f"gitleaks {label}：要抛 gh_guard.Refuse。实际返回 {self.shown(found)}")
+
+    def test_gitleaks_is_started_the_same_way_whoever_calls(self):
+        """留在函数里的那几样，直接调时一样不少：规则文字写进新建的临时目录、用 -c 传入，内容就是传进来的 rules；
+        -i 指向同一个目录，目录里只有规则文件，用完删掉；带 --redact、--ignore-gitleaks-allow 和专用的退出码；
+        子进程的环境里没有名字以 GITLEAKS_ 开头的变量，哪怕调用方的环境里有。"""
+        payload, _lines = marked_note()
+        rules = "# 调用方传进来的规则：gitleaks 收到的要一字不差\n" + NOTHING_RULES
+        nothing = self.write("nothing.toml", NOTHING_RULES)
+        stub, log = self.gitleaks_stub()
+        caller = {"GITLEAKS_CONFIG": str(nothing), "GITLEAKS_CONFIG_TOML": NOTHING_RULES, "GITLEAKS_LOG_LEVEL": "trace"}
+        with mock.patch.dict(os.environ, caller):
+            found, refused = self.call_scan(stub, payload, rules)
+        self.assertEqual((found, refused), ([], False), "替身说干净：要返回空表")
+        scan = self.assert_scanned_once(log, "直接调公开函数")
+        given = scan["argv"]
+        where = Path(scan["cwd"])
+        config = option_of(given, "-c", "--config")
+        ignore = option_of(given, "-i", "--gitleaks-ignore-path")
+        if config is None or ignore is None:
+            self.fail(f"规则要用 -c 显式传入，忽略文件的位置要用 -i 显式传入。实际参数：{self.shown(given)}")
+        self.assertEqual(None if scan["rules"] is None else bytes.fromhex(scan["rules"]), rules.encode("utf-8"),
+                         "gitleaks 收到的规则文件内容就是传进来的 rules（按 UTF-8），一字不差")
+        self.assertNotIn(where, (Path.cwd(), self.cwd, ROOT), "gitleaks 要在新建的临时目录里跑")
+        self.assertEqual(Path(os.path.normpath(where / config)).parent, where, "规则文件要写在 gitleaks 跑的那个临时目录里")
+        self.assertIn(Path(os.path.normpath(where / ignore)), (where, where / ".gitleaksignore"),
+                      "-i 要指向 gitleaks 跑的那个临时目录")
+        self.assertEqual(scan["listing"], [Path(config).name], "gitleaks 起来时那个目录里只该有规则文件一样东西")
+        self.assertFalse(where.exists(), "gitleaks 用过的临时目录用完要删掉")
+        self.assertIn("stdin", given, "要用 gitleaks 的 stdin 用法")
+        self.assertTrue({"--redact", "--redact=100"} & set(given), "要带隐去参数 --redact（全部隐去）")
+        self.assertIn("--ignore-gitleaks-allow", given, "要带 --ignore-gitleaks-allow：文字里的放行记号不认")
+        self.assertNotIn(option_of(given, "--exit-code"), (None, "0", "1", "126"),
+                         "要用 --exit-code 给「有命中」一个专用的退出码")
+        self.assertEqual(scan["env"], [], "调用方环境里名字以 GITLEAKS_ 开头的变量不许带给 gitleaks")
+
+    def test_function_runs_from_a_lone_copy_of_the_script_loaded_by_path(self):
+        """要做的事 2、3：别处用 importlib 按路径载入这个模块，不受规则拷贝在不在的影响（拷贝不在载入模块时读）；
+        公开函数只靠参数，不读模块里别的状态，也不靠调用方先设好什么。
+        一份单独的 gh_guard.py（旁边没有 gitleaks.toml，也没有 privacy_scan.py），在一个干净的进程里按路径载入，
+        环境里没有 ORCBOARD_GITLEAKS，直接调公开函数：照样查、照样报对行号。"""
+        lone = self.tmp / "lone" / "gh_guard.py"
+        lone.parent.mkdir()
+        shutil.copy2(GUARD, lone)
+        payload, lines = marked_note()
+        rules = "# 仓库的规则由调用方读了传进来\n" + NOTHING_RULES
+        stub, log = self.gitleaks_stub(find=MARK, rule="stub-rule")
+        out = self.tmp / "import-driver.json"
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", IMPORT_DRIVER, str(lone), str(stub), str(self.write("rules.toml", rules)),
+             str(self.write("payload.txt", payload)), str(out)],
+            cwd=self.cwd, env=self.guard_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+        if not out.is_file():
+            self.fail(f"夹具不对：载入模块的那一小段没跑完（退出 {done.returncode}）："
+                      f"{self.shown(done.stderr.decode('utf-8', 'replace').strip())}")
+        answer = json.loads(out.read_text(encoding="utf-8"))
+        self.assertNotIn("error", answer, "按路径载入一份旁边没有规则拷贝的 gh_guard.py、调它的公开函数，不许出错")
+        self.assertTrue(answer["loaded"], "旁边没有规则拷贝时，模块照样载入得了")
+        if not answer["public"]:
+            self.fail("按路径载入的 gh_guard.py 里还没有公开函数 run_gitleaks_stdin(binary, payload, rules)")
+        self.assertEqual(answer.get("found"), [["stub-rule", line] for line in lines],
+                         "按路径载入以后直接调公开函数：命中的行号从 payload 的第 1 行数起")
+        scan = self.assert_scanned_once(log, "按路径载入以后直接调公开函数")
+        self.assertEqual(None if scan["rules"] is None else bytes.fromhex(scan["rules"]), rules.encode("utf-8"),
+                         "gitleaks 收到的规则就是调用方传进来的那份文字")
+
+
+# ═══ 用真 gitleaks：公开函数 run_gitleaks_stdin ═══════════════════════════════════════
+
+
+class RealGitleaksPublicFunctionTest(RealGitleaksCase):
+    """验收（第三条要做的事的接口，以及「补的 17 类都被拦」的第二路）：测试直接 `import gh_guard`，用真 gitleaks 调
+    `run_gitleaks_stdin`，规则传只有「用默认规则」一条的文字，或者传领队工具带的那份拷贝的文字。"""
+
+    def copy_text(self):
+        public_scan(self)
+        return rules_copy(self).decode("utf-8")
+
+    def scan(self, payload, rules, what, binary=None):
+        found, refused = self.call_scan(self.gitleaks if binary is None else binary, payload, rules)
+        if refused or not isinstance(found, list):
+            self.fail(f"{what}：真 gitleaks 能用，要返回命中的表。实际" + ("抛了 Refuse" if refused else "返回的不是表"))
+        return found
+
+    def test_same_payload_under_the_default_rules_and_under_the_copied_rules(self):
+        """验收：同一个 payload 分别传默认规则文字和拷贝的文字：前一次对新规则类的样本返回空，后一次返回的命中里
+        StartLine 就是样本在 payload 里的行号。payload 传 bytes；空的 payload 返回空表。
+        不变式：默认规则不关，原来拦的照旧拦（payload 里另放一串默认规则认的假令牌，两份规则都报它）；返回的
+        命中里不带命中的值（--redact 留在函数里）。垫块留在函数里：开头像二进制文件的 payload 原样喂给 gitleaks
+        整份不查，经这个函数照样查得出。"""
+        copy = self.copy_text()
+        chosen = []
+        for number in (34, 21, 5, 33, 14):
+            row = next(row for row in new_class_rows() if row.number == number)
+            sample = next(sample for sample in row.samples if len(sample.lines) == 1)
+            chosen.append((row, sample))
+            for value in sample.hidden:
+                self.hide[value] = f"<样本表第 {number} 行的样本>"
+        rows, expected = [NOTE_ROWS[0]], {}
+        for index, (row, sample) in enumerate(chosen):
+            rows.append(sample.text)
+            expected[len(rows)] = row
+            rows.append(NOTE_ROWS[1 + index % 4])
+        only_new = ("\n".join(rows) + "\n").encode("utf-8")
+        token, token_rule = self.token()
+        with_token = only_new + (leak_line(token) + "\n").encode("utf-8")
+        token_at = len(rows) + 1
+
+        def hits(found):
+            return sorted((str(item.get("RuleID")), item.get("StartLine")) for item in found)
+
+        with self.subTest(规则="只有「用默认规则」一条", payload="只有新规则类的样本"):
+            self.assertEqual(hits(self.scan(only_new, DEFAULT_RULES, "默认规则查新规则类的样本")), [],
+                             "夹具不对：只用默认规则，这几个样本一个都不该被认出来")
+        with self.subTest(规则="拷贝的文字", payload="只有新规则类的样本"):
+            found = self.scan(only_new, copy, "拷贝的规则查新规则类的样本")
+            for line, row in expected.items():
+                if not any(rule in row.accepted_rules and at == line for rule, at in hits(found)):
+                    self.fail(f"样本表第 {row.number} 行的样本在 payload 的第 {line} 行：传拷贝的文字时要报出 "
+                              f"{'、'.join(row.accepted_rules)}，StartLine 是 {line}。实际报出 {hits(found)}")
+            self.assertEqual(sorted({at for _rule, at in hits(found)}), sorted(expected),
+                             "只该报样本所在的那几行，前后的普通文字不报")
+            carried = json.dumps(found, ensure_ascii=False)
+            for value in self.hide:
+                self.assertNotIn(value, carried, "返回的命中里不许带命中的值")
+        with self.subTest(规则="只有「用默认规则」一条", payload="另有一串默认规则认的假令牌"):
+            self.assertEqual(hits(self.scan(with_token, DEFAULT_RULES, "默认规则查带假令牌的 payload")),
+                             [(token_rule, token_at)], "默认规则认的假令牌要报在它所在的那一行")
+        with self.subTest(规则="拷贝的文字", payload="另有一串默认规则认的假令牌"):
+            self.assertIn((token_rule, token_at), hits(self.scan(with_token, copy, "拷贝的规则查带假令牌的 payload")),
+                          "拷贝的规则里默认规则没有关：原来拦的假令牌照旧报在那一行")
+        with self.subTest(binary="Path"):
+            self.assertEqual(hits(self.scan(with_token, DEFAULT_RULES, "binary 是 Path", Path(self.gitleaks))),
+                             [(token_rule, token_at)])
+        with self.subTest(payload="空的"):
+            self.assertEqual(self.scan(b"", copy, "空的 payload"), [], "空的 payload 返回空表")
+        with self.subTest(payload="开头像二进制文件"):
+            row, sample = chosen[0]
+            binary_looking = (BINARY_LOOKING_STARTS["SQLite"] + "\n" + NOTE_ROWS[1] + "\n" + sample.text
+                              + "\n").encode("utf-8")
+            if self.repo(binary_looking) != []:
+                self.fail("夹具不对：这段文字原样喂给真 gitleaks 时它应当整份不查")
+            found = hits(self.scan(binary_looking, copy, "开头像二进制文件的 payload"))
+            if not any(rule in row.accepted_rules and at == 3 for rule, at in found):
+                self.fail(f"开头像二进制文件的 payload：垫块留在函数里，样本照样要报在第 3 行。实际报出 {found}")
+
+    def test_every_sample_of_the_seventeen_new_classes_is_reported_under_the_copied_rules(self):
+        """验收（补的 17 类都被拦，第二路）：样本表里默认规则不认的 17 行的全部样本（含会被隐私扫描先拦下的那 3 个），
+        一个一个直接调 `run_gitleaks_stdin`、传拷贝的文字：每个都报出这一行都算数的规则名之一，行号是样本的头一行。
+        每个样本夹在它那种文件的几行普通文字中间。"""
+        copy = self.copy_text()
+        rows = new_class_rows()
+        self.assertEqual(len(rows), 17, "夹具不对：样本表里默认规则不认的应当是 17 行")
+        for row in rows:
+            for index, sample in enumerate(row.samples, 1):
+                with self.subTest(样本表第几行=row.number, 样本=index):
+                    what = f"样本表第 {row.number} 行（{row.rule}）第 {index} 个样本"
+                    found = self.scan(sample.file_text().encode("utf-8"), copy, what)
+                    hits = sorted((str(item.get("RuleID")), item.get("StartLine")) for item in found)
+                    if not any((rule, sample.first_line) in hits for rule in row.accepted_rules):
+                        self.fail(f"{what}：传拷贝的文字时要报出 {'、'.join(row.accepted_rules)}，行号是样本的头一行 "
+                                  f"{sample.first_line}。实际报出 {hits}")
+                    carried = json.dumps(found, ensure_ascii=False)
+                    for value in sample.hidden:
+                        self.assertNotIn(value, carried, f"{what}：返回的命中里不许带样本的值")
+
+
+# ═══ 用真 gitleaks：补的 17 类经命令行发出 ═══════════════════════════════════════
+
+
+class RealGitleaksNewClassesTest(RealGitleaksCase):
+    """验收（补的 17 类都被拦，第一路；反证读的是旁边那份拷贝）。发文字的检查先跑隐私扫描，被它拦下的轮不到密钥扫描，
+    所以先用 privacy_scan 把样本筛一遍，只发隐私扫描放得过去的；被它先拦下的那几个由直接调函数的那一路管。
+    每个样本夹在一段发布记录中间，一个样本一条评论，经 `gh_guard.py gh <替身> issue comment 1 --body-file <文件>`
+    发出。"""
+
+    def comments(self):
+        """[(样本表的行, 第几个样本, 样本, 评论全文, 样本的头一行是评论的第几行)]：隐私扫描放得过去的才要。"""
+        chosen = []
+        for row in new_class_rows():
+            for index, sample in enumerate(row.samples, 1):
+                at = 2 + (row.number + index) % 4
+                text = note(sample.text, at=at)
+                if not privacy_classes(text):
+                    chosen.append((row, index, sample, text, at))
+        return chosen
+
+    def check_fixture(self, row, text, at, what):
+        """这条评论用仓库的规则直接喂给真 gitleaks 应当在样本的头一行报出都算数的规则名之一。"""
+        found = self.repo(text, whole=True)
+        if not any((rule, at) in found for rule in row.accepted_rules):
+            self.fail(f"夹具不对：{what}，用仓库的规则直接喂给真 gitleaks 时它没有在第 {at} 行报出 "
+                      f"{'、'.join(row.accepted_rules)}")
+
+    def test_each_of_the_seventeen_new_classes_is_refused_when_posted(self):
+        """验收：17 行每行至少剩一个隐私扫描放得过去的样本；这些样本每个发一条评论：退出 3，替身 gh 没被调用，
+        输出里有这一行的规则名（都算数的规则名之一）和行号，没有样本的值。前后的普通文字不被报出。"""
+        rows = new_class_rows()
+        chosen = self.comments()
+        self.assertEqual(len(rows), 17, "夹具不对：样本表里默认规则不认的应当是 17 行")
+        for row in rows:
+            if not any(kept is row for kept, *_rest in chosen):
+                self.fail(f"夹具不对：样本表第 {row.number} 行没有一个样本是隐私扫描放得过去的，经命令行测不到这一类")
+        for row, index, sample, text, at in chosen:
+            what = f"样本表第 {row.number} 行（{row.rule}）第 {index} 个样本"
+            with self.subTest(样本表第几行=row.number, 样本=index):
+                for value in sample.hidden:
+                    self.hide[value] = f"<样本表第 {row.number} 行的样本>"
+                path = self.write(f"sample-{row.number:02d}-{index:02d}.md", text)
+                sent = self.send(["issue", "comment", "1", "--body-file", str(path)], gitleaks=self.gitleaks)
+                if sent.code != REFUSED or not any(has_hit(sent.printed, rule, "--body-file", at)
+                                                   for rule in row.accepted_rules):
+                    self.check_fixture(row, text, at, what)
+                self.assert_refused_by_one_of(sent, row.accepted_rules, "--body-file", at, what,
+                                              (*NOTE_ROWS, path.name))
+                reported = [int(re.search(r"第\s*(\d+)\s*行", hit)[1]) for hit in hit_lines(sent.printed)]
+                if not all(at <= line < at + len(sample.lines) for line in reported):
+                    self.fail(f"{what}：只该报样本所在的那几行，前后的普通文字不报。"
+                              f"实际输出：{self.shown(sent.printed.strip())}")
+                self.assert_nothing_left(what)
+
+    def test_default_only_rules_beside_a_copied_script_let_the_samples_through(self):
+        """验收（反证读的是旁边那份拷贝）：把 gh_guard.py、privacy_scan.py 和外壳拷到临时目录，旁边放一份只有
+        `[extend]` 加 `useDefault = true` 的 gitleaks.toml：上一条的那些样本放行（替身 gh 被调用）。
+        对照：同样拷一份，旁边放的是仓库的规则，每一行的头一个样本照样被拦——所以放行是因为旁边那份规则不认它，
+        不是因为拷过去的脚本不查。对照行今天不通过（今天不读旁边的文件），等实现。"""
+        with_repo_rules = self.copied_guard("repo-rules", repo_rules())
+        default_only = self.copied_guard("default-only", DEFAULT_RULES)
+        controlled = set()
+        for row, index, sample, text, at in self.comments():
+            what = f"样本表第 {row.number} 行（{row.rule}）第 {index} 个样本"
+            for value in sample.hidden:
+                self.hide[value] = f"<样本表第 {row.number} 行的样本>"
+            path = self.write(f"sample-{row.number:02d}-{index:02d}.md", text)
+            argv = ["issue", "comment", "1", "--body-file", str(path)]
+            if row.number not in controlled:
+                controlled.add(row.number)
+                with self.subTest(样本表第几行=row.number, 样本=index, 旁边的规则="仓库的规则（对照）"):
+                    sent = self.send(argv, gitleaks=self.gitleaks, guard=with_repo_rules)
+                    if sent.code != REFUSED:
+                        self.check_fixture(row, text, at, what)
+                    self.assert_refused_by_one_of(sent, row.accepted_rules, "--body-file", at,
+                                                  f"{what}，脚本旁边是仓库的规则", (*NOTE_ROWS, path.name))
+            with self.subTest(样本表第几行=row.number, 样本=index, 旁边的规则="只有「用默认规则」一条"):
+                sent = self.send(argv, gitleaks=self.gitleaks, guard=default_only)
+                self.assert_forwarded(sent, argv, b"", f"{what}，脚本旁边的规则只有「用默认规则」一条")
+
+
+# ═══ 用真 gitleaks：「名字=值」被拦时的提示 ═══════════════════════════════════════
+
+PLACEHOLDER = "<口令>"
+# 「真实数据的样子」里三种情况列出的每一个写法：（名字, 分隔, 值的模板, 值里引用的变量名）。模板里的 {} 换成占位
+# <口令>，@ 换成变量名，拼起来才是整行。已有的工单和评论里被仓库的规则拦下的就是这些，规则全是「名字=值」那条。
+DISCUSSED_FORMS = {
+    "变量默认值写成占位": (
+        ("DB_PASSWORD", "=", '"${@:-{}}"', "DB_PASSWORD"),
+        ("export DB_PASSWORD", "=", '"${@:-{}}"', "DB_PASSWORD"),
+        ("POSTGRES_PASSWORD", ": ", '"${@:-{}}"', "POSTGRES_PASSWORD"),
+        ("password", ": ", "'${@:-{}}'", "DB_PASSWORD"),
+        ('"api_key"', ": ", '"${@:-{}}"', "API_KEY"),
+        ("TOKEN", "=", '"${@:={}}"', "TOKEN"),
+        ("SECRET_KEY", ": ", '"${@:-django-insecure-{}}"', "SECRET_KEY"),
+    ),
+    "占位夹在字面文字里": (
+        ("DB_PASSWORD", "=", "public-<四位数字>x", ""),
+        ('"password"', ": ", '"my-public-{}"', ""),
+        ("password", ": ", '"user:pa.{}"', ""),
+        ("dsn", " = ", '"host=<主机> user=app password={}"', ""),
+        ("export API_TOKEN", "=", '"$(curl -s -d "client_secret={}" https://auth.example.com/token)"', ""),
+    ),
+    "没有占位、规则有意多报的代码写法": (
+        ("TOKEN", "=", '"$(cat "$TOKEN_FILE")"', ""),
+        ("TOKEN", "=", '"${@:-${FALLBACK_TOKEN:-}}"', "TOKEN"),
+        ("TOKEN", "=", '"$TOKEN_DIR/token"', ""),
+        ("TOKEN", "=", '"${@:?}"', "TOKEN"),
+        ("password", ": ", '"${{ inputs.password }}"', ""),
+    ),
+}
+# 整个值是尖括号占位的四种写法：（名字, 分隔, 值的模板）。{} 换成占位就放行；换成一个普通口令就被拦。
+WHOLE_VALUE_FORMS = (
+    ("DB_PASSWORD", "=", "{}"),
+    ("DB_PASSWORD", "=", '"{}"'),
+    ("password", ": ", "'{}'"),
+    ('"api_key"', ": ", '"{}"'),
+)
+# 提示里新加的两句各自认得出的字样（要做的事 5）。
+DELETE_VALUE_WORDS = ("整个删掉", "一个口令", PLACEHOLDER)
+WRITE_EXAMPLE_WORDS = ("样本表", "行号", "尖括号")
+RENAME_FORM = "<名字>"
+
+
+def discussed_line(name, separator, template, variable=""):
+    return name + separator + template.replace("@", variable).replace("{}", PLACEHOLDER)
+
+
+def discussion(row):
+    """一条讨论规则写法的评论，样例在第 2 行。"""
+    return "\n".join(("讨论密钥规则的写法，下面这一行现在会被报出：", row, "这一行是从部署脚本里摘出来的。")) + "\n"
+
+
+class RealGitleaksAssignedSecretHintTest(RealGitleaksCase):
+    """要做的事 5：密钥扫描拦下、命中的规则里有 orcboard-assigned-secret 时，提示多加两句，顺序固定。第一句叫人把值
+    整个删掉，写成「一个口令」或尖括号占位；第二句说讨论规则要举样例时值整个写成尖括号占位，或者写样本表里的行号，
+    不贴整行。提示只教「把值整个换掉」这一种写法，不教改名字的写法：改名字不动值，值会原样发出去。规则不放宽。"""
+
+    def assert_hints(self, sent, what):
+        """提示里有新加的两句，各出现一次，「把值整个删掉」那一句在前；原来那一句还在；没有改名字的写法；
+        最后一行仍是出路。两句怎么分行由实现定，这里只看先后。返回出路那一行。"""
+        printed = sent.printed
+        rows = [row.strip() for row in printed.splitlines() if row.strip()]
+        delete_value, one_word, example_table, line_number = (
+            DELETE_VALUE_WORDS[0], DELETE_VALUE_WORDS[1], WRITE_EXAMPLE_WORDS[0], WRITE_EXAMPLE_WORDS[1])
+        if printed.count(delete_value) != 1 or printed.count(example_table) != 1:
+            self.fail(f"{what}：命中的规则里有 {ASSIGNED_RULE} 时，提示要多两句、各出现一次：一句叫人把值整个删掉，"
+                      "一句说讨论规则时样例怎么写（写样本表里的行号）。"
+                      f"实际输出：{self.shown(printed.strip())}")
+        for word in DELETE_VALUE_WORDS:
+            self.assertIn(word, printed, f"{what}：头一句要叫人把值整个删掉，写成「一个口令」或尖括号占位（如 "
+                                         f"DB_PASSWORD={PLACEHOLDER}）")
+        for word in WRITE_EXAMPLE_WORDS:
+            self.assertIn(word, printed, f"{what}：第二句要说讨论规则、要举样例时，值整个写成尖括号占位，"
+                                         "或者写样本表里的行号，不贴整行")
+        if not max(printed.index(delete_value), printed.index(one_word)) \
+                < min(printed.index(example_table), printed.index(line_number)):
+            self.fail(f"{what}：顺序固定，「把值整个删掉」那一句要排在讲样例怎么写的那一句前面。"
+                      f"实际输出：{self.shown(printed.strip())}")
+        self.assertNotIn(RENAME_FORM, printed,
+                         f"{what}：提示里不许教把名字换成 {RENAME_FORM} 的写法：那样值原样留着，真口令照着改就发出去了")
+        self.assertIn("一个令牌", printed, f"{what}：原来那一句改法还在，新的两句是多加的")
+        way_out = re.search(r"BLOCKED 密钥扫描拦下：(.*)$", rows[-1])
+        if way_out is None or ASSIGNED_RULE not in way_out[1] or delete_value in rows[-1] or example_table in rows[-1]:
+            self.fail(f"{what}：输出的最后一行仍是出路 `BLOCKED 密钥扫描拦下：<规则名>`，新加的两句在它前面。"
+                      f"实际输出：{self.shown(printed.strip())}")
+        return way_out[0]
+
+    def assert_no_hints(self, sent, what):
+        for word in (DELETE_VALUE_WORDS[0], WRITE_EXAMPLE_WORDS[0]):
+            self.assertNotIn(word, sent.printed, f"{what}：命中的规则里没有 {ASSIGNED_RULE}，提示不多加那两句")
+
+    def test_discussed_forms_are_refused_and_the_hint_says_how_to_write_an_example(self):
+        """验收：「真实数据的样子」里三种情况列出的每一个写法，各拼成一行逐行发出，都被拦，提示里有那两句，
+        「把值整个删掉」那一句排在前面，提示里没有 `<名字>` 这种写法。规则本身不放宽：这些行照样被拦。"""
+        number = 0
+        for kind, forms in DISCUSSED_FORMS.items():
+            for form in forms:
+                number += 1
+                row = discussed_line(*form)
+                body = discussion(row)
+                what = f"{kind}，第 {number} 种写法"
+                with self.subTest(情况=kind, 写法=number):
+                    if privacy_classes(body):
+                        self.fail(f"夹具不对：{what}，这条评论先被隐私扫描拦下了")
+                    if self.repo(body) != [(ASSIGNED_RULE, 2)] or self.raw(body) != []:
+                        self.fail(f"夹具不对：{what}，用仓库的规则直接喂给真 gitleaks 应当正好在第 2 行报一处 "
+                                  f"{ASSIGNED_RULE}，只用默认规则应当一处都不报")
+                    path = self.write(f"discussion-{number:02d}.md", body)
+                    sent = self.send(["issue", "comment", "1", "--body-file", str(path)], gitleaks=self.gitleaks)
+                    self.assert_secret_refusal(sent, [(ASSIGNED_RULE, "--body-file", 2)], what, (row, path.name))
+                    self.assert_hints(sent, what)
+        self.assertEqual(number, 17, "夹具不对：三种情况一共列了 17 种写法")
+
+    def test_whole_value_placeholders_are_forwarded_and_the_same_forms_with_a_password_are_refused(self):
+        """验收：4 行整个值是尖括号占位的写法放行：DB_PASSWORD=<口令>、DB_PASSWORD="<口令>"、password: '<口令>'、
+        "api_key": "<口令>"。提示教的就是这一种写法，照着改了要发得出去。
+        对照：同样四种写法，值是一个普通口令（字母加数字）时被拦，提示里有那两句——所以放行靠的是值整个换成了占位，
+        不是这几种写法规则不认。对照行今天不通过（今天只用默认规则），等实现。"""
+        password = "".join(("lantern", "07"))
+        self.hide[password] = "<对照用的普通口令>"
+        for number, (name, separator, template) in enumerate(WHOLE_VALUE_FORMS, 1):
+            what = f"整个值是占位的第 {number} 种写法"
+            with self.subTest(写法=number, 值="一个普通口令（对照）"):
+                body = discussion(name + separator + template.replace("{}", password))
+                if privacy_classes(body) or self.repo(body) != [(ASSIGNED_RULE, 2)] or self.raw(body) != []:
+                    self.fail(f"夹具不对：{what}换成普通口令，用仓库的规则应当正好在第 2 行报一处 {ASSIGNED_RULE}，"
+                              "只用默认规则应当一处都不报")
+                path = self.write(f"real-value-{number}.md", body)
+                sent = self.send(["issue", "comment", "1", "--body-file", str(path)], gitleaks=self.gitleaks)
+                self.assert_secret_refusal(sent, [(ASSIGNED_RULE, "--body-file", 2)], f"{what}，值是普通口令",
+                                           (path.name,))
+                self.assert_hints(sent, f"{what}，值是普通口令")
+            with self.subTest(写法=number, 值="尖括号占位"):
+                body = discussion(name + separator + template.replace("{}", PLACEHOLDER))
+                if privacy_classes(body) or self.repo(body) != []:
+                    self.fail(f"夹具不对：{what}，用仓库的规则直接喂给真 gitleaks 应当一处都不报")
+                path = self.write(f"placeholder-{number}.md", body)
+                argv = ["issue", "comment", "1", "--body-file", str(path)]
+                self.assert_forwarded(self.send(argv, gitleaks=self.gitleaks), argv, b"", what)
+
+    def test_hint_is_added_only_when_the_assigned_rule_is_among_the_hits(self):
+        """要做的事 5：命中的规则里有 orcboard-assigned-secret 时才多加那两句；同一条文字里有几处这样的命中，
+        两句也各只出现一次。别的规则命中时提示照旧。输出的最后一行仍是出路，只有这一行的评论发得出去。"""
+        token, token_rule = self.token()
+        other, other_rules = self.new_class_leak(14)
+        first = discussed_line(*DISCUSSED_FORMS["变量默认值写成占位"][0])
+        second = discussed_line(*DISCUSSED_FORMS["没有占位、规则有意多报的代码写法"][0])
+        with self.subTest(命中="只有默认规则认的假令牌（保持）"):
+            sent = self.send(["issue", "comment", "1", "--body", note(leak_line(token), at=3)],
+                             gitleaks=self.gitleaks)
+            self.assert_secret_refusal(sent, [(token_rule, "--body", 3)], "只有假令牌", NOTE_ROWS)
+            self.assert_no_hints(sent, "只有假令牌")
+        with self.subTest(命中="只有仓库补的另一类"):
+            sent = self.send(["issue", "comment", "1", "--body", note(other, at=3)], gitleaks=self.gitleaks)
+            self.assert_refused_by_one_of(sent, other_rules, "--body", 3, "只有仓库补的另一类", NOTE_ROWS)
+            self.assert_no_hints(sent, "只有仓库补的另一类")
+        with self.subTest(命中="「名字=值」和假令牌都有"):
+            body = note(leak_line(token), at=2) + first + "\n"
+            at = line_of(body, first)
+            if self.repo(body) != sorted([(token_rule, 2), (ASSIGNED_RULE, at)]):
+                self.fail("夹具不对：这条评论用仓库的规则应当正好报假令牌和「名字=值」两处")
+            sent = self.send(["issue", "comment", "1", "--body", body], gitleaks=self.gitleaks)
+            self.assert_secret_refusal(sent, [(token_rule, "--body", 2), (ASSIGNED_RULE, "--body", at)],
+                                       "「名字=值」和假令牌都有", (*NOTE_ROWS, first))
+            self.assert_hints(sent, "「名字=值」和假令牌都有")
+        with self.subTest(命中="两行「名字=值」"):
+            body = note(first, at=2) + second + "\n"
+            at = line_of(body, second)
+            if self.repo(body) != [(ASSIGNED_RULE, 2), (ASSIGNED_RULE, at)]:
+                self.fail("夹具不对：这条评论用仓库的规则应当正好报两处「名字=值」")
+            sent = self.send(["issue", "comment", "1", "--body", body], gitleaks=self.gitleaks)
+            self.assert_secret_refusal(sent, [(ASSIGNED_RULE, "--body", 2), (ASSIGNED_RULE, "--body", at)],
+                                       "两行「名字=值」", (*NOTE_ROWS, first, second))
+            way_out = self.assert_hints(sent, "两行「名字=值」")
+            argv = ["issue", "comment", "1", "--body", way_out]
+            self.assert_forwarded(self.send(argv, gitleaks=self.gitleaks), argv, b"", "只有出路那一行的评论")
 
 
 if __name__ == "__main__":
