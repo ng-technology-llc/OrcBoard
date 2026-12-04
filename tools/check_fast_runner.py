@@ -14,15 +14,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # ── 始终要跑的快检 ──────────────────────────────────────────────
-# 导入检查（check.sh 开头的 ast 扫描）、check_copy、契约自检——这些本来就快。
+# 导入检查（check.sh 开头的 ast 扫描）、check_copy、契约自检、接口清单与拷贝比对——这些本来就快。
 ALWAYS_CHECKS = [
-    "import_scan",     # 测试文件不能读本地路径
-    "check_copy",      # 文字用词防回退
-    "contract_self",   # 契约自检
-    "check_ruff",      # 后台 Python 的 ruff 检查，只拦新增（#1415，只查改到的 .py）
+    "import_scan",          # 测试文件不能读本地路径
+    "check_copy",           # 文字用词防回退
+    "contract_self",        # 契约自检
+    "contract_manifest",    # 接口清单比对
+    "lead_contract_copy",   # 接口说明拷贝比对
+    "check_ruff",           # 后台 Python 的 ruff 检查，只拦新增（#1415，只查改到的 .py）
 ]
 
-# ── 只改文档 → 直接通过 ──────────────────────────────────────────
+# ── 只改文档 → 只跑两项契约同步比对，跳过其余检查和测试 ─────────
 DOC_ONLY_EXTENSIONS = {".md", ".scratch", ".txt"}
 
 # ── 文件本身不是模块、但测试它的是某个测试文件 ─────────────────────
@@ -201,7 +203,7 @@ def changed_files(commit_range: str | None) -> list[str]:
 
 
 def is_doc_only(files: list[str]) -> bool:
-    """只改了文档、.md、.scratch 时直接通过。"""
+    """只改了文档、.md、.scratch。"""
     return all(
         Path(f).suffix in DOC_ONLY_EXTENSIONS
         for f in files
@@ -389,22 +391,33 @@ if violations:
     return result.returncode == 0
 
 
+def _run_tool(python: str, rel_path: str, *args: str) -> bool:
+    """运行仓库内检查脚本；脚本不存在时返回 True。"""
+    script = ROOT / rel_path
+    if not script.exists():
+        return True
+    result = subprocess.run([python, "-I", str(script), *args], cwd=ROOT)
+    return result.returncode == 0
+
+
 def run_check_copy(python: str) -> bool:
     """跑 tools/check_copy.py。"""
-    check_copy = ROOT / "tools" / "check_copy.py"
-    if not check_copy.exists():
-        return True
-    result = subprocess.run([python, "-I", str(check_copy)], cwd=ROOT)
-    return result.returncode == 0
+    return _run_tool(python, "tools/check_copy.py")
 
 
 def run_contract_self(python: str) -> bool:
     """跑 tools/contract_check.py --self-test。"""
-    contract = ROOT / "tools" / "contract_check.py"
-    if not contract.exists():
-        return True
-    result = subprocess.run([python, "-I", str(contract), "--self-test"], cwd=ROOT)
-    return result.returncode == 0
+    return _run_tool(python, "tools/contract_check.py", "--self-test")
+
+
+def run_contract_manifest(python: str) -> bool:
+    """跑 docs/contract/schemas/endpoints/_collect.py --check。"""
+    return _run_tool(python, "docs/contract/schemas/endpoints/_collect.py", "--check")
+
+
+def run_lead_contract_copy(python: str) -> bool:
+    """跑 tools/lead_contract_copy.py --check。"""
+    return _run_tool(python, "tools/lead_contract_copy.py", "--check")
 
 
 def run_check_ruff(python: str, files: list[str]) -> bool:
@@ -421,11 +434,7 @@ def run_check_ruff(python: str, files: list[str]) -> bool:
 
 def run_check_layers(python: str) -> bool:
     """跑 tools/check_layers.py。"""
-    check_layers_tool = ROOT / "tools" / "check_layers.py"
-    if not check_layers_tool.is_file():
-        return True
-    result = subprocess.run([python, "-I", str(check_layers_tool)], cwd=ROOT)
-    return result.returncode == 0
+    return _run_tool(python, "tools/check_layers.py")
 
 
 def get_move_allow_targets() -> dict[Path, tuple[str, list[str]]]:
@@ -489,15 +498,26 @@ def main() -> None:
 
     print(f"check-fast: 检测到 {len(files)} 个改动文件")
 
-    # 只改了文档 → 直接通过
+    # 两项契约比对放在 is_doc_only 之前：只改了 docs/contract/*.md 也必须校验同步。
+    failed = False
+    for name, check_fn in (
+        ("contract_manifest", run_contract_manifest),
+        ("lead_contract_copy", run_lead_contract_copy),
+    ):
+        if not check_fn(python):
+            print(f"check-fast: FAIL {name}", file=sys.stderr)
+            failed = True
+
+    # 只改了文档 → 跑完两项比对，其余检查与测试跳过
     if is_doc_only(files):
+        if failed:
+            sys.exit(1)
         print("check-fast: 只改了文档，跳过测试。")
         return
 
     test_files, reasons = select_tests(files)
-    failed = False
 
-    # 始终要跑的快检
+    # 始终要跑的快检（其余项）
     print("check-fast: 跑始终检查...")
     if not run_import_scan(python):
         print("check-fast: FAIL import_scan", file=sys.stderr)
