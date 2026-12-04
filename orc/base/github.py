@@ -102,9 +102,8 @@ def call(
     `timeout=None` 表示不设超时。
 
     当退出码非 0 且 `kind == "rate_limited"` 时，若给了 `on_rate_limit`，调用 `on_rate_limit(result)`；
-    返回真就以原参数重试，直到不再限额或回调返回假。接力的回调写法：在 `on_rate_limit` 里调
-    `wait_for_quota(max_wait=…, timeout=None)`；抛 `GitHubError` 就返回假（读不到重置时间不再重试）；
-    返回假（未等到重置）就由调用方决定唤醒领队或再等一轮；返回真就返回真。
+    返回真就以原参数重试，直到不再限额或回调返回假。接力的回调写法：回调至少等 60 秒再返回真，
+    等多久按一次 `call` 设上限，读不到额度就返回假；写法见接力的 `_github_rate_limit_waiter`。
     """
     import subprocess
 
@@ -172,9 +171,14 @@ def _is_usable_number(value: Any) -> bool:
     )
 
 
-def quota(resource: str = "graphql", *, timeout: float | None = GH_TIMEOUT) -> Quota:
-    """读取指定资源的当前额度（不消耗额度）。"""
-    res = call(["api", "rate_limit"], timeout=timeout)
+def quota(
+    resource: str = "graphql",
+    *,
+    timeout: float | None = GH_TIMEOUT,
+    env: Mapping[str, str] | None = None,
+) -> Quota:
+    """读取指定资源的当前额度（不消耗额度）；`env` 的意思同 `call`。"""
+    res = call(["api", "rate_limit"], timeout=timeout, env=env)
     if not res.ok:
         raise GitHubError(f"gh exit {res.returncode}", res.kind or "failed", result=res)
     try:
@@ -347,8 +351,14 @@ def _rest_error_kind(res: Result, status: int | None, headers: Mapping[str, str]
     return "failed"
 
 
-def rest_get(path: str, *, repo: str | None = None, cwd: str | Path | None = None) -> Response:
-    """带 ETag 条件读和跨进程盘上缓存的 REST GET；304 复用缓存不消耗额度。"""
+def rest_get(
+    path: str,
+    *,
+    repo: str | None = None,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Response:
+    """带 ETag 条件读和跨进程盘上缓存的 REST GET；304 复用缓存不消耗额度。`env` 的意思同 `call`。"""
     request_path, key = _cache_key(path, repo, cwd)
     filename = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
     cache_path = cache_dir() / filename
@@ -359,7 +369,7 @@ def rest_get(path: str, *, repo: str | None = None, cwd: str | Path | None = Non
         argv.extend(["-H", f"If-None-Match: {cached[0]}"])
     argv.append(request_path)
 
-    res = call(argv, cwd=cwd)
+    res = call(argv, cwd=cwd, env=env)
     status, headers, body = _parse_http_response(res.stdout, res.stderr)
 
     if status == 304 and cached is not None:
@@ -392,14 +402,15 @@ def changed(
     *,
     repo: str | None = None,
     cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> str | None:
-    """读取工单或合并请求的 updated_at；读取失败（missing/readonly 除外）或缺少时间时返回 None。"""
+    """读取工单或合并请求的 updated_at；读取失败（missing/readonly 除外）或缺少时间时返回 None。`env` 的意思同 `call`。"""
     resource = _REST_KINDS.get(kind)
     if resource is None:
         raise GitHubError(f"invalid kind: {kind!r}", "invalid")
     path = f"repos/{{owner}}/{{repo}}/{resource}/{number}"
     try:
-        response = rest_get(path, repo=repo, cwd=cwd)
+        response = rest_get(path, repo=repo, cwd=cwd, env=env)
     except GitHubError as exc:
         if exc.kind in _PASSTHROUGH_ERRORS:
             raise
