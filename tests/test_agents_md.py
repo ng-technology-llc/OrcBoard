@@ -1,4 +1,5 @@
-"""规矩文件的测试（#18）：`AGENTS.md` 写明这是公开仓库，`CLAUDE.md` 只引入它，三个文件里和现状对不上的说法去掉。
+"""规矩文件的测试（#18、#44）：`AGENTS.md` 写明这是公开仓库，`CLAUDE.md` 只引入它，三个文件里和现状对不上的说法去掉；
+跳过提交钩子只留一个例外（测试写手提交先写的红测试），做法写在「提交前检查与整套检查」一节，推送不许跳过。
 
 查的是仓库根下的 `AGENTS.md`、`CLAUDE.md`、`README.md` 本身，不打桩。`RuleFilesTest.root` 指向哪个目录，
 就查那个目录下的这三个文件；`MutationTest` 把三个文件拷进临时目录、改坏一处，再把 `RuleFilesTest` 整个跑一遍，
@@ -18,6 +19,7 @@ RULE_FILES = ("AGENTS.md", "CLAUDE.md", "README.md")
 PUBLIC_TITLE = "这是公开仓库"
 
 # #18「要做的事」第 1 条给的原文，标题和正文不增不减。以后要改这一节的写法，在同一张单里连这里一起改。
+# #44 只在「不用 `--no-verify`」后面加了括号里的唯一例外（RED_TEST_EXCEPTION），其余各句没动。
 APPROVED_SECTION = """\
 ## 这是公开仓库
 
@@ -27,10 +29,23 @@ APPROVED_SECTION = """\
 - 要举例就用虚构的：`example.com`、`<用户>`、`<主机>`、「一个令牌」。测试数据一律由程序生成，不拷真实的日志、对话和别处的样本。
 - 工单和评论里的出处只写 `来源：R<编号>`。
 - 不往工单、评论、合并请求里传图片和截图：图片过不了扫描，写文字结论即可。
-- 提交、推送、发文字时各有一道检查。被拦下说明写法有问题：照提示改写再发。不用 `--no-verify`，不换钩子目录，不绕过 `gh` 和 `git` 的拦截，不在 GitHub 网页上直接改文件。
+- 提交、推送、发文字时各有一道检查。被拦下说明写法有问题：照提示改写再发。不用 `--no-verify`（唯一例外：测试写手提交先写的红测试，做法见「提交前检查与整套检查」；推送不许跳过），不换钩子目录，不绕过 `gh` 和 `git` 的拦截，不在 GitHub 网页上直接改文件。
 - 只在分给你的工作树里写。不读凭据文件，不碰正在运行的看板和它的状态目录。
 - 发现已经有东西漏出去：立刻停手，告诉领队，不自己悄悄删。
 """
+
+# #44：跳过提交钩子的写法在 AGENTS.md 里只许出现在两处，各占一行。
+NO_VERIFY = "--no-verify"
+CHECKS_TITLE = "提交前检查与整套检查"
+# 公开仓库一节里加的那个括号，和括号里说推送的半句。
+RED_TEST_EXCEPTION = "（唯一例外：测试写手提交先写的红测试，做法见「提交前检查与整套检查」；推送不许跳过）"
+PUSH_HALF = "；推送不许跳过"
+# 两处都要写明：只限测试写手提交红测试。
+ONLY_FOR = ("测试写手", "红测试")
+# 两处都要写明：推送不许跳过。「推送」和「跳过」在同一句里，中间带着「不」。
+PUSH_NOT_SKIPPED = re.compile(r"推送[^。；]*?不[^。；]*?跳过")
+# 「提交前检查与整套检查」那一条要写出的两道闸的命令。
+GATE_COMMANDS = ("python3 -I tools/privacy_gate.py", "python3 -I tools/secret_gate.py")
 
 # 验收点名的 12 个词：这一节里每个至少出现一次。
 MUST_NAME = (
@@ -132,6 +147,14 @@ class RuleFilesTest(unittest.TestCase):
         hits = [(number, line) for number, line in numbered_lines(self.read(name)) if phrase in line]
         self.assertEqual(hits, [], f"{name} 里还有「{phrase}」（行号, 行）")
 
+    def no_verify_line(self, title):
+        """AGENTS.md 标题是 title 的一节里写到 `--no-verify` 的那一行；应当恰好一行。"""
+        found = section(self.read("AGENTS.md"), title)
+        self.assertIsNotNone(found, f"AGENTS.md 里没有标题是「{title}」的一节")
+        lines = [line for line in found[2] if NO_VERIFY in line]
+        self.assertEqual(len(lines), 1, f"「{title}」一节里写到 `{NO_VERIFY}` 的应当恰好一行，现在 {len(lines)} 行")
+        return lines[0]
+
     # ── 「这是公开仓库」一节 ──────────────────────────────────────
 
     def test_public_section_exists_once(self):
@@ -177,6 +200,44 @@ class RuleFilesTest(unittest.TestCase):
         _, _, lines = self.public_section()
         self.assertEqual(len([line for line in lines if "传图片" in line]), 1,
                          f"「{PUBLIC_TITLE}」一节里说传图片的规矩应当恰好一条")
+
+    # ── 跳过提交钩子的唯一例外（#44）──────────────────────────────
+
+    def test_no_verify_is_written_in_exactly_two_places(self):
+        """验收：AGENTS.md 里 `--no-verify` 出现两处，一处在公开仓库一节（例外），一处在提交前检查一节（做法）。
+
+        和合入后确认的命令是同一个数法：写到它的行恰好两行。别的小节里再出现，就是多放开了一种跳过。
+        """
+        text = self.read("AGENTS.md")
+        spans = {title: section(text, title) for title in (PUBLIC_TITLE, CHECKS_TITLE)}
+        for title, found in spans.items():
+            self.assertIsNotNone(found, f"AGENTS.md 里没有标题是「{title}」的一节")
+        where = []
+        for number, line in numbered_lines(text):
+            if NO_VERIFY in line:
+                inside = [title for title, found in spans.items() if found[0] <= number < found[1]]
+                where.append(inside[0] if inside else f"别处（第 {number} 行）")
+        self.assertEqual(where, [PUBLIC_TITLE, CHECKS_TITLE],
+                         f"AGENTS.md 里写到 `{NO_VERIFY}` 的应当恰好两行：「{PUBLIC_TITLE}」一行、「{CHECKS_TITLE}」一行")
+
+    def test_both_no_verify_places_allow_only_test_writer_red_tests_and_no_skipped_push(self):
+        """验收：两处都写明只限测试写手提交红测试、推送不许跳过。"""
+        for title in (PUBLIC_TITLE, CHECKS_TITLE):
+            line = self.no_verify_line(title)
+            for word in ONLY_FOR:
+                with self.subTest(section=title, word=word):
+                    self.assertTrue(word in line, f"「{title}」一节写到 `{NO_VERIFY}` 的那一行没有「{word}」")
+            with self.subTest(section=title, says="推送不许跳过"):
+                self.assertTrue(PUSH_NOT_SKIPPED.search(line),
+                                f"「{title}」一节写到 `{NO_VERIFY}` 的那一行没有写明推送不许跳过")
+
+    def test_checks_section_gives_both_gate_commands_for_the_red_test_commit(self):
+        """要做的事 4：「提交前检查与整套检查」一节加一条，写出提交红测试之前要手动跑的两道闸的命令。"""
+        line = self.no_verify_line(CHECKS_TITLE)
+        self.assertTrue(line.startswith("- "), f"「{CHECKS_TITLE}」一节里的做法应当是顶格的一条（以「- 」开头）")
+        for command in GATE_COMMANDS:
+            with self.subTest(command=command):
+                self.assertTrue(command in line, f"「{CHECKS_TITLE}」一节的做法里没有写出命令 `{command}`")
 
     # ── CLAUDE.md ────────────────────────────────────────────────
 
@@ -285,6 +346,27 @@ def with_old_issue_number_back(text):
     return text.rstrip("\n") + "（#1234）\n"
 
 
+def on_checks_no_verify_line(change):
+    """改「提交前检查与整套检查」一节里写到 `--no-verify` 的那一行：change(那一行) 返回新的一行，返回 None 就是整行删掉。"""
+    def damage(text):
+        found = section(text, CHECKS_TITLE)
+        if found is None:
+            return text
+        start, end, _ = found
+        lines = text.splitlines()
+        for index in range(start - 1, min(end - 1, len(lines))):
+            if NO_VERIFY in lines[index]:
+                changed = change(lines[index])
+                lines[index:index + 1] = [] if changed is None else [changed]
+                break
+        return "\n".join(lines) + "\n"
+    return damage
+
+
+def with_no_verify_allowed_in_a_third_place(text):
+    return text.rstrip("\n") + f"\n- 修复工人赶时间时也可以用 `{NO_VERIFY}`。\n"
+
+
 class MutationTest(unittest.TestCase):
     """验收：评审把规矩文件改坏一处，看到测试变红。这里把同样的改动做在临时副本上，再把 RuleFilesTest 整个跑一遍。"""
 
@@ -334,6 +416,60 @@ class MutationTest(unittest.TestCase):
     def test_import_line_inside_code_block_turns_test_red(self):
         """`@AGENTS.md` 那一行被包进代码块（不会引入文件），「引入」那一条变红。"""
         self.assert_goes_red("CLAUDE.md", with_import_line_in_code_block, ("test_claude_md_imports_agents_md",))
+
+    # ── 跳过提交钩子的唯一例外（#44）──────────────────────────────
+
+    def restore(self, name):
+        shutil.copyfile(ROOT / name, self.copy / name)
+
+    def test_dropping_red_test_exception_turns_tests_red(self):
+        """验收：把公开仓库一节新加的例外那句删掉（回到一律不用），「逐字一致」和「两处都写明」变红。"""
+        self.assert_goes_red("AGENTS.md", lambda text: text.replace(RED_TEST_EXCEPTION, ""), (
+            "test_public_section_matches_approved_text",
+            "test_both_no_verify_places_allow_only_test_writer_red_tests_and_no_skipped_push",
+        ))
+
+    def test_dropping_push_half_of_exception_turns_tests_red(self):
+        """验收：例外那句里说推送不许跳过的半句删掉，「逐字一致」和「两处都写明」变红。"""
+        self.assert_goes_red("AGENTS.md", lambda text: text.replace(PUSH_HALF, ""), (
+            "test_public_section_matches_approved_text",
+            "test_both_no_verify_places_allow_only_test_writer_red_tests_and_no_skipped_push",
+        ))
+
+    def test_dropping_red_test_commit_procedure_turns_tests_red(self):
+        """「提交前检查与整套检查」一节里写做法的那一条整条删掉，「恰好两处」和「两道闸的命令」变红。"""
+        self.assert_goes_red("AGENTS.md", on_checks_no_verify_line(lambda line: None), (
+            "test_no_verify_is_written_in_exactly_two_places",
+            "test_checks_section_gives_both_gate_commands_for_the_red_test_commit",
+        ))
+
+    def test_dropping_either_gate_command_from_procedure_turns_test_red(self):
+        """做法那一条里两道闸的命令各删一次，「两道闸的命令」变红。"""
+        # 两条命令在这里另写一遍，不从 GATE_COMMANDS 取：检查用的表少了一条，这里对应的那一次就红。
+        for command in ("python3 -I tools/privacy_gate.py", "python3 -I tools/secret_gate.py"):
+            with self.subTest(command=command):
+                self.restore("AGENTS.md")
+                self.assert_goes_red("AGENTS.md", on_checks_no_verify_line(lambda line: line.replace(command, "")),
+                                     ("test_checks_section_gives_both_gate_commands_for_the_red_test_commit",))
+
+    def test_dropping_push_rule_or_who_from_procedure_turns_test_red(self):
+        """做法那一条里去掉「推送不许跳过」那半句，或者去掉「测试写手」「红测试」，「两处都写明」变红。"""
+        table = (
+            ("去掉推送那半句", lambda line: PUSH_NOT_SKIPPED.sub("", line)),
+            ("不说是测试写手", lambda line: line.replace(ONLY_FOR[0], "工人")),
+            ("不说是红测试", lambda line: line.replace(ONLY_FOR[1], "测试")),
+        )
+        for label, change in table:
+            with self.subTest(label):
+                self.restore("AGENTS.md")
+                self.assert_goes_red(
+                    "AGENTS.md", on_checks_no_verify_line(change),
+                    ("test_both_no_verify_places_allow_only_test_writer_red_tests_and_no_skipped_push",))
+
+    def test_allowing_no_verify_in_a_third_place_turns_test_red(self):
+        """不变式（只放开这一种提交）：别的小节里再写一处可以用 `--no-verify`，「恰好两处」变红。"""
+        self.assert_goes_red("AGENTS.md", with_no_verify_allowed_in_a_third_place,
+                             ("test_no_verify_is_written_in_exactly_two_places",))
 
 
 if __name__ == "__main__":
