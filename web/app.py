@@ -37,6 +37,7 @@ import perf
 import readonly
 import replies
 import resources
+import store.instance_lock
 import store.state
 from store.tracker import Tracker
 import watcher
@@ -184,6 +185,25 @@ def setup_profiling(env=None, state_dir=None):
 
 
 
+def _claim_state_dir():
+    """Acquire the state directory lock for writable server instances."""
+    if readonly.ENABLED:
+        return
+    state_dir = store.state.STATE_PATH.parent
+    try:
+        store.instance_lock.acquire(state_dir)
+    except store.instance_lock.Busy as busy:
+        for line in store.instance_lock.refusal_lines(busy):
+            sys.stderr.write(f"server: {line}\n")
+        sys.stderr.flush()
+        sys.exit(3)
+    except OSError as exc:
+        msg = f"无法为数据目录（{state_dir}）加锁（{exc}），照常启动"
+        LOG.warning("%s", msg)
+        sys.stderr.write(f"server: {msg}\n")
+        sys.stderr.flush()
+
+
 def main():
     setup_profiling()
     if readonly.ENABLED:
@@ -192,6 +212,7 @@ def main():
             for p in problems:
                 sys.stderr.write(f"readonly startup: {p}\n")
             sys.exit(2)
+    _claim_state_dir()
     print(jobs.timing.start_line(), flush=True)
     try:
         import store.db as store_db
