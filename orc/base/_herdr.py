@@ -2,25 +2,32 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+import contextlib
 import json
+import math
 import os
 import re
+import shlex
 import threading
 import time
 
-from common.remote_ids import REMOTE_PANE_ID
+from common.remote_ids import REMOTE_PANE_ID, is_remote
 import readonly
 
 from . import terminal
 
 _PANE_ID = re.compile(r"^[A-Za-z0-9]+:[A-Za-z0-9]+\Z")
 _AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
+_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 _VERSION_RE = re.compile(r"(\d+\.\d+\.\d+)")
 
 _VALID_STATUSES = frozenset({"idle", "working", "done", "blocked"})
+_WAIT_STATUSES = frozenset({"idle", "working", "blocked", "done", "unknown"})
 _VALID_SOURCES = frozenset({"visible", "recent", "recent-unwrapped", "detection"})
 
 REMOTE_READ_TIMEOUT = 8
+_PROMPT_TIMEOUT = 20
 MACHINES_TTL = 60
 
 WORDS = {
@@ -82,10 +89,10 @@ def _run(*args: str, timeout: float = 10, machine: str | None = None) -> str:
         raise terminal.TerminalError(f"herdr {cmd_label}: {exc}", kind="missing") from exc
     except OSError as exc:
         raise terminal.TerminalError(f"herdr {cmd_label}: {exc}", kind="error") from exc
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
         raise terminal.TerminalError(
-            f"herdr {cmd_label}: {exc}", kind="timeout", remote=machine
-        ) from exc
+            f"herdr {cmd_label}: timed out after {timeout}s", kind="timeout", remote=machine
+        ) from None
     if out.returncode != 0:
         msg, code = _parse_herdr_error(out.stderr, out.returncode)
         kind = _classify_error_kind(code, machine)
@@ -399,3 +406,466 @@ def health() -> terminal.Health:
         return terminal.Health(version=version, server_ok=False, detail=exc.kind)
 
     return terminal.Health(version=version, server_ok=True, detail="")
+
+
+def _validate_name(name: str, what: str = "name") -> str:
+    """校验 AI 或终端名字是否符合 `^[a-z][a-z0-9_-]{0,31}\\Z`。"""
+    if not isinstance(name, str) or not _AGENT_NAME.match(name):
+        raise terminal.TerminalError(f"invalid {what}: {name!r}", kind="invalid")
+    return name
+
+
+def _validate_kind(kind: str) -> str:
+    """校验 AI 种类名非空且不含空白。"""
+    if not isinstance(kind, str) or not kind.strip() or any(c.isspace() for c in kind):
+        raise terminal.TerminalError(f"invalid kind: {kind!r}", kind="invalid")
+    return kind
+
+
+def _validate_argv(argv: Sequence[str], *, allow_empty: bool) -> list[str]:
+    """校验命令行参数列表为字符串序列（拒绝裸字符串）。"""
+    if isinstance(argv, (str, bytes)) or not isinstance(argv, Sequence):
+        raise terminal.TerminalError("argv must be a sequence of strings", kind="invalid")
+    argv_list = list(argv)
+    if not all(isinstance(arg, str) for arg in argv_list):
+        raise terminal.TerminalError("argv entries must be strings", kind="invalid")
+    if not allow_empty and not argv_list:
+        raise terminal.TerminalError("argv cannot be empty when kind is None", kind="invalid")
+    return argv_list
+
+
+def _validate_timeout(timeout: float) -> float:
+    """校验超时秒数为有限的非负数。"""
+    if (
+        not isinstance(timeout, (int, float))
+        or isinstance(timeout, bool)
+        or not math.isfinite(timeout)
+        or timeout < 0
+    ):
+        raise terminal.TerminalError(f"invalid timeout: {timeout!r}", kind="invalid")
+    return float(timeout)
+
+
+def _validate_place(value: str, what: str = "place") -> str:
+    """校验工作区标识或项目名（非空、单行、只认本机）。"""
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or "\n" in value
+        or "\r" in value
+        or is_remote(value)
+    ):
+        raise terminal.TerminalError(f"invalid {what}: {value!r}", kind="invalid")
+    return value
+
+
+def _resolve_pane_id(target: str) -> str:
+    """将本机窗格编号或 AI 名字解析为窗格编号。"""
+    kind, _, local = _resolve_target(target, allow_remote=False)
+    if kind == "pane":
+        return local
+    term = get(local)
+    if term is None:
+        raise terminal.TerminalError(
+            WORDS["agent_not_found"], kind="gone", code="agent_not_found"
+        )
+    return term.ref
+
+
+def _secret_variants(secret: str) -> tuple[str, ...]:
+    """生成敏感值可能的转义表示，避免多行或带引号内容经转义后残留。"""
+    variants = [secret]
+    raw_repr = repr(secret)
+    if len(raw_repr) >= 2:
+        variants.append(raw_repr[1:-1])
+    raw_json = json.dumps(secret, ensure_ascii=False)
+    if len(raw_json) >= 2:
+        variants.append(raw_json[1:-1])
+    variants.append(shlex.quote(secret))
+    return tuple(variants)
+
+
+def _redact_error(
+    exc: terminal.TerminalError,
+    secrets: Sequence[str],
+    placeholder: str,
+) -> terminal.TerminalError:
+    """将报错文本中的敏感内容替换为占位符，保留 kind、remote 与 code。"""
+    msg = str(exc)
+    # 跳过空串并按长度从长到短替换，避免短值把长值切碎导致残留。
+    tokens = sorted(
+        {
+            variant
+            for s in secrets
+            if isinstance(s, str) and s
+            for variant in _secret_variants(s)
+            if variant
+        },
+        key=len,
+        reverse=True,
+    )
+    for token in tokens:
+        msg = msg.replace(token, placeholder)
+    return terminal.TerminalError(msg, kind=exc.kind, remote=exc.remote, code=exc.code)
+
+
+def _validate_launch_spec(spec: terminal.LaunchSpec) -> None:
+    """在启动任何外部程序前校验 LaunchSpec 的全部字段。"""
+    if not isinstance(spec, terminal.LaunchSpec):
+        raise terminal.TerminalError("spec must be a LaunchSpec", kind="invalid")
+    _validate_name(spec.name)
+    if not isinstance(spec.place, terminal.Place):
+        raise terminal.TerminalError("invalid place", kind="invalid")
+    if spec.place.project is not None:
+        _validate_place(spec.place.project, what="project")
+    if not spec.cwd or not str(spec.cwd):
+        raise terminal.TerminalError("cwd cannot be empty", kind="invalid")
+    if spec.title is not None:
+        if not isinstance(spec.title, str) or "\n" in spec.title or "\r" in spec.title:
+            raise terminal.TerminalError(f"invalid title: {spec.title!r}", kind="invalid")
+    if spec.prelude is not None:
+        if not isinstance(spec.prelude, str) or not spec.prelude.strip():
+            raise terminal.TerminalError("prelude cannot be empty", kind="invalid")
+    if spec.kind is not None:
+        _validate_kind(spec.kind)
+    if spec.argv is not None:
+        _validate_argv(spec.argv, allow_empty=spec.kind is not None)
+    if not isinstance(spec.env, Mapping):
+        raise terminal.TerminalError("env must be a mapping", kind="invalid")
+    for key, value in spec.env.items():
+        if not isinstance(key, str) or not _ENV_KEY.match(key):
+            raise terminal.TerminalError(f"invalid env key: {key!r}", kind="invalid")
+        if not isinstance(value, str):
+            raise terminal.TerminalError(f"invalid env value for {key}", kind="invalid")
+    _validate_timeout(spec.start_timeout)
+
+
+def _list_workspaces() -> list[dict]:
+    """查询本机 herdr 工作区列表。"""
+    raw = _run("workspace", "list")
+    try:
+        payload = json.loads(raw)
+        result = payload.get("result") if isinstance(payload, dict) else None
+        spaces = result.get("workspaces") if isinstance(result, dict) else None
+        if spaces is None and isinstance(payload, dict):
+            spaces = payload.get("workspaces")
+        if not isinstance(spaces, list):
+            raise TypeError("workspaces is not a list")
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise terminal.TerminalError(f"herdr workspace list: {exc}", kind="error") from exc
+    return [w for w in spaces if isinstance(w, dict)]
+
+
+def _find_place(place: terminal.Place) -> tuple[str | None, str | None]:
+    """返回 `(workspace_id, label)`；找不到且 `place.create` 为真时返回 `(None, place.project)`。"""
+    if place.project is None:
+        place_id = current_place()
+        if place_id is None:
+            raise terminal.TerminalError("HERDR_WORKSPACE_ID is not set", kind="invalid")
+        spaces = _list_workspaces()
+        ws = next((w for w in spaces if w.get("workspace_id") == place_id), None)
+        if ws is None:
+            raise terminal.TerminalError(f"unknown place: {place_id!r}", kind="invalid")
+        label = ws.get("label")
+        return place_id, label if isinstance(label, str) else None
+
+    spaces = _list_workspaces()
+    ws = next((w for w in spaces if w.get("workspace_id") == place.project), None)
+    if ws is None:
+        ws = next((w for w in spaces if w.get("label") == place.project), None)
+    if ws is None:
+        if place.create:
+            return None, place.project
+        raise terminal.TerminalError(f"unknown place: {place.project!r}", kind="invalid")
+    ws_id = ws.get("workspace_id")
+    label = ws.get("label")
+    return (ws_id if isinstance(ws_id, str) else None), (label if isinstance(label, str) else None)
+
+
+def launch(spec: terminal.LaunchSpec) -> terminal.TermInfo:
+    """按 LaunchSpec 开窗格或建工作区，并在失败时收走半截窗口且遮罩环境值。"""
+    _validate_launch_spec(spec)
+    env_secrets = list(spec.env.values())
+    try:
+        return _launch_validated(spec)
+    except terminal.TerminalError as exc:
+        raise _redact_error(exc, env_secrets, "<env>") from None
+
+
+def _rollback_launched(pane_id: str, tab_id: str | None) -> None:
+    """收走第 4 步开出的新窗口；若读取快照也失败，改用已知标签页或窗格编号直接关闭。"""
+    try:
+        close(pane_id, whole_group=True)
+        return
+    except terminal.TerminalError:
+        pass
+    if tab_id:
+        with contextlib.suppress(terminal.TerminalError):
+            _run("tab", "close", tab_id)
+            return
+    with contextlib.suppress(terminal.TerminalError):
+        _run("pane", "close", pane_id)
+
+
+def _launch_validated(spec: terminal.LaunchSpec) -> terminal.TermInfo:
+    ws_id, ws_label = _find_place(spec.place)
+    if ws_id is not None and ws_label is not None:
+        if any(term.name == spec.name for term in list_terms(project=ws_label)):
+            raise terminal.TerminalError(
+                f"term {spec.name!r} already exists in {ws_label!r}",
+                kind="invalid",
+            )
+
+    env_args: list[str] = []
+    for key, value in spec.env.items():
+        env_args.extend(["--env", f"{key}={value}"])
+
+    if ws_id is None:
+        assert spec.place.project is not None
+        args = [
+            "workspace",
+            "create",
+            "--cwd",
+            str(spec.cwd),
+            "--label",
+            spec.place.project,
+        ]
+    else:
+        tab_label = spec.title or spec.name
+        args = [
+            "tab",
+            "create",
+            "--workspace",
+            ws_id,
+            "--cwd",
+            str(spec.cwd),
+            "--label",
+            tab_label,
+        ]
+    if not spec.focus:
+        args.append("--no-focus")
+    args.extend(env_args)
+
+    raw = _run(*args)
+    try:
+        payload = json.loads(raw)
+        result_obj = payload["result"]
+        root_pane = result_obj["root_pane"]
+        pane_id = root_pane["pane_id"]
+        if not isinstance(pane_id, str) or not pane_id:
+            raise TypeError("missing root_pane.pane_id")
+        tab_obj = result_obj.get("tab")
+        raw_tab = tab_obj.get("tab_id") if isinstance(tab_obj, dict) else None
+        if not isinstance(raw_tab, str) or not raw_tab:
+            raw_tab = root_pane.get("tab_id")
+        tab_id = raw_tab if isinstance(raw_tab, str) and raw_tab else None
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise terminal.TerminalError(
+            f"herdr {args[0]} {args[1]}: {exc}", kind="error"
+        ) from exc
+
+    try:
+        if spec.prelude is not None:
+            run_line(pane_id, spec.prelude)
+        if spec.argv is None:
+            pass
+        elif spec.kind is not None:
+            start_agent(
+                pane_id,
+                name=spec.name,
+                kind=spec.kind,
+                argv=spec.argv,
+                timeout=spec.start_timeout,
+            )
+        else:
+            run_line(pane_id, shlex.join(spec.argv))
+        info = get(pane_id)
+        if info is None:
+            raise terminal.TerminalError(
+                f"launched pane {pane_id} disappeared", kind="gone"
+            )
+        return info
+    except Exception:
+        _rollback_launched(pane_id, tab_id)
+        raise
+
+
+def start_agent(
+    target: str,
+    *,
+    name: str,
+    kind: str,
+    argv: Sequence[str] = (),
+    timeout: float = 30,
+) -> terminal.TermInfo:
+    """在已有本机窗格里起 AI；失败时保留窗格不关。"""
+    _validate_name(name)
+    _validate_kind(kind)
+    argv_list = _validate_argv(argv, allow_empty=True)
+    timeout_s = _validate_timeout(timeout)
+    pane_id = _resolve_pane_id(target)
+
+    args = [
+        "agent",
+        "start",
+        name,
+        "--pane",
+        pane_id,
+        "--kind",
+        kind,
+        "--timeout",
+        str(round(timeout_s * 1000)),
+    ]
+    if argv_list:
+        args.append("--")
+        args.extend(argv_list)
+
+    _run(*args, timeout=timeout_s + 10)
+    info = get(name)
+    if info is None:
+        raise terminal.TerminalError(
+            WORDS["agent_not_found"], kind="gone", code="agent_not_found"
+        )
+    return info
+
+
+def run_line(target: str, line: str) -> None:
+    """在已有本机窗格里跑一行命令；失败时保留窗格不关。"""
+    if not isinstance(line, str) or not line.strip():
+        raise terminal.TerminalError("line cannot be empty", kind="invalid")
+    pane_id = _resolve_pane_id(target)
+    _run("pane", "run", pane_id, line)
+
+
+def send(
+    target: str,
+    text: str,
+    *,
+    confirm: bool = False,
+    timeout: float = 60,
+) -> None:
+    """向终端 AI 发话（去掉首尾空白），并按需确认进入 working 状态。"""
+    if not isinstance(text, str):
+        raise terminal.TerminalError("text must be a string", kind="invalid")
+    clean_text = text.strip()
+    if not clean_text:
+        raise terminal.TerminalError("text cannot be empty", kind="invalid")
+    timeout_s = _validate_timeout(timeout)
+    _, machine, local = _resolve_target(target, allow_remote=not confirm)
+
+    try:
+        _run("agent", "prompt", local, clean_text, timeout=_PROMPT_TIMEOUT, machine=machine)
+        if confirm:
+            status = wait_status(local, until=("working",), timeout=timeout_s)
+            if status is None:
+                raise terminal.TerminalError(
+                    "timed out waiting for agent working",
+                    kind="timeout",
+                    code="timeout",
+                )
+    except terminal.TerminalError as exc:
+        raise _redact_error(exc, (clean_text,), "<text>") from None
+
+
+def press(target: str, *keys: str) -> None:
+    """在单次调用里按次序向终端送出一组按键。"""
+    if not keys:
+        raise terminal.TerminalError("at least one key is required", kind="invalid")
+    for key in keys:
+        if not isinstance(key, str) or not key or any(ch.isspace() for ch in key):
+            raise terminal.TerminalError(f"invalid key: {key!r}", kind="invalid")
+    _, machine, local = _resolve_target(target, allow_remote=True)
+    if machine:
+        _run("agent", "send-keys", local, *keys, timeout=_PROMPT_TIMEOUT, machine=machine)
+    else:
+        _run("agent", "send-keys", local, *keys)
+
+
+def wait_status(
+    target: str,
+    *,
+    until: Sequence[str] = ("idle", "done", "blocked"),
+    timeout: float,
+) -> str | None:
+    """等待本机终端 AI 达到目标状态之一，超时返回 None。"""
+    if isinstance(until, (str, bytes)) or not isinstance(until, Sequence) or not until:
+        raise terminal.TerminalError(f"invalid until: {until!r}", kind="invalid")
+    statuses = list(until)
+    for status in statuses:
+        if not isinstance(status, str) or status not in _WAIT_STATUSES:
+            raise terminal.TerminalError(
+                f"invalid status in until: {status!r}", kind="invalid"
+            )
+    timeout_s = _validate_timeout(timeout)
+    _, _, local = _resolve_target(target, allow_remote=False)
+
+    args = ["agent", "wait", local]
+    for status in statuses:
+        args.extend(["--until", status])
+    args.extend(["--timeout", str(round(timeout_s * 1000))])
+
+    try:
+        raw = _run(*args, timeout=timeout_s + 10)
+    except terminal.TerminalError as exc:
+        if exc.code == "timeout":
+            return None
+        raise
+
+    try:
+        payload = json.loads(raw)
+        status = payload["result"]["agent"]["agent_status"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        status = None
+    if isinstance(status, str) and status in _WAIT_STATUSES:
+        return status
+
+    term = get(local)
+    if term is None:
+        raise terminal.TerminalError(
+            WORDS["agent_not_found"], kind="gone", code="agent_not_found"
+        )
+    return term.status
+
+
+def close(target: str, *, whole_group: bool = False) -> bool:
+    """关闭本机终端窗格或其所在整个标签页，找不到时返回 False。"""
+    info = get(target)
+    if info is None:
+        return False
+    if whole_group or (info.group_size == 1 and info.group):
+        _run("tab", "close", info.group)
+    else:
+        _run("pane", "close", info.ref)
+    return True
+
+
+def set_alias(target: str, alias: str) -> None:
+    """修改本机终端 AI 的别名。"""
+    _validate_name(alias, what="alias")
+    _, _, local = _resolve_target(target, allow_remote=False)
+    _run("agent", "rename", local, alias)
+
+
+def focus(target: str) -> None:
+    """将本机终端切到前台。"""
+    _, _, local = _resolve_target(target, allow_remote=False)
+    _run("agent", "focus", local)
+
+
+def place_name(place: str) -> str | None:
+    """按工作区编号读取其名称（走只读也放行的 api snapshot），找不到返回 None。"""
+    _validate_place(place)
+    snap = snapshot()
+    for ws in snap.get("workspaces") or ():
+        if isinstance(ws, dict) and ws.get("workspace_id") == place:
+            label = ws.get("label")
+            return label if isinstance(label, str) else None
+    return None
+
+
+def rename_place(place: str, label: str) -> None:
+    """修改本机工作区的名称。"""
+    _validate_place(place)
+    if not isinstance(label, str) or not label.strip():
+        raise terminal.TerminalError("label cannot be empty", kind="invalid")
+    _run("workspace", "rename", place, label)
