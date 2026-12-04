@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Sequence
 import fcntl
 import hashlib
 import hmac
@@ -40,6 +41,9 @@ import cleanup as lead_cleanup
 import roles as lead_roles
 import reruns as lead_reruns
 import stats as lead_stats
+import _product
+from orc.base.github import comment_time as parse_comment_time  # 转引用，B22 删
+from orc.base import github
 
 SETTLE_RETRY_INTERVAL = 60.0
 SETTLE_QUIET_DEADLINE = 1800.0  # 30 minutes
@@ -749,19 +753,6 @@ def parse_only_tests_blocked(body: str) -> list[str]:
 # server clock. A DONE less than this long after a local-clock failure event is
 # read as "not later": the lead would rather ask for one more DONE (#1019).
 CONCLUSION_CLOCK_SKEW = timedelta(seconds=10)
-
-
-def parse_comment_time(value: Any) -> datetime | None:
-    """Parse an ISO-8601 timestamp (a comment's createdAt, a wake's woken_at)."""
-    if not value or not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
 
 
 def _comment_first_line(comment: dict[str, Any]) -> str:
@@ -2661,6 +2652,11 @@ class Relay:
                 or (cmd[1] == "agent" and cmd[2] == "read")
             )
         )
+        waiter = (
+            self._github_rate_limit_waiter(cmd[1:])
+            if cmd and cmd[0] == "gh"
+            else None
+        )
         while True:
             res = subprocess.run(
                 cmd,
@@ -2670,13 +2666,12 @@ class Relay:
                 env=env,
             )
             if not (
-                cmd
-                and cmd[0] == "gh"
+                waiter is not None
                 and res.returncode != 0
                 and RE_GITHUB_RATE_LIMIT.search(res.stderr)
             ):
                 break
-            if not self._wait_for_github_rate_limit():
+            if not waiter(res):
                 break
         if summary_log:
             parsed = parse_http_response(res.stdout)
@@ -2714,52 +2709,85 @@ class Relay:
             self.workspace, str(cwd), label, self.guard_env, self.run_cmd
         )
 
-    def _wait_for_github_rate_limit(self) -> bool:
-        """Wait out one GitHub rate limit, returning whether to retry."""
-        wait_started = self.clock()
-        while True:
-            reset = self._github_rate_limit_reset()
-            if reset is None:
-                return False
-            wait_seconds = max(reset - self.clock(), 0.0)
-            if wait_started + GITHUB_RATE_LIMIT_WAKE_SECONDS <= self.clock():
-                self.wake("github-rate-limit")
-            sleep_seconds = min(
-                wait_seconds,
-                GITHUB_RATE_LIMIT_WAKE_SECONDS - (self.clock() - wait_started),
+    def gh(
+        self,
+        args: Sequence[str],
+        *,
+        cwd: Path | str | None = None,
+        summary_log: bool = False,
+    ) -> github.Result:
+        """Run `gh` through `orc.base.github.call`, carrying `guard_env` when set."""
+        env = {**os.environ, **self.guard_env} if self.guard_env else None
+        target_cwd = cwd or self.repo
+        cmd_text = "gh " + shlex.join(str(arg) for arg in args)
+        self.log(f"RUN: {cmd_text} (cwd={target_cwd})")
+        res = github.call(
+            args,
+            cwd=str(target_cwd),
+            env=env,
+            timeout=None,
+            on_rate_limit=self._github_rate_limit_waiter(args),
+        )
+        if summary_log:
+            parsed = parse_http_response(res.stdout)
+            self.log(
+                f"EXIT {res.returncode}: status={parsed.status_line!r} "
+                f"etag={parsed.headers.get('etag')!r} stderr={res.stderr.strip()!r}"
             )
-            if wait_seconds > 0:
-                wait_until = datetime.fromtimestamp(reset, timezone.utc).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ"
-                )
-                self.log(f"github rate limited, waiting until {wait_until}")
-                self.sleep(max(sleep_seconds, 0.0))
-            if wait_seconds <= 0 or self.clock() >= reset:
-                return True
+        else:
+            self.log(
+                f"EXIT {res.returncode}: stdout={res.stdout.strip()!r} "
+                f"stderr={res.stderr.strip()!r}"
+            )
+        return res
 
-    def _github_rate_limit_reset(self) -> float | None:
-        """Read GitHub's quota reset without consuming quota."""
-        res = subprocess.run(
-            ["gh", "api", "rate_limit"],
-            cwd=str(self.repo),
-            capture_output=True,
-            text=True,
-        )
-        self.log(f"RUN: gh api rate_limit (cwd={self.repo})")
-        self.log(
-            f"EXIT {res.returncode}: stdout={res.stdout.strip()!r} "
-            f"stderr={res.stderr.strip()!r}"
-        )
-        if res.returncode != 0:
-            return None
-        try:
-            payload = json.loads(res.stdout)
-            reset = payload["resources"]["graphql"]["reset"]
-        except (KeyError, TypeError, ValueError):
-            return None
-        if not isinstance(reset, (int, float)):
-            return None
-        return float(reset)
+    def _github_rate_limit_waiter(
+        self, args: Sequence[str]
+    ) -> Callable[[Any], bool]:
+        """Return an `on_rate_limit` callback bound to one `gh` call's budget."""
+        started: float | None = None
+
+        def wait(_result: Any) -> bool:
+            nonlocal started
+            if started is None:
+                started = self.clock()
+            quotas: list[tuple[str, github.Quota]] = []
+            try:
+                for kind in ("core", "graphql"):
+                    quotas.append((kind, github.quota(kind)))
+            except github.GitHubError as exc:
+                self.log(f"github rate limited, quota unreadable: {exc}")
+                return False
+            now = self.clock()
+            waited = now - started
+            if waited >= GITHUB_RATE_LIMIT_WAKE_SECONDS:
+                self.wake("github-rate-limit")
+                return False
+            spent = [(kind, info) for kind, info in quotas if info.remaining <= 0]
+            if spent:
+                latest_reset = max(info.reset for _, info in spent)
+                wait_seconds = max(
+                    latest_reset - now,
+                    GITHUB_QUOTA_RETRY_INTERVAL,
+                )
+                spent_label = ",".join(kind for kind, _ in spent)
+            else:
+                wait_seconds = GITHUB_QUOTA_RETRY_INTERVAL
+                spent_label = "none"
+            wait_seconds = min(
+                wait_seconds,
+                GITHUB_RATE_LIMIT_WAKE_SECONDS - waited,
+            )
+            wait_until = datetime.fromtimestamp(
+                now + wait_seconds, timezone.utc
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.log(
+                f"github rate limited ({spent_label}), waiting until {wait_until}"
+            )
+            self.sleep(wait_seconds)
+            return True
+
+        return wait
 
     def github_conditional_get(self, path: str) -> tuple[str, str | None]:
         """Read one REST path with its stored ETag; a 304 spends no quota.
@@ -3689,8 +3717,8 @@ class Relay:
             f"Rerunning failed jobs outside the PR diff on PR #{pr} head {head}: {names}"
         )
         for run_id, _failed in per_run_failed:
-            rerun_res = self.run_cmd(
-                ["gh", "run", "rerun", str(run_id), "--failed"]
+            rerun_res = self.gh(
+                ["run", "rerun", str(run_id), "--failed"]
             )
             if rerun_res.returncode != 0:
                 self._wake_checks_failed(pr, f"rerun {run_id} failed")
@@ -4017,9 +4045,8 @@ class Relay:
         if issue_state != "OPEN":
             return
         try:
-            close_res = self.run_cmd(
+            close_res = self.gh(
                 [
-                    "gh",
                     "issue",
                     "close",
                     str(self.issue),
@@ -5481,7 +5508,11 @@ class Relay:
         return worktrees
 
     def _worktree_has_unpushed_changes(self, worktree: Path) -> tuple[bool, str]:
-        """Return (True, reason) if *worktree* has uncommitted changes or unpushed commits."""
+        """Return (True, reason) if *worktree* has uncommitted changes or unpushed commits.
+
+        Merge commits on a detached HEAD do not count as unpushed changes,
+        because reviewers create a trial merge of the target branch there.
+        """
         status_res = self.run_cmd(["git", "-C", str(worktree), "status", "--porcelain"])
         if status_res.returncode != 0:
             return True, "git status check failed"
@@ -5511,7 +5542,9 @@ class Relay:
                 == 0
             ]
             if existing_refs:
-                cnt_res = self.run_cmd(["git", "-C", str(worktree), "rev-list", "--count", "HEAD", "--not", *existing_refs])
+                cnt_res = self.run_cmd(
+                    ["git", "-C", str(worktree), "rev-list", "--count", "--no-merges", "HEAD", "--not", *existing_refs]
+                )
                 if cnt_res.returncode != 0 or int(cnt_res.stdout.strip() or "0") > 0:
                     return True, "unpushed commits"
                 return False, ""
@@ -7302,9 +7335,9 @@ class Relay:
             # after it keeps waiting (#690).
             self.read_check_rollup(pr)
         repo_nwo = self.get_repo_name_with_owner()
-        res = self.run_cmd(
+        res = self.gh(
             [
-                "gh", "api", "-X", "PUT",
+                "api", "-X", "PUT",
                 f"repos/{repo_nwo}/pulls/{pr}/update-branch",
                 "-f", f"expected_head_sha={head}",
             ]
@@ -8862,7 +8895,7 @@ class Relay:
             f"{RELAY_HANDOFF_NOTE_LEAD_IN} {worker_name}，准许修改测试文件：{files_text}\n"
             "原因：修复人仅差上述测试文件且无其他待领队裁定事项，按 #2256 转由测试写手按 fixer.md 修复。"
         )
-        res = self.run_cmd(["gh", "issue", "comment", str(self.issue), "--body", note])
+        res = self.gh(["issue", "comment", str(self.issue), "--body", note])
         if res.returncode != 0:
             detail = res.stderr.strip() or res.stdout.strip() or "gh failed"
             self.log(f"warning: failed to post handoff note on #{self.issue}: {detail}")
@@ -10988,9 +11021,8 @@ class Relay:
                     # head goes round the loop to be judged, and nothing merges yet.
                     continue
                 # gh pr merge <pr> --squash --match-head-commit <当前 head>
-                merge_res = self.run_cmd(
+                merge_res = self.gh(
                     [
-                        "gh",
                         "pr",
                         "merge",
                         str(pr),

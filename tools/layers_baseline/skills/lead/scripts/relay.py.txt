@@ -1,0 +1,2 @@
+skills/lead/scripts/relay.py -> run herdr | 次数：25 | 清零：B14a | 接力管理工人与窗格起 herdr
+skills/lead/scripts/relay.py -> run gh | 次数：49 | 清零：B14b | 接力查询与操作议题合并请求及检查起 gh

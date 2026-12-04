@@ -17,6 +17,8 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
 import coordfile
 import owed
 import roles
@@ -447,6 +449,11 @@ def next_successor_name(existing: set[str] | None = None) -> str:
             for agent in get_herdr_agents()
             if agent.get("name")
         }
+        # 开窗口前底座按终端名字查重，没有 AI 的窗格名字就是标签页名（#145）。
+        try:
+            existing.update(term.name for term in terminal.list_terms())
+        except terminal.TerminalError:
+            pass
     for index in range(1000):
         name = successor_name(index)
         if name not in existing:
@@ -459,24 +466,22 @@ def open_successor_pane(
 ) -> tuple[str | None, str | None]:
     if not label:
         label = next_successor_name()
-    workspace = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
     try:
         guard_env = roles.privacy_guard_env(coordfile.default_coord_dir(Path(cwd)))
-        res = roles.open_herdr_tab(workspace, cwd, label, guard_env, roles.run_captured)
+        info = terminal.launch(
+            terminal.LaunchSpec(
+                name=label,
+                place=terminal.Place(),
+                cwd=Path(cwd),
+                argv=None,
+                env=guard_env,
+            )
+        )
     except roles.PrivacyGuardError as error:
         return None, str(error)
-    except OSError:
+    except (terminal.TerminalError, OSError):
         return None, "herdr tab create"
-    if res.returncode != 0:
-        return None, "herdr tab create"
-    try:
-        data = json.loads(res.stdout)
-        pane = data["result"]["root_pane"]["pane_id"]
-    except (KeyError, TypeError, json.JSONDecodeError):
-        return None, "herdr tab create"
-    if not isinstance(pane, str) or not pane.strip():
-        return None, "herdr tab create"
-    return pane.strip(), None
+    return info.ref, None
 
 
 def successor_model_args() -> list[str]:
@@ -488,6 +493,7 @@ def successor_model_args() -> list[str]:
     return ["--model", model, "--effort", effort]
 
 
+# 旧入口：seat.py 自己不再用，B22 删
 def duplicate_agent_name(res: subprocess.CompletedProcess[str]) -> bool:
     output = f"{res.stdout}\n{res.stderr}".lower()
     return any(
@@ -520,30 +526,15 @@ def start_successor_agent(
         if name in existing:
             continue
         try:
-            res = subprocess.run(
-                [
-                    "herdr",
-                    "agent",
-                    "start",
-                    name,
-                    "--kind",
-                    "claude",
-                    "--pane",
-                    pane,
-                    "--",
-                    *successor_model_args(),
-                ],
-                capture_output=True,
-                text=True,
+            terminal.start_agent(
+                pane, name=name, kind="claude", argv=successor_model_args()
             )
-        except OSError:
+        except terminal.TerminalError as error:
+            if error.code == "agent_name_taken":
+                existing.add(name)
+                continue
             return None, "herdr agent start"
-        if res.returncode == 0:
-            return name, None
-        if duplicate_agent_name(res):
-            existing.add(name)
-            continue
-        return None, "herdr agent start"
+        return name, None
     return None, "herdr agent start"
 
 
@@ -579,21 +570,8 @@ def run_successor_attempt(caller_pane: str) -> tuple[str | None, str | None]:
         return successor_pane, failure
 
     try:
-        prompt_res = subprocess.run(
-            [
-                "herdr",
-                "agent",
-                "prompt",
-                name,
-                f"/lead succeed {caller_pane}",
-            ],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        close_pane(successor_pane)
-        return successor_pane, "herdr agent prompt"
-    if prompt_res.returncode != 0:
+        terminal.send(name, f"/lead succeed {caller_pane}")
+    except terminal.TerminalError:
         close_pane(successor_pane)
         return successor_pane, "herdr agent prompt"
 

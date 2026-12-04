@@ -1,0 +1,1 @@
+skills/lead/scripts/coordfile.py -> run herdr | 次数：1 | 清零：B15 | 读取窗格代理名起 herdr

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import contextlib
 from datetime import datetime, timezone
 import fcntl
@@ -19,6 +20,9 @@ from typing import Any, Callable, Iterator
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import _product  # noqa: E402
+from orc.base import github, terminal  # noqa: E402
+from orc.base.screen import STATUS_BAR_COUNTDOWN_PATTERN, STATUS_BAR_CTX_PATTERN, STATUS_BAR_RESET_PATTERN, screen_fingerprint  # noqa: E402,F401  转引用，B22 删
 import boardcontract  # noqa: E402
 import capacity  # noqa: E402
 import coordfile  # noqa: E402
@@ -55,12 +59,6 @@ AUTO_RESTART_LIMIT = 2
 AUTO_RESTART_WINDOW_SECONDS = 60 * 60
 TOOL_TIMEOUT_SECONDS = 300
 LOG_TAIL_CHARS = 120
-# Status-bar fields that tick without the conversation changing (issue #658).
-STATUS_BAR_COUNTDOWN_PATTERN = re.compile(
-    r"\bin \d+d \d+h\b|\bin \d+h \d+m\b|\bin \d+[dhms]\b"
-)
-STATUS_BAR_RESET_PATTERN = re.compile(r"\breset(?:s)? at [^()\n]*")
-STATUS_BAR_CTX_PATTERN = re.compile(r"\bctx\b[^\n%]*%")
 # Contract lines already printed by this process (contract-warn / contract-unavailable).
 _CONTRACT_LOG_SEEN: set[str] = set()
 # Quick scan (issue #1022): wakes, merges and red markers are read every quick interval while the
@@ -169,35 +167,24 @@ def is_relay_alive(
 
 
 def get_herdr_agents() -> list[dict[str, Any]] | None:
-    """Agents from `herdr agent list`. None means herdr could not be read, which is not "no workers"."""
+    """Agents from `terminal.snapshot()`. None means herdr could not be read, which is not "no workers"."""
     try:
-        res = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True)
-        if res.returncode != 0:
-            return None
-        data = json.loads(res.stdout)
-    except Exception:
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
         return None
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("agents", [])
-        return data.get("agents", [])
-    if isinstance(data, list):
-        return data
-    return None
+    if not isinstance(snap, dict):
+        return None
+    agents = snap.get("agents")
+    return agents if isinstance(agents, list) else None
 
 
 def read_herdr_pane(pane_id: str) -> str:
     if not pane_id:
         return ""
     try:
-        res = subprocess.run(
-            ["herdr", "pane", "read", pane_id], capture_output=True, text=True
-        )
-        if res.returncode == 0:
-            return res.stdout
-    except Exception:
-        pass
-    return ""
+        return terminal.read(pane_id, source="recent")
+    except terminal.TerminalError:
+        return ""
 
 
 def extract_issue_num(prefix: str, name: str) -> int | None:
@@ -208,22 +195,6 @@ def extract_issue_num(prefix: str, name: str) -> int | None:
         except ValueError:
             return None
     return None
-
-
-def screen_fingerprint(text: str) -> str:
-    """sha256 of a pane's text with the status-bar countdown, reset and ctx values removed.
-
-    A screen whose only change is the status bar ticking keeps its fingerprint, so an
-    idle worker is not reported again each hour. Screens without those fields hash
-    exactly as the raw text does. watch.py and audit.py both use this one function.
-    """
-    normalized = []
-    for line in text.split("\n"):
-        line = STATUS_BAR_CTX_PATTERN.sub("ctx", line)
-        line = STATUS_BAR_COUNTDOWN_PATTERN.sub("", line)
-        line = STATUS_BAR_RESET_PATTERN.sub("", line)
-        normalized.append(line)
-    return hashlib.sha256("\n".join(normalized).encode("utf-8")).hexdigest()
 
 
 def load_watch_json(coord_dir: str) -> dict[str, Any]:
@@ -322,6 +293,17 @@ def run_tool(argv: list[str], cwd: str | None = None) -> tuple[int, str, str]:
     return res.returncode, res.stdout, res.stderr
 
 
+def run_gh(args: Sequence[str], cwd: str | None = None) -> tuple[int, str, str]:
+    """Run one `gh` command through `orc.base.github.call`, matching `run_tool`'s `(code, stdout, stderr)` return."""
+    try:
+        res = github.call(args, cwd=cwd, timeout=TOOL_TIMEOUT_SECONDS)
+    except github.GitHubError as error:
+        if error.kind == "timeout":
+            return 124, "", "timed out"
+        return 127, "", str(error)
+    return res.returncode, res.stdout, res.stderr
+
+
 def last_line(*texts: str) -> str:
     """The last non-empty line of the first text that has one."""
     for text in texts:
@@ -355,8 +337,8 @@ def issue_state(checkout: str, issue: int) -> str | None:
     repo = github_repo(checkout)
     if repo is None:
         return None
-    code, out, _ = run_tool(
-        ["gh", "api", f"repos/{repo}/issues/{issue}", "--jq", ".state"], cwd=checkout
+    code, out, _ = run_gh(
+        ["api", f"repos/{repo}/issues/{issue}", "--jq", ".state"], cwd=checkout
     )
     state = out.strip()
     return state if code == 0 and state in {"open", "closed"} else None
@@ -591,7 +573,7 @@ def judge_wake(
         line = first_line(comment.get("body"))
         if line.startswith("BLOCKED"):
             blocked = line
-        created = lead_relay.parse_comment_time(comment.get("createdAt"))
+        created = github.comment_time(comment.get("createdAt"))
         if created is not None and created > woken_at and line and not line.startswith(WORKER_LINE_PREFIXES):
             lead = True
     fail = ""
@@ -642,8 +624,8 @@ def wake_github_facts(
         "ok": False,
     }
     reads_out[key] = entry
-    code, out, _ = run_tool(
-        ["gh", "issue", "view", str(issue), "--repo", repo, "--json", "comments"], cwd=checkout
+    code, out, _ = run_gh(
+        ["issue", "view", str(issue), "--repo", repo, "--json", "comments"], cwd=checkout
     )
     issue_data = parse_github_json(out) if code == 0 else None
     if issue_data is None:
@@ -653,8 +635,8 @@ def wake_github_facts(
     head = ""
     pr_comments: list[dict[str, Any]] = []
     if pr is not None:
-        code, out, _ = run_tool(
-            ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "comments,headRefOid"],
+        code, out, _ = run_gh(
+            ["pr", "view", str(pr), "--repo", repo, "--json", "comments,headRefOid"],
             cwd=checkout,
         )
         pr_data = parse_github_json(out) if code == 0 else None

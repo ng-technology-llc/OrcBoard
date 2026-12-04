@@ -4,6 +4,7 @@
 import argparse
 import ast
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -44,6 +45,27 @@ ROOT_MODULE_MAPPING = {
 }
 
 DOMAIN_FORBIDDEN_IMPORTS = {"subprocess", "socket", "urllib", "sqlite3"}
+START_PROGRAMS = ("herdr", "gh")
+RUN_BASELINE_TARGETS = {f" -> run {prog}": prog for prog in START_PROGRAMS}
+ORC_BASE_TIER = 1
+ORC_ENTRY_TIER = 6
+
+
+def _orc_layer(rel_path: str) -> tuple[str, int] | None:
+    """Return (pkg, tier) for a file under orc/, or None if unregistered."""
+    if rel_path.startswith("orc/entry/"):
+        return ("orc.entry", ORC_ENTRY_TIER)
+    parts = Path(rel_path).parts
+    if (
+        len(parts) == 3
+        and parts[0] == "orc"
+        and parts[2] == "cli.py"
+        and not parts[1].startswith(("_", "."))
+    ):
+        return ("orc.entry", ORC_ENTRY_TIER)
+    if rel_path == "orc/__init__.py" or rel_path.startswith("orc/base/"):
+        return ("orc.base", ORC_BASE_TIER)
+    return None
 
 
 class ProductModule:
@@ -89,7 +111,7 @@ def find_all_product_modules(root: Path) -> tuple[dict[str, ProductModule], list
                 modules[dotted] = mod
                 modules[rel] = mod
 
-    # Check orc/ package (register orc/__init__.py and all orc/base/**/*.py including _-prefixed files)
+    # Check orc/ package (register orc/entry/**, orc/<block>/cli.py, orc/__init__.py, and orc/base/**/*.py)
     orc_dir = root / "orc"
     if orc_dir.is_dir():
         for p in sorted(orc_dir.rglob("*.py")):
@@ -97,8 +119,10 @@ def find_all_product_modules(root: Path) -> tuple[dict[str, ProductModule], list
             if "__pycache__" in rel_parts or any(part.startswith(".") for part in rel_parts):
                 continue
             rel = p.relative_to(root).as_posix()
-            if rel == "orc/__init__.py" or rel.startswith("orc/base/"):
-                mod = ProductModule(rel, "orc.base", 1, p)
+            layer = _orc_layer(rel)
+            if layer is not None:
+                pkg, tier = layer
+                mod = ProductModule(rel, pkg, tier, p)
                 modules[rel] = mod
                 if p.name == "__init__.py":
                     pkg_dotted = ".".join(p.parent.relative_to(root).parts)
@@ -124,6 +148,23 @@ def find_extra_private_scan_files(root: Path) -> list[tuple[str, Path]]:
     orcboard = root / "orcboard"
     if orcboard.is_file():
         extra.append(("orcboard", orcboard))
+    return extra
+
+
+def find_package_underscore_files(root: Path, already_seen: set[Path]) -> list[tuple[str, Path]]:
+    """Find _-prefixed .py files inside the eight legacy packages for starts checks."""
+    extra: list[tuple[str, Path]] = []
+    for pkg_name in PACKAGE_TIERS:
+        dp = root / pkg_name
+        if not dp.is_dir():
+            continue
+        for p in sorted(dp.rglob("*.py")):
+            if p in already_seen:
+                continue
+            rel_parts = p.relative_to(root).parts
+            if "__pycache__" in rel_parts or any(part.startswith(".") for part in rel_parts):
+                continue
+            extra.append((p.relative_to(root).as_posix(), p))
     return extra
 
 
@@ -263,6 +304,133 @@ def _summary_line(entry_count: int, file_count: int) -> str:
     return f"check_layers: baseline {entry_count} entries in {file_count} files"
 
 
+def _starts_summary_line(outside_totals: dict[str, int]) -> str:
+    return (
+        f"check_layers: starts outside the base: "
+        f"herdr {outside_totals['herdr']}, gh {outside_totals['gh']}"
+    )
+
+
+def _parse_run_baseline_counts(
+    baseline_entries: dict[str, str],
+) -> tuple[dict[str, int], list[str]]:
+    """Validate baseline metadata (清零： and 次数： for -> run entries)."""
+    counts: dict[str, int] = {}
+    errors: list[str] = []
+    for entry_key, entry_line in baseline_entries.items():
+        if "清零：" not in entry_line:
+            errors.append(f"check_layers: baseline entry missing '清零：': {entry_line}")
+            continue
+        if any(entry_key.endswith(suffix) for suffix in RUN_BASELINE_TARGETS):
+            parts = [part.strip() for part in entry_line.split("|")]
+            count_parts = [part for part in parts[1:] if part.startswith("次数：")]
+            if not count_parts:
+                errors.append(f"check_layers: baseline entry missing '次数：': {entry_line}")
+                continue
+            if len(count_parts) > 1:
+                errors.append(f"check_layers: baseline entry has duplicate '次数：': {entry_line}")
+                continue
+            raw_count = count_parts[0][len("次数："):].strip()
+            if not re.fullmatch(r"[0-9]+", raw_count):
+                errors.append(f"check_layers: baseline entry invalid '次数：': {entry_line}")
+                continue
+            counts[entry_key] = int(raw_count)
+    return counts, errors
+
+
+def _collect_iter_node_ids(tree: ast.AST) -> set[int]:
+    """Collect AST node ids directly iterated by for/async-for/comprehensions."""
+    iter_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            iter_ids.add(id(node.iter))
+    return iter_ids
+
+
+def find_program_starts(tree: ast.AST) -> dict[str, list[int]]:
+    """Find sorted line numbers where tree literally starts herdr or gh."""
+    hits: dict[str, list[int]] = {prog: [] for prog in START_PROGRAMS}
+    iter_ids = _collect_iter_node_ids(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            if id(node) in iter_ids:
+                continue
+            if (
+                len(node.elts) >= 2
+                and isinstance(node.elts[0], ast.Constant)
+                and isinstance(node.elts[0].value, str)
+                and node.elts[0].value in hits
+            ):
+                hits[node.elts[0].value].append(node.lineno)
+        elif isinstance(node, ast.Call):
+            func = node.func
+            func_name = (
+                func.id
+                if isinstance(func, ast.Name)
+                else (func.attr if isinstance(func, ast.Attribute) else None)
+            )
+            if (
+                func_name == "which"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and node.args[0].value in hits
+            ):
+                hits[node.args[0].value].append(node.lineno)
+    for prog in START_PROGRAMS:
+        hits[prog].sort()
+    return hits
+
+
+def _is_program_start_allowed(rel_path: str, prog: str) -> bool:
+    if prog == "herdr":
+        return _orc_layer(rel_path) == ("orc.base", ORC_BASE_TIER) and rel_path != "orc/__init__.py"
+    if prog == "gh":
+        return rel_path == "orc/base/github.py"
+    return False
+
+
+def _record_start_violations(
+    parsed_trees: dict[str, ast.AST],
+    run_baseline_counts: dict[str, int],
+    used_baseline: set[str],
+    violations: list[str],
+    stale_entries: list[tuple[str, str]],
+) -> dict[str, int]:
+    """Check herdr/gh starts outside allowed base files and return total counts."""
+    outside_totals = {prog: 0 for prog in START_PROGRAMS}
+    for rel_path, tree in sorted(parsed_trees.items()):
+        starts = find_program_starts(tree)
+        for prog in START_PROGRAMS:
+            if _is_program_start_allowed(rel_path, prog):
+                continue
+            linenos = starts[prog]
+            actual = len(linenos)
+            outside_totals[prog] += actual
+            key = f"{rel_path} -> run {prog}"
+            has_baseline = key in run_baseline_counts
+            allowed = run_baseline_counts.get(key, 0)
+            if actual > allowed:
+                if has_baseline:
+                    used_baseline.add(key)
+                lines_str = ", ".join(str(ln) for ln in linenos)
+                violations.append(
+                    f"{rel_path}: starts {prog} {actual} times outside the base, "
+                    f"baseline allows {allowed} (lines {lines_str})"
+                )
+            elif has_baseline:
+                used_baseline.add(key)
+                if actual == 0:
+                    stale_entries.append(
+                        (key, f"{key}: baseline says {allowed}, now 0 — delete this line")
+                    )
+                elif actual < allowed:
+                    stale_entries.append(
+                        (key, f"{key}: baseline says {allowed}, now {actual} — change 次数 to {actual}")
+                    )
+    return outside_totals
+
+
 def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
     modules, unregistered_roots, unregistered_pkgs = find_all_product_modules(root_dir)
 
@@ -289,13 +457,14 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
 
     used_baseline: set[str] = set()
 
-    for _entry_key, entry_line in baseline_entries.items():
-        if "清零：" not in entry_line:
-            output_lines.append(f"check_layers: baseline entry missing '清零：': {entry_line}")
-            return fail()
+    run_baseline_counts, meta_errors = _parse_run_baseline_counts(baseline_entries)
+    if meta_errors:
+        output_lines.append(meta_errors[0])
+        return fail()
 
     # Inspect each module
     all_files = {m.file_path: m for m in modules.values()}
+    parsed_trees: dict[str, ast.AST] = {}
 
     for file_path, pm in sorted(all_files.items(), key=lambda x: x[1].rel_path):
         try:
@@ -303,6 +472,7 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
         except (OSError, SyntaxError) as e:
             output_lines.append(f"check_layers: syntax error in {pm.rel_path}: {e}")
             return fail()
+        parsed_trees[pm.rel_path] = tree
 
         # 1. Check domain layer forbidden calls & imports
         if pm.pkg == "domain":
@@ -437,8 +607,8 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
                 else:
                     violations.append(f"{pm.rel_path}:{lineno}: {reason} ({target_key_name})")
 
-        # 4. Check private orc.base._* imports outside orc/base/
-        if not pm.rel_path.startswith("orc/base/"):
+        # 4. Check private orc.base._* imports outside orc/base/ (and in entry-layer cli shells)
+        if not pm.rel_path.startswith("orc/base/") or pm.pkg == "orc.entry":
             _record_private_base_violations(
                 tree, pm.rel_path, baseline_entries, used_baseline, violations
             )
@@ -450,26 +620,44 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
         except (OSError, SyntaxError) as e:
             output_lines.append(f"check_layers: syntax error in {rel_path}: {e}")
             return fail()
+        parsed_trees[rel_path] = tree
 
         _record_private_base_violations(
             tree, rel_path, baseline_entries, used_baseline, violations
         )
 
-    stale_baseline = sorted(set(baseline_entries.keys()) - used_baseline)
+    # Also parse _-prefixed files in the eight legacy packages for herdr/gh starts checks
+    for rel_path, file_path in find_package_underscore_files(root_dir, set(all_files.keys())):
+        try:
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        except (OSError, SyntaxError) as e:
+            output_lines.append(f"check_layers: syntax error in {rel_path}: {e}")
+            return fail()
+        parsed_trees[rel_path] = tree
+
+    stale_entries: list[tuple[str, str]] = []
+    outside_totals = _record_start_violations(
+        parsed_trees, run_baseline_counts, used_baseline, violations, stale_entries
+    )
+
+    for s in sorted(set(baseline_entries.keys()) - used_baseline):
+        stale_entries.append((s, f"{s}：已修好，请删掉这一行"))
+    stale_entries.sort(key=lambda item: item[0])
 
     if violations:
         output_lines.append(f"check_layers: found {len(violations)} layer violations:")
         for v in violations:
             output_lines.append(f"  {v}")
 
-    if stale_baseline:
-        output_lines.append(f"check_layers: found {len(stale_baseline)} stale baseline entries:")
-        for s in stale_baseline:
-            output_lines.append(f"  {s}：已修好，请删掉这一行")
+    if stale_entries:
+        output_lines.append(f"check_layers: found {len(stale_entries)} stale baseline entries:")
+        for _key, msg in stale_entries:
+            output_lines.append(f"  {msg}")
 
     output_lines.append(_summary_line(entry_count, file_count))
+    output_lines.append(_starts_summary_line(outside_totals))
 
-    if violations or stale_baseline:
+    if violations or stale_entries:
         output_lines.append("check_layers: FAILED")
         return 1, output_lines
 

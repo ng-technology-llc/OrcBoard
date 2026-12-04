@@ -12,10 +12,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from act import outbox
+from act import outbox, sendlog
 import common.beats as beats
 from common.remote_ids import split_remote
-import herdr
 import store.db as store_db
 
 LOG = logging.getLogger("server")
@@ -69,7 +68,7 @@ class RemoteSend(threading.Thread):
         """One item, in a pool thread: typed through that machine's Herdr, its screen read there if it fails."""
         try:
             outbox.send_remote(item_id, time.time(), self.poller.machines_snapshot(), poller=self.poller,
-                               reader=herdr.read)
+                               reader=sendlog.read_screen)
         except Exception:
             LOG.exception("sending %s to %s failed", item_id, machine)
         finally:

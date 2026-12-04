@@ -57,12 +57,18 @@ def read_body(args: argparse.Namespace) -> str:
             return Path(args.body).read_text(encoding="utf-8")
         except OSError as exc:
             raise Failure(f"cannot read --body {args.body}: {exc}") from exc
-    command = ["gh", "issue", "view", str(args.issue), "--json", "body", "--jq", ".body"]
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import _product  # noqa: E402
+    from orc.base import github  # noqa: E402
+
+    command = ["issue", "view", str(args.issue), "--json", "body", "--jq", ".body"]
     if args.repo:
         command += ["--repo", args.repo]
     try:
-        result = subprocess.run(command, cwd=args.repo_dir, capture_output=True, text=True)
-    except OSError as exc:
+        result = github.call(command, cwd=args.repo_dir, timeout=None)
+    except github.GitHubError as exc:
         raise Failure(f"cannot run gh: {exc}") from exc
     if result.returncode != 0:
         raise Failure(f"gh issue view {args.issue} failed: {result.stderr.strip()}")

@@ -23,6 +23,9 @@ from typing import Any, Callable, Optional
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
+from orc.base.screen import TRUST_FOLDER_CHOICE, TRUST_FOLDER_PROMPT, find_trust_folder_dialog  # noqa: E402,F401  转引用，B22 删
 import capacity  # noqa: E402
 import coordfile  # noqa: E402
 
@@ -2589,17 +2592,16 @@ def find_tab_in_workspace(label: str, workspace_id: str) -> dict | None:
 def check_tab_availability(name: str) -> tuple[int, str, str]:
     if not is_valid_herdr_name(name):
         return 4, "", f"bad name {name}"
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
-    if not workspace_id:
-        return 4, "", "missing HERDR_WORKSPACE_ID"
     try:
-        existing = find_tab_in_workspace(name, workspace_id)
-    except (OSError, RuntimeError) as error:
+        place = terminal.current_place()
+        if place is None:
+            return 4, "", "missing HERDR_WORKSPACE_ID"
+        for term in terminal.list_terms(here=True):
+            if term.group_name == name:
+                return 4, "", f"tab exists {term.group}"
+    except terminal.TerminalError as error:
         return 4, "", str(error)
-    if existing:
-        tab_id = str(existing.get("tab_id") or existing.get("id") or "")
-        return 4, "", f"tab exists {tab_id}"
-    return 0, workspace_id, ""
+    return 0, place, ""
 
 
 PRIVACY_VALUES = ("off", "required")
@@ -2646,6 +2648,7 @@ def privacy_guard_env(coord_dir: Path | str | None = None) -> dict[str, str]:
     return {"LEAD_PRIVACY": "required", "PATH": os.pathsep.join([str(shim_dir), *rest])}
 
 
+# 旧入口：roles.py 自己不再用，B22 删
 def open_herdr_tab(
     workspace_id: str,
     cwd: str,
@@ -2666,10 +2669,12 @@ def open_herdr_tab(
     return run(cmd)
 
 
+# 旧入口：roles.py 自己不再用，B22 删
 def run_captured(cmd: list[str]) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(cmd, text=True, capture_output=True)
 
 
+# 旧入口：roles.py 自己不再用，B22 删
 def create_herdr_tab(
     workspace_id: str, cwd: str, label: str, coord_dir: Path | str | None = None
 ) -> tuple[int, dict[str, str], str]:
@@ -2710,17 +2715,30 @@ def create_herdr_tab(
     return 0, {"tab_id": str(tab_id), "pane_id": str(pane_id)}, ""
 
 
+def open_tab(
+    name: str,
+    cwd: str | Path,
+    coord_dir: Path | str | None,
+    argv: list[str] | None = None,
+) -> terminal.TermInfo:
+    """Open a tab in the current workspace, carrying the project's guard environment."""
+    guard_env = privacy_guard_env(coord_dir)
+    return terminal.launch(terminal.LaunchSpec(
+        name=name, place=terminal.Place(), cwd=Path(cwd), argv=argv, env=guard_env))
+
+
 def command_tab(options: argparse.Namespace) -> int:
     name = f"{options.prefix}-q{options.issue}"
-    code, workspace_id, err = check_tab_availability(name)
+    code, _, err = check_tab_availability(name)
     if code != 0:
         print(f"failed: {err}")
         return code
-    code, info, err = create_herdr_tab(workspace_id, options.cwd, name)
-    if code != 0:
-        print(f"failed: {err}")
-        return code
-    print(f"tab: {info['tab_id']} pane: {info['pane_id']}")
+    try:
+        info = open_tab(name, options.cwd, None)
+    except (PrivacyGuardError, terminal.TerminalError) as error:
+        print(f"failed: {error}")
+        return 4
+    print(f"tab: {info.group} pane: {info.ref}")
     return 0
 
 
@@ -2791,42 +2809,24 @@ def run_relay_in_new_tab(
     cwd: Path,
     launch_args: list[str],
 ) -> tuple[int, dict[str, str], str]:
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
-    if not workspace_id:
+    if terminal.current_place() is None:
         return 4, {}, "missing HERDR_WORKSPACE_ID"
-    # The relay finds its settings from its checkout, so its tab does too.
-    code, info, err = create_herdr_tab(
-        workspace_id,
-        str(cwd),
-        relay_tab_name(prefix, issue),
-        coordfile.default_coord_dir(Path(cwd)),
-    )
-    if code != 0:
-        return code, {}, err
     command = [
         sys.executable,
         str(Path(__file__).resolve().with_name("relay.py")),
         *launch_args,
     ]
-    script = " ".join(shlex.quote(argument) for argument in command)
     try:
-        proc = subprocess.run(
-            ["herdr", "pane", "run", info["pane_id"], script],
-            text=True,
-            capture_output=True,
+        # The relay finds its settings from its checkout, so its tab does too.
+        info = open_tab(
+            relay_tab_name(prefix, issue),
+            cwd,
+            coordfile.default_coord_dir(Path(cwd)),
+            argv=command,
         )
-    except OSError as error:
-        close_created_tab(info["tab_id"])
+    except (PrivacyGuardError, terminal.TerminalError) as error:
         return 4, {}, str(error)
-    if proc.returncode != 0:
-        close_created_tab(info["tab_id"])
-        detail = (
-            proc.stderr.strip()
-            or proc.stdout.strip()
-            or f"exit code {proc.returncode}"
-        )
-        return 4, {}, detail
-    return 0, info, ""
+    return 0, {"tab_id": info.group, "pane_id": info.ref}, ""
 
 
 def close_created_tab(tab_id: str) -> None:
@@ -2838,14 +2838,6 @@ def close_created_tab(tab_id: str) -> None:
         pass
 
 
-TRUST_FOLDER_PROMPT = re.compile(
-    r"\b(?:trust this folder|trust the contents of this project)\b",
-    re.IGNORECASE,
-)
-TRUST_FOLDER_CHOICE = re.compile(
-    r"\btrust and continue\b|\byes, i trust this folder\b",
-    re.IGNORECASE,
-)
 TRUST_FOLDER_DECLINE = re.compile(
     r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?No,\s*exit\s*$",
     re.IGNORECASE,
@@ -2854,13 +2846,6 @@ TRUST_FOLDER_ACCEPT = re.compile(
     r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?Yes,\s*I\s+trust\s+this\s+folder\s*$",
     re.IGNORECASE,
 )
-
-
-def find_trust_folder_dialog(pane_text: str) -> bool:
-    return bool(
-        TRUST_FOLDER_PROMPT.search(pane_text)
-        and TRUST_FOLDER_CHOICE.search(pane_text)
-    )
 
 
 # Claude Code 2.1.326 asks separately about every --add-dir directory it has not
@@ -4200,7 +4185,6 @@ def _dispatch_worker_impl(
 
     name = ""
     pane = ""
-    workspace_id = ""
     queued_note = ""
     if getattr(options, "new_tab", False):
         if not options.prefix or not options.cwd:
@@ -4220,7 +4204,7 @@ def _dispatch_worker_impl(
         waited, queued_note = capacity_gate(options, table, role, name)
         if waited is not None:
             return waited
-        code, workspace_id, err = check_tab_availability(name)
+        code, _, err = check_tab_availability(name)
         if code != 0:
             print(f"failed: {err}")
             return code
@@ -4596,17 +4580,16 @@ def _dispatch_worker_impl(
     prompt = options.prompt
     created_tab_info: dict[str, str] | None = None
     if getattr(options, "new_tab", False):
-        code, info, err = create_herdr_tab(
-            workspace_id, options.cwd, name, getattr(options, "coord_dir", None)
-        )
-        if code != 0:
+        try:
+            info = open_tab(name, options.cwd, getattr(options, "coord_dir", None))
+        except (PrivacyGuardError, terminal.TerminalError) as error:
             if lock:
                 release_pool_lock(pool_script, lock)
                 lock = None
-            print(f"failed: {err}")
-            return code
-        pane = info["pane_id"]
-        created_tab_info = info
+            print(f"failed: {error}")
+            return 4
+        pane = info.ref
+        created_tab_info = {"tab_id": info.group, "pane_id": info.ref}
 
     # #2387: a static agy that times out on its quota screen is recorded, stopped,
     # and replaced by the next candidate in the same pane under the same name.
