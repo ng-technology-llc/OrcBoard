@@ -18,6 +18,7 @@ from typing import Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+import owed  # noqa: E402
 SKILL_DIR = SCRIPT_DIR.parent
 ROLES_SCRIPT = SCRIPT_DIR / "roles.py"
 POOL_ACCOUNT = "account-pool"
@@ -288,7 +289,12 @@ def load_role_table() -> tuple[object, dict] | None:
         if spec is None or spec.loader is None:
             return None
         roles = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(roles)
+        sys.modules["lead_roles"] = roles
+        try:
+            spec.loader.exec_module(roles)
+        except BaseException:
+            sys.modules.pop("lead_roles", None)
+            raise
         table, _ = roles.valid_table(roles.get_default_table_path())
     except Exception:
         return None
@@ -557,16 +563,24 @@ def checkout_lines(repo: str, target: str) -> tuple[list[str], list[str]]:
     ], []
 
 
+def owed_lines(coord_dir: Path, now: datetime) -> tuple[list[str], list[str]]:
+    try:
+        return owed.overdue_lines(coord_dir, now=now, reconcile=True), []
+    except Exception as exc:
+        msg = str(exc).splitlines()[0] if str(exc).splitlines() else repr(exc)
+        return [], [f"error: owed {msg}"]
+
+
 def wake(
     coord_dir: Path,
     prefix: str,
     now: datetime | None = None,
     target: str = "main",
 ) -> list[str]:
-    if now is None:
-        now = datetime.now(timezone.utc)
+    now = owed.current_time(now)
     lines: list[str] = []
     stages: list[Callable[[], tuple[list[str], list[str]]]] = [
+        lambda: owed_lines(coord_dir, now),
         lambda: ticket_gate_lines(coord_dir, prefix),
         lambda: version_lines(coord_dir),
         lambda: watch_lines(coord_dir, prefix),

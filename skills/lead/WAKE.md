@@ -15,6 +15,7 @@ In a project whose development branch is not `main`, add `--target <branch>`.
 
 Handle each printed line in order:
 
+- `owed:`: a cold-read draft reply has not been sent yet. Send that reply first (or settle with `python3 <skill-dir>/scripts/owed.py drop <draft> --why "<reason>"` if deciding not to send, or `owed.py sent <draft>` when transcripts are unavailable) before handling the remaining lines.
 - `startable:`: dispatch the ticket after the gate in §2.
 - When `merge:` or `order:` is printed, handle them as DISPATCH.md §1.
 - `missing:`: fix the ticket's missing or invalid section.
@@ -68,7 +69,7 @@ Handle each printed line in order:
 - `ledger: 同步还没追平，…`: `ledger.py sync` prints it to stderr when it hit its page limit; it saved what it read and the next sync resumes from there. `wake.py` drops it, so it shows only when sync is run by hand. Nothing to do.
 - `wake: nothing`: continue waiting.
 
-`wake.py` runs, in order, `ticket-gate.py`, `skill-version.sh`, the relay scan,
+`wake.py` runs, in order, owed replies (`owed:`), `ticket-gate.py`, `skill-version.sh`, the relay scan,
 the watchdog check (`watch: not running`),
 `~/.claude/skills/account-pool/scripts/pool.py refresh` when the ledger is over
 30 minutes old, the ledger stage (`ledger.py sync`, which prints the `confirm-due:`, `request-bad:`, `request-missing:`, and `question-unlinked:` lines), `cleanup.py --close-finished --yes`, the main-checkout
@@ -496,7 +497,7 @@ Decisions regarding role distribution adjustments are made by the Owner.
 
 ## 6. Lead notes / 领队手记
 
-`HANDOFF.md` holds only two lines: `正在想：` (what you are weighing now) and `下一步：` (the next step). Rewrite them when they change. The full picture (in-flight relays, plan from gate snapshot, main-branch state, open questions, unfinished requests, pending confirmations, recent decisions) comes from `python3 <skill-dir>/scripts/ledger.py`; do not copy it into `HANDOFF.md`.
+`HANDOFF.md` holds only two lines: `正在想：` (what you are weighing now) and `下一步：` (the next step). Rewrite them when they change. The full picture (in-flight relays, plan from gate snapshot, main-branch state, owed Owner replies / 欠 Owner 的答复, open questions, unfinished requests, pending confirmations, recent decisions) comes from `python3 <skill-dir>/scripts/ledger.py`; do not copy it into `HANDOFF.md`.
 
 After compaction or takeover, first run `python3 <skill-dir>/scripts/ledger.py` and decide what to dispatch from its `计划` section and a fresh `ticket-gate.py` run; never order tickets from memory or `HANDOFF.md`. Change dispatch order only by editing the ticket body's `## 依赖` / `## 先后理由` / `## 可并行`（压缩或接手后先跑 `ledger.py`，按其中「计划」一节和现跑的 `ticket-gate.py` 决定派什么；不凭记忆或 `HANDOFF.md` 排先后；改先后只改单子正文的 `## 依赖`／`## 先后理由`／`## 可并行`）。
 

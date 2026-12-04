@@ -6,6 +6,9 @@
 拦截目录经 `roles.SHIM_DIR` 注入（临时目录里的一份拷贝，`gh`、`git` 拷自检出里的 `skills/lead/scripts/shim/`）。
 `herdr` 是桩（记下每次调用），`git` 是本机真的 git：协调目录是从临时仓库里找出来的。
 标着「保持」的行今天就是通过的；其余的行今天不通过，等实现。
+
+座位检查顺带报冷读过还没发的答复（#42）：`seat.py mine` 在 `mine` 或 `lost:` 那一行之后打 `owed:` 行，
+第一行和退出码都不变。这一组的夹具和注入方式见 `tests/lead/test_lead_owed.py` 的文件头。
 """
 
 import json
@@ -25,6 +28,10 @@ SHIM = SCRIPTS / "shim"
 
 sys.path.insert(0, str(SCRIPTS))
 import seat  # noqa: E402
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests.lead import test_lead_owed as kit  # noqa: E402
 
 REAL_RUN = subprocess.run
 # 上限放宽：结论不取决于机器快慢。
@@ -140,6 +147,83 @@ class SuccessorTabTest(unittest.TestCase):
                 "LEAD_PRIVACY": "required",
                 "PATH": os.pathsep.join([str(shim), *path_without_shims()]),
             })
+
+
+class MineOwedTest(kit.OwedCase):
+    """`seat.py mine` 顺带报欠着的答复（#42 验收第三条、第八条）。跑的是真的 `seat.py`，`herdr` 是假的。"""
+
+    def test_mine_keeps_its_first_line_and_exit_code_and_adds_owed_lines(self):
+        """验收：座位还是自己的。第一行仍是 `mine`、退出码仍是 0；超过 2 分钟没发的每份草稿，后面各跟一行 `owed:`。"""
+        self.seat(kit.SESSION_A)
+        borrow = self.draft(kit.BORROW_NAME, kit.BORROW_TEXT)
+        limit = self.draft(kit.LIMIT_NAME, kit.LIMIT_TEXT)
+        self.cold_read(borrow, kit.T0)
+
+        early = self.mine(kit.T0 + kit.minutes(1))
+        with self.subTest("不到 2 分钟不报（保持）"):
+            self.assertEqual((early.returncode, early.stdout), (0, "mine\n"), self.shown(early))
+
+        one = self.mine(kit.T0 + kit.minutes(3))
+        self.assertEqual((one.returncode, one.stdout.splitlines()), (0, ["mine", kit.owed_line(kit.BORROW_NAME, 3)]),
+                         f"第一行仍是 mine，第二行是那份草稿的 owed 行，退出码不变{self.shown(one)}")
+
+        self.cold_read(limit, kit.T0 + kit.minutes(7))
+        both = self.mine(kit.T0 + kit.minutes(12))
+        lines = both.stdout.splitlines()
+        self.assertEqual((both.returncode, lines[:1]), (0, ["mine"]), self.shown(both))
+        self.assertEqual(sorted(lines[1:]),
+                         sorted([kit.owed_line(kit.BORROW_NAME, 12), kit.owed_line(kit.LIMIT_NAME, 5)]),
+                         f"两份都超过 2 分钟：mine 之后各一行{self.shown(both)}")
+
+    def test_lost_keeps_its_first_line_and_exit_code_and_adds_owed_lines(self):
+        """验收：座位不是自己的。第一行仍是 `lost:`、退出码仍是 1（`SKILL.md` 靠它停手），第二行是 `owed:`。"""
+        borrow = self.draft(kit.BORROW_NAME, kit.BORROW_TEXT)
+        self.cold_read(borrow, kit.T0)
+
+        # 别的窗格接走了座位。
+        self.seat(kit.SESSION_B, pane="w7:p3")
+        early = self.mine(kit.T0 + kit.minutes(1))
+        with self.subTest("不到 2 分钟不报（保持）"):
+            self.assertEqual((early.returncode, early.stdout), (1, "lost: w7:p3\n"), self.shown(early))
+        with self.subTest("别的窗格接走了座位"):
+            taken = self.mine(kit.T0 + kit.minutes(3))
+            self.assertEqual((taken.returncode, taken.stdout.splitlines()),
+                             (1, ["lost: w7:p3", kit.owed_line(kit.BORROW_NAME, 3)]),
+                             f"第一行仍是 lost: w7:p3，第二行是那份草稿的 owed 行，退出码不变{self.shown(taken)}")
+
+        with self.subTest("没有 seat.json"):
+            (self.coord / "seat.json").unlink()
+            unclaimed = self.mine(kit.T0 + kit.minutes(4))
+            self.assertEqual((unclaimed.returncode, unclaimed.stdout.splitlines()),
+                             (1, ["lost: none", kit.owed_line(kit.BORROW_NAME, 4)]),
+                             f"第一行仍是 lost: none，第二行是那份草稿的 owed 行，退出码不变{self.shown(unclaimed)}")
+
+    def test_owed_line_still_follows_when_session_or_transcript_is_missing(self):
+        """验收：会话号取不到、会话记录不存在时，`seat.py mine` 照常运行，欠账照报。"""
+        self.seat(kit.SESSION_A)
+        borrow = self.draft(kit.BORROW_NAME, kit.BORROW_TEXT)
+        self.cold_read(borrow, kit.T0)
+        self.assertFalse(self.config.exists(), "夹具：这时 Claude 配置目录还不存在")
+
+        with self.subTest("会话号有、会话记录不存在"):
+            known = self.mine(kit.T0 + kit.minutes(3))
+            self.assertNotIn("Traceback", known.stderr, self.shown(known))
+            self.assertEqual((known.returncode, known.stdout.splitlines()),
+                             (0, ["mine", kit.owed_line(kit.BORROW_NAME, 3)]), self.shown(known))
+
+        with self.subTest("herdr 问不到，会话号取不到"):
+            self.herdr(None, down=True)
+            unknown = self.mine(kit.T0 + kit.minutes(4))
+            self.assertNotIn("Traceback", unknown.stderr, self.shown(unknown))
+            self.assertEqual((unknown.returncode, unknown.stdout.splitlines()),
+                             (1, [f"lost: {self.PANE}", kit.owed_line(kit.BORROW_NAME, 4)]), self.shown(unknown))
+
+        with self.subTest("没有窗格号，也没有 seat.json"):
+            (self.coord / "seat.json").unlink()
+            nothing = self.mine(kit.T0 + kit.minutes(5), pane=None)
+            self.assertNotIn("Traceback", nothing.stderr, self.shown(nothing))
+            self.assertEqual((nothing.returncode, nothing.stdout.splitlines()),
+                             (1, ["lost: none", kit.owed_line(kit.BORROW_NAME, 5)]), self.shown(nothing))
 
 
 if __name__ == "__main__":

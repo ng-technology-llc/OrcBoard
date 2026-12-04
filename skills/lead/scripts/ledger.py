@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Print the lead's coordination overview, and keep the after-merge confirmations (issues #828, #829).
 
-Without a subcommand the overview has eight sections in a fixed order: 在跑
+Without a subcommand the overview has nine sections in a fixed order: 在跑
 (in-flight relays), 计划 (dispatch plan from gate snapshot), 主干 (main-branch state),
-待答的题 (open questions), 未完成的交办 (unfinished requests), 最近的决定 (recent decisions),
+欠 Owner 的答复 (unsettled cold-read replies), 待答的题 (open questions),
+未完成的交办 (unfinished requests), 最近的决定 (recent decisions),
 领队手记 (HANDOFF.md), and 待做的合入后确认 (open after-merge confirmations). The overview
 reads files only: it never calls gh or herdr and never writes.
 
@@ -30,13 +31,19 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import coordfile  # noqa: E402
+import owed  # noqa: E402
 
 
 def load_sibling(module_name: str, file_name: str) -> Any:
     """Load a sibling script by file name; ticket-gate.py has a hyphen, so it cannot be imported by name."""
     spec = importlib.util.spec_from_file_location(module_name, SCRIPTS_DIR / file_name)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
@@ -703,6 +710,9 @@ def ledger_lines(coord: Path, decisions: int, now: datetime | None = None) -> li
     lines.extend(in_flight_lines(coord))
     lines.extend(plan_lines(coord, now=now))
     lines.append(main_line(coord))
+    lines.extend(
+        section("欠 Owner 的答复：", owed.FILE_NAME, lambda: owed.ledger_items(coord))
+    )
     lines.extend(
         section("待答的题：", questions.FILE_NAME, lambda: question_items(coord / questions.FILE_NAME))
     )
