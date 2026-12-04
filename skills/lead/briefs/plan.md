@@ -21,8 +21,11 @@ Lead comments and later rulings amend the planning objective. Work only in
 
 ## Boundary / 越界
 
-All planning work happens in `WORKTREE`. `OUT` is the only file you may
-write, and no repository source or test files may be edited. Any other write is
+All planning work happens in `WORKTREE`. You may write only `OUT` and the
+temporary directory outside `WORKTREE` and any checkout used for the
+self-check step below; delete that temporary directory when done, and no
+repository source or test files may be edited (只能写 `OUT` 和下面「交稿前自查」里用的临时目录（在
+`WORKTREE` 和任何检出以外），临时目录用完删掉；仓库里的源码和测试文件照旧一个不改). Any other write is
 out of scope: do not make it, leave one `BLOCKED` issue comment naming the path
 and reason, and stop. Do not commit, push, merge, or change a pull request.
 Never open a new issue; if another issue is needed, stop with
@@ -89,9 +92,34 @@ waiting for Owner approval and reports its size and reasons afterward; flag in
 
 Write the complete plan to `OUT`.
 
+## Self-check before PLAN DONE / 交稿前自查
+
+Before posting `PLAN DONE`, complete every item below for each ticket and
+record the results in `OUT` (写 `PLAN DONE` 之前，对每一张单逐条做完下面几件事，结果写进 `OUT`):
+
+- **先写的测试实跑**：正文里每一条标了「今天红」或「今天绿」的测试，在 `WORKTREE`
+  以外的临时目录里导出一份（`git -C <WORKTREE> archive HEAD | tar -x -C <临时目录>`），
+  照正文写出原型用例跑一次，记下今天的实际结果。再在同一份导出里照「要做的事」把实现改出来，
+  跑一次，记下改完的结果。两次结果和正文标的不一致，就改正文，不交带着不一致的稿。
+  实在改不出实现的（比如依赖还没合入的接口），在 `OUT` 里写明哪几条没跑、为什么。
+  临时目录用完删掉。
+- **基线文件**：「可写的文件」里每一个代码文件，查 `tools/layers_baseline/` 下有没有同名的
+  `<路径>.txt`。有的话，看这张单会不会改动它登记的次数：会改，就把基线文件写进
+  「可写的文件」和「要做的事」；不会改，在「要做的事」里写一句「基线文件不动」。
+- **隐私扫描**：每张单的正文跑 `python3 -I <skill-dir>/scripts/privacy_scan.py text < <正文文件>`，
+  退出码必须是 0，命令和退出码写进 `OUT`。
+- **范围核对**：照上面 `## Work` 里已有的那一段跑 `scope-closure.py`，
+  把它打出的数字和正文「同一规则的其他地方」里写的数字核对一致。
+- **格式**：`## 依赖`、`## 可写的文件`、`## 先后理由`、`## 可并行` 都是纯列表；
+  `## 可并行` 没有可写的就整节不写，不写「- 无」；「可写的文件」里有代码文件的单，风险不标低。
+- **评审清单**：读 `<skill-dir>/briefs/plan-review.md` 的 `## Work` 一节，
+  照它要评审的几项先自己核一遍，在 `OUT` 里每张单写一行自查结论。
+
 ## Final action
 
 Your last action is one comment on `ISSUE`. Its first line is exactly
 `PLAN DONE` when the plan is ready or `BLOCKED <reason>` when stopped.
 Then summarize the plan, cite `OUT`, and list the proposed tickets and their
-execution order. Do not commit, push, or comment again after this comment.
+execution order. Also list any self-check tests that could not be run and why
+(并列出自查里没能实跑的测试和原因). Do not commit, push, or comment again after
+this comment.
