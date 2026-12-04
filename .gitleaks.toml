@@ -122,10 +122,16 @@ regex = '''\bBasic[ \t]+([A-Za-z0-9+/]{16,}={0,2})'''
 secretGroup = 1
 keywords = ["basic"]
 
+# 名字照 redaction.py 的 name_holds_secret 拆词：最后一个词前面是名字开头、_ . -，或者「小写字母或数字后面跟大写」；
+# 每个词认「前几个字母大写、后面小写」的写法（拆词时这样的一段算一个词）。不带引号的值不以 $ 开头，和
+# refers_to_secret 一样把它当作变量引用。
+# 有意留下的缺口：名字带 public 的字段，引号里的值本身又是一段带口令的赋值（"NEXT_PUBLIC_X": "user=app password=<口令>"），
+# 这里不报。redaction.py 会往引号里再看一层，gitleaks 一处命中不会再往里找；要补就得让 public 那条条件在值里有 : 或 =
+# 时不生效，NEXT_PUBLIC_* 下面带 https:// 的值都会被拦，不值（领队在 #28 上的裁定）。
 [[rules]]
 id = "orcboard-assigned-secret"
 description = "名字像密钥的赋值或字段，值是普通口令：名字的最后一个词是 secret、password、token 这类，值写在同一行（对应 redaction.py RULES 第 34 条 _assignments）"
-regex = '''(?m)(?:^|[^A-Za-z0-9_.\n])["']?(?:(?:[A-Za-z][A-Za-z0-9_.-]{0,80}[_.-])?(?:(?i:secret|password|passwd|passphrase|token|dsn|apikey)|(?i:private|api|secret|signing|access|encryption)[_.-](?i:key))|[A-Za-z][A-Za-z0-9_.-]{0,80}[a-z0-9](?:Secret|SECRET|Password|PASSWORD|Passwd|PASSWD|Passphrase|PASSPHRASE|Token|TOKEN|Dsn|DSN|Apikey|APIKEY|ApiKey|(?:Private|Api|Secret|Signing|Access|Encryption)(?:Key|KEY))|(?:private|api|secret|signing|access|encryption)(?:Key|KEY))["']?[ \t]*[:=][ \t]*(?:"((?:[^"\\\n]|\\.){6,})"|'([^'\n]{6,})'|\\"([^"\\\n]{6,})\\"|([^\s"'`,;(){}\[\]<>\\$][^\s"'`,;(){}\[\]<>\\]{5,}))'''
+regex = '''(?m)(?:^|[^A-Za-z0-9_.\n])["']?(?:(?:[A-Za-z][A-Za-z0-9_.-]{0,80}[_.-])?(?:(?:secret|Secret|SEcret|SECret|SECRet|SECREt|SECRET|password|Password|PAssword|PASsword|PASSword|PASSWord|PASSWOrd|PASSWORd|PASSWORD|passwd|Passwd|PAsswd|PASswd|PASSwd|PASSWd|PASSWD|passphrase|Passphrase|PAssphrase|PASsphrase|PASSphrase|PASSPhrase|PASSPHrase|PASSPHRase|PASSPHRAse|PASSPHRASe|PASSPHRASE|token|Token|TOken|TOKen|TOKEn|TOKEN|dsn|Dsn|DSn|DSN|apikey|Apikey|APikey|APIkey|APIKey|APIKEy|APIKEY)|(?:private|Private|PRivate|PRIvate|PRIVate|PRIVAte|PRIVATe|PRIVATE|api|Api|APi|API|secret|Secret|SEcret|SECret|SECRet|SECREt|SECRET|signing|Signing|SIgning|SIGning|SIGNing|SIGNIng|SIGNINg|SIGNING|access|Access|ACcess|ACCess|ACCEss|ACCESs|ACCESS|encryption|Encryption|ENcryption|ENCryption|ENCRyption|ENCRYption|ENCRYPtion|ENCRYPTion|ENCRYPTIon|ENCRYPTIOn|ENCRYPTION)[_.-]+(?:key|Key|KEy|KEY)|(?:private|Private|PRivate|PRIvate|PRIVate|PRIVAte|PRIVATe|api|Api|APi|secret|Secret|SEcret|SECret|SECRet|SECREt|signing|Signing|SIgning|SIGning|SIGNing|SIGNIng|SIGNINg|access|Access|ACcess|ACCess|ACCEss|ACCESs|encryption|Encryption|ENcryption|ENCryption|ENCRyption|ENCRYption|ENCRYPtion|ENCRYPTion|ENCRYPTIon|ENCRYPTIOn)(?:Key|KEy|KEY))|(?:[a-z]|[A-Za-z][A-Za-z0-9_.-]{0,79}[a-z0-9])(?:(?:Secret|SEcret|SECret|SECRet|SECREt|SECRET|Password|PAssword|PASsword|PASSword|PASSWord|PASSWOrd|PASSWORd|PASSWORD|Passwd|PAsswd|PASswd|PASSwd|PASSWd|PASSWD|Passphrase|PAssphrase|PASsphrase|PASSphrase|PASSPhrase|PASSPHrase|PASSPHRase|PASSPHRAse|PASSPHRASe|PASSPHRASE|Token|TOken|TOKen|TOKEn|TOKEN|Dsn|DSn|DSN|Apikey|APikey|APIkey|APIKey|APIKEy|APIKEY)|(?:Private|PRivate|PRIvate|PRIVate|PRIVAte|PRIVATe|PRIVATE|Api|APi|API|Secret|SEcret|SECret|SECRet|SECREt|SECRET|Signing|SIgning|SIGning|SIGNing|SIGNIng|SIGNINg|SIGNING|Access|ACcess|ACCess|ACCEss|ACCESs|ACCESS|Encryption|ENcryption|ENCryption|ENCRyption|ENCRYption|ENCRYPtion|ENCRYPTion|ENCRYPTIon|ENCRYPTIOn|ENCRYPTION)[_.-]+(?:key|Key|KEy|KEY)|(?:Private|PRivate|PRIvate|PRIVate|PRIVAte|PRIVATe|Api|APi|Secret|SEcret|SECret|SECRet|SECREt|Signing|SIgning|SIGning|SIGNing|SIGNIng|SIGNINg|Access|ACcess|ACCess|ACCEss|ACCESs|Encryption|ENcryption|ENCryption|ENCRyption|ENCRYption|ENCRYPtion|ENCRYPTion|ENCRYPTIon|ENCRYPTIOn)(?:Key|KEy|KEY)))["']?[ \t]*[:=][ \t]*(?:"((?:[^"\\\n]|\\.){6,})"|'([^'\n]{6,})'|\\"([^"\\\n]{6,})\\"|([^\s"'`,;(){}\[\]<>\\$][^\s"'`,;(){}\[\]<>\\]{5,}))'''
 keywords = ["secret", "password", "passwd", "passphrase", "token", "dsn", "apikey", "key"]
 
 # 本仓库里的放行项：规则 + 路径 + 那一行的文字。
@@ -162,15 +168,22 @@ regexes = [
 ]
 
 [[rules.allowlists]]
+description = "值以 $ 开头（带引号的变量、命令替换，如 \"$DB_PASSWORD_1\"、\"$(cat <文件>)\"），或者打了四个以上星号"
+regexes = [
+    '''^\$''',
+    '''\*{4,}''',
+]
+
+[[rules.allowlists]]
 description = "值是不带引号的成员访问，如 process.env.API_KEY、args.password"
 regexTarget = "match"
 regexes = [
-    '''[:=][ \t]*[A-Za-z_$][\w$]*\??\.[A-Za-z_$]''',
+    '''^[^A-Za-z0-9_.\n]?["']?[A-Za-z0-9_.-]+["']?[ \t]*[:=][ \t]*[A-Za-z_$][\w$]*\??\.[A-Za-z_$]''',
 ]
 
 [[rules.allowlists]]
 description = "名字里有 public 这个词：EXPO_PUBLIC_*、NEXT_PUBLIC_* 的值会进客户端，不是密钥"
 regexTarget = "match"
 regexes = [
-    '''(?:^|[^A-Za-z0-9])(?:public|Public|PUBLIC)[_.-]|[a-z0-9]Public[A-Z_.-]''',
+    '''^[^A-Za-z0-9_.\n]?["']?(?:(?:|[A-Za-z0-9_.-]*[_.-])(?:(?:public|Public|PUblic|PUBlic|PUBLic|PUBLIc|PUBLIC)[_.-]|(?:public|Public|PUblic|PUBlic|PUBLic|PUBLIc)[A-Z])|[A-Za-z0-9_.-]*[a-z0-9](?:(?:Public|PUblic|PUBlic|PUBLic|PUBLIc|PUBLIC)[_.-]|(?:Public|PUblic|PUBlic|PUBLic|PUBLIc)[A-Z]))''',
 ]
