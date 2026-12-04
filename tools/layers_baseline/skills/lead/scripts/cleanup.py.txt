@@ -1,1 +1,1 @@
-skills/lead/scripts/cleanup.py -> run herdr | 次数：8 | 清零：B16 | 清理检查标签页窗格与代理状态起 herdr
+skills/lead/scripts/cleanup.py -> run herdr | 次数：7 | 清零：B16 | 清理检查标签页窗格与代理状态起 herdr

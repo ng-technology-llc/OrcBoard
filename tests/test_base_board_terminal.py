@@ -206,7 +206,7 @@ class BoardTerminalTest(unittest.TestCase):
         self.assertEqual(payload["text"].splitlines()[-2:], ["正在跑第 3 步", "第 3 步跑完了"])
         self.assertNotIn("别的来源的一屏", payload["text"])
 
-        fake_herdr.add_failure(self.herdr, command="agent read", who=PANE, code="pane_not_found")
+        fake_herdr.add_failure(self.herdr, command="pane read", who=PANE, code="pane_not_found")
         code, payload = board.get(f"/api/peek?pane={PANE}&screen=1")
 
         self.assertEqual(code, 200, payload)
