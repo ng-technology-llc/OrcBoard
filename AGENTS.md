@@ -28,7 +28,7 @@
 
 ## 提交前检查与整套检查
 
-- 提交前（`.githooks/pre-commit`）依次跑隐私闸（`tools/privacy_gate.py`）、密钥闸（`tools/secret_gate.py`）和快检（`tools/check-fast.sh`）：前两道对只改了文档的提交也跑；快检只跑受本次改动影响的测试 + 始终要跑的快检（导入扫描、`check_copy`、契约自检），只改了文档时快检直接通过。
+- 提交前（`.githooks/pre-commit`）依次跑隐私闸（`tools/privacy_gate.py`）、密钥闸（`tools/secret_gate.py`）和快检（`tools/check-fast.sh`）：前两道对只改了文档的提交也跑；快检只跑受本次改动影响的测试 + 始终要跑的快检（导入扫描、`check_copy`、契约自检、接口清单比对、接口说明拷贝比对），只改了文档时只跑这两项比对。
 - 红测试提交例外：仅限测试写手提交先写的红测试，且须在 `git add` 之后先手动跑 `python3 -I tools/privacy_gate.py` 和 `python3 -I tools/secret_gate.py`，两道都退出 0 才可用 `git commit --no-verify`（提交里只含这次写的测试文件和夹具）；推送不许跳过钩子。
 - 整套 `tools/check.sh` 只在 CI 上跑（`.github/workflows/ci.yml`）。本机按「交付设定」只跑和改动相关的检查，不跑整套；新页面 `ui/` 的整套是 PR head 上的 `test` 和 `drive` 任务。
 - CI 失败看日志：`tools/ci-fails.sh <PR号|run号>` 列出失败的任务、失败用例和报错、unittest 的 FAIL 块，分片一结束就能取。

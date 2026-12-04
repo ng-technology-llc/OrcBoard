@@ -147,6 +147,14 @@ if [ -n "$IS_PR" ] && [ -f "tools/check_test_diff.py" ]; then
   "$PYTHON" -I tools/check_test_diff.py --base "$BASE_SHA"
 fi
 
+# 接口清单与领队契约拷贝比对：放在所有提前结束之前，只改验收场景或领队技能的 PR 也跑到。
+if [ -f "docs/contract/schemas/endpoints/_collect.py" ]; then
+  "$PYTHON" -I docs/contract/schemas/endpoints/_collect.py --check
+fi
+if [ -f "tools/lead_contract_copy.py" ]; then
+  "$PYTHON" -I tools/lead_contract_copy.py --check
+fi
+
 SKIP_PYTHON_UNITTEST="${SKIP_PYTHON_UNITTEST:-}"
 if [ "${SKIP_PYTHON_TESTS:-}" = "1" ] || [ "$SKIP_PYTHON_UNITTEST" = "1" ] || [ "$SKIP_PYTHON_UNITTEST" = "yes" ]; then
   SKIP_PYTHON_UNITTEST="yes"
