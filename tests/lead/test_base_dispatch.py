@@ -1,0 +1,356 @@
+"""领队派一个工人（`roles.py dispatch`）的对外行为，含发文字前的拦截环境（#57）。
+
+接下来 `roles.py` 里开标签页、起 AI、答信任弹窗、发任务书、关窗口那一套要改调底座的终端口子。这里的用例在改动前
+把行为钉住：只经命令进（`tests.support.run`），断言只看退出码、标准输出的整行、假 herdr 的问行为函数、假 GitHub
+的调用记录和协作目录里的文件。唯一的例外：第 1 条读 `load()` 里这个 AI 那一条，核对起的 AI 种类和参数。
+
+下面的模块级函数是派工这一组安全网共用的夹具，#75（接力的标签页）照名字 `from tests.lead.test_base_dispatch
+import …` 复用。前缀、单号、任务书、模型名都是编的。
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.support import fake_github as fg
+from tests.support import fake_herdr as fh
+from tests.support import run
+
+SCRIPTS = run.CHECKOUT / "skills" / "lead" / "scripts"
+SHIM = SCRIPTS / "shim"
+
+WORKER = "orc-x7"
+ISSUE = "7"
+BRIEF = "ISSUE=#7 编的任务书：照单实现，交活前跑相关检查。"
+MODEL_ARGS = ["--model", "m-test", "--effort", "low"]
+
+# 编的信任目录弹窗：`roles.py` 认 `trust the contents of this project` 和 `Yes, I trust this folder` 这两句。
+TRUST_DIALOG = (
+    "Do you trust the contents of this project?\n"
+    "\n"
+    "Claude Code may read files in this folder.\n"
+    "\n"
+    " > 1. Yes, I trust this folder\n"
+    "   2. No, exit\n"
+)
+# 答完弹窗后的空输入框。
+EMPTY_INPUT = "> \n"
+
+ROLE_LETTERS = (
+    ("plan", "n"),
+    ("plan-review", "p"),
+    ("implement", "x"),
+    ("test-writer", "t"),
+    ("fixer", "f"),
+    ("review", "r"),
+    ("research", "s"),
+    ("prod-evidence", "e"),
+    ("merge-main", "m"),
+)
+
+
+# ---------------------------------------------------------------------------------------------- 夹具
+
+
+def make_project(tmp):
+    """在 `tmp` 里建项目仓库（一个提交）、工作树 `<tmp>/wt-7` 和协作目录 `<项目>/.scratch/coord/`；返回项目目录。"""
+    tmp = Path(tmp)
+    project = tmp / "project"
+    project.mkdir()
+    for argv in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "commit", "-q", "--allow-empty", "-m", "start"],
+        ["git", "worktree", "add", "-q", str(tmp / "wt-7")],
+    ):
+        done = run.run(argv, cwd=project)
+        if done.code != 0:
+            raise AssertionError(f"{' '.join(argv[:3])} 退出 {done.code}：{done.err}")
+    (project / ".scratch" / "coord").mkdir(parents=True)
+    return project
+
+
+def make_roles(tmp):
+    """写最小角色表 `<tmp>/roles/roles.json`，旁边 `briefs/` 放 9 份占位任务书；返回表的路径。"""
+    directory = Path(tmp) / "roles"
+    briefs = directory / "briefs"
+    briefs.mkdir(parents=True)
+    roles = {"lead": {"use": "w", "fallback": []}, "relay": {"letter": "q", "kind": "process"}}
+    for role, letter in ROLE_LETTERS:
+        roles[role] = {"use": "w", "fallback": [], "letter": letter}
+        (briefs / f"{role}.md").write_text(f"# {role}\n\n编的占位任务书。\n", encoding="utf-8")
+    table = {
+        "agents": {"w": {"kind": "claude", "args": list(MODEL_ARGS), "family": "anthropic"}},
+        "roles": roles,
+    }
+    path = directory / "roles.json"
+    path.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def make_world(tmp):
+    """假 herdr 世界：工作区 `w1`（目录是项目）、标签页 `w1:t1`、调用者自己的窗格 `w1:p1`；装好假 herdr，返回状态文件。
+
+    装假程序的登记由测试类的 `setUp` 写 `self.addCleanup(run.clear_fakes)` 收。
+    """
+    tmp = Path(tmp)
+    state = fh.new_world(tmp / "herdr")
+    fh.add_workspace(state, "w1", label="orc", cwd=tmp / "project")
+    fh.add_tab(state, "w1:t1", ws="w1", label="lead")
+    fh.add_pane(state, "w1:p1", tab="w1:t1", cwd=tmp / "project")
+    fh.install_fake_herdr(state)
+    return state
+
+
+def make_github(tmp):
+    """假 GitHub 世界，两种额度都充足；装好假 gh，返回状态文件。"""
+    state = fg.new_world(Path(tmp) / "github" / "state.json")
+    fg.install_fake_gh(state)
+    return state
+
+
+def base_env(tmp):
+    """派工命令的环境：调用者所在的工作区和窗格、角色表、这条用例自己的名额排队目录。"""
+    tmp = Path(tmp)
+    return {
+        "HERDR_WORKSPACE_ID": "w1",
+        "HERDR_PANE_ID": "w1:p1",
+        "LEAD_ROLES_DEFAULT_TABLE": str(tmp / "roles" / "roles.json"),
+        "LEAD_STATE_DIR": str(tmp / "state"),
+    }
+
+
+def dispatch_args(project, cwd):
+    """派一个工人的参数（`dispatch` 之后的部分）。"""
+    return [
+        "dispatch", "implement", "--new-tab", "--prefix", "orc", "--cwd", str(cwd), "--issue", ISSUE,
+        "--prompt", BRIEF, "--coord-dir", str(Path(project) / ".scratch" / "coord"), "--gate-passed",
+    ]
+
+
+# ---------------------------------------------------------------------------------------------- 用例
+
+
+class _DispatchBase(unittest.TestCase):
+    """每条用例一套：临时项目和工作树、角色表、假 herdr、假 GitHub、环境。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-dispatch-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.coord = self.project / ".scratch" / "coord"
+        make_roles(self.tmp)
+        self.herdr = make_world(self.tmp)
+        self.github = make_github(self.tmp)
+        self.env = base_env(self.tmp)
+
+    def dispatch(self, cwd=None, path_first=()):
+        cwd = self.worktree if cwd is None else cwd
+        return run.lead("roles.py", *dispatch_args(self.project, cwd), cwd=self.project, env=self.env,
+                        path_first=path_first)
+
+    def tab_ids(self):
+        return {tab["tab_id"] for tab in fh.tabs(self.herdr)}
+
+    def trust_dialog_on_start(self):
+        """`agent start` 报 `agent_not_ready`（AI 照样登记）；新窗格起来时屏幕上是信任弹窗，按 `enter` 后是空输入框。"""
+        fh.add_failure(self.herdr, command="agent start", who=WORKER, code="agent_not_ready", apply=True)
+        fh.add_reaction(self.herdr, on="start", who=WORKER, then=[{"screen": TRUST_DIALOG}])
+        fh.add_reaction(self.herdr, on="send-keys", who=WORKER, key="enter", then=[{"screen": EMPTY_INPUT}])
+
+    def starts_working_on_prompt(self):
+        fh.add_reaction(self.herdr, on="prompt", who=WORKER, then=[{"status": "working"}])
+
+    def assert_closed_new_tab(self, before):
+        """这次开的标签页（不在 `before` 里的那个）和它的窗格都在 `closed()` 里。"""
+        records = fh.closed(self.herdr)
+        closed_tabs = [r["tab"] for r in records if r["what"] == "tab"]
+        self.assertEqual(len(closed_tabs), 1, records)
+        self.assertNotIn(closed_tabs[0], before)
+        closed_panes = [r for r in records if r["what"] == "pane"]
+        self.assertEqual(len(closed_panes), 1, records)
+        self.assertEqual(closed_panes[0]["tab"], closed_tabs[0])
+        self.assertEqual(self.tab_ids(), before)
+
+
+class DispatchCase(_DispatchBase):
+    """第 1–4 条：派一个工人、答不答信任弹窗、起不来时收窗口、起来了不干活。"""
+
+    # ------------------------------------------------------------------ 第 1 条
+
+    def test_dispatch_answers_trust_dialog_and_sends_brief(self):
+        self.trust_dialog_on_start()
+        self.starts_working_on_prompt()
+        focused_before = fh.focused(self.herdr)
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        lines = done.out.splitlines()
+        self.assertGreaterEqual(len(lines), 2, done.out)
+        self.assertTrue(lines[-2].startswith("tab: "), lines)
+        self.assertTrue(lines[-1].startswith(f"started: name={WORKER} "), lines)
+        new_pane = lines[-2].split(" pane: ", 1)[1]
+
+        new_tabs = [tab for tab in fh.tabs(self.herdr, ws="w1") if tab["tab_id"] != "w1:t1"]
+        self.assertEqual([(tab["label"], tab["cwd"]) for tab in new_tabs], [(WORKER, str(self.worktree))])
+
+        agent = fh.load(self.herdr)["machines"][""]["agents"][new_pane]
+        self.assertEqual((agent["name"], agent["kind"], agent["args"]), (WORKER, "claude", MODEL_ARGS))
+
+        self.assertEqual(fh.keys(self.herdr, WORKER), ["enter"])
+        self.assertEqual(fh.received(self.herdr, WORKER), [BRIEF])
+        self.assertEqual(fh.focused(self.herdr), focused_before)
+        self.assertNotEqual(fh.focused(self.herdr), new_pane)
+
+        record = json.loads((self.coord / f"dispatch-{ISSUE}.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["workers"]["implement"], {"name": WORKER, "pane": new_pane})
+
+    # ------------------------------------------------------------------ 第 2 条
+
+    def test_dialog_outside_a_repository_is_not_answered(self):
+        self.trust_dialog_on_start()
+        self.starts_working_on_prompt()
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        before = self.tab_ids()
+
+        done = self.dispatch(cwd=plain)
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        self.assertTrue(any(line.startswith("failed: agent_not_ready") for line in done.out.splitlines()), done.out)
+        self.assertEqual(fh.keys(self.herdr, WORKER), [])
+        self.assertEqual(fh.received(self.herdr, WORKER), [])
+        self.assert_closed_new_tab(before)
+
+    # ------------------------------------------------------------------ 第 3 条
+
+    def test_failed_start_closes_the_new_tab(self):
+        fh.add_failure(self.herdr, command="agent start", who=WORKER, code="agent_not_found")
+        self.starts_working_on_prompt()
+        before = self.tab_ids()
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        self.assertTrue(any(line.startswith("failed: ") for line in done.out.splitlines()), done.out)
+        self.assert_closed_new_tab(before)
+        self.assertEqual(fh.received(self.herdr, WORKER), [])
+
+    # ------------------------------------------------------------------ 第 4 条
+
+    def test_agent_that_never_starts_working_fails(self):
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        self.assertEqual(done.out.splitlines()[-1:], ["failed: not working"])
+
+
+class PrivacyEnvCase(_DispatchBase):
+    """第 5 条：拦截目录完整时，新窗格的环境带不带拦截。"""
+
+    def test_required_puts_shim_first_and_turns_privacy_on(self):
+        (self.coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
+        self.starts_working_on_prompt()
+
+        done = self.dispatch(path_first=[SHIM])
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        env = fh.env_of(self.herdr, WORKER)
+        self.assertEqual(env.get("LEAD_PRIVACY"), "required")
+        path = env.get("PATH", "").split(os.pathsep)
+        self.assertEqual(path[0], str(SHIM))
+        self.assertEqual(path.count(str(SHIM)), 1)
+        for name in ("gh", "git"):
+            self.assertTrue((SHIM / name).is_file() and os.access(SHIM / name, os.X_OK), name)
+
+    def assert_no_guard(self, done):
+        self.assertEqual(done.code, 0, done.out + done.err)
+        env = fh.env_of(self.herdr, WORKER)
+        self.assertNotIn("LEAD_PRIVACY", env)
+        shims = [entry for entry in env.get("PATH", "").split(os.pathsep) if entry.endswith("/shim")]
+        self.assertEqual(shims, [])
+
+    def test_off_adds_no_guard(self):
+        (self.coord / "dispatch.json").write_text('{"privacy": "off"}\n', encoding="utf-8")
+        self.starts_working_on_prompt()
+        self.assert_no_guard(self.dispatch())
+
+    def test_no_dispatch_json_adds_no_guard(self):
+        self.starts_working_on_prompt()
+        self.assert_no_guard(self.dispatch())
+
+
+class PrivacyRefusedCase(_DispatchBase):
+    """第 6 条：拦截目录缺文件或 `dispatch.json` 坏掉时，一个窗口都不开、一个 AI 都不起、额度都不读。"""
+
+    def copy_scripts(self):
+        """把 `skills/lead/scripts/` 整个拷到临时目录，返回拷贝。"""
+        copy = self.tmp / "copy" / "scripts"
+        shutil.copytree(SCRIPTS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        return copy
+
+    def run_copy(self, copy):
+        return run.run([sys.executable, copy / "roles.py", *dispatch_args(self.project, self.worktree)],
+                       cwd=self.project, env=self.env)
+
+    def assert_refused(self, done, mentions=None):
+        self.assertEqual(done.code, 4, done.out + done.err)
+        if mentions is not None:
+            self.assertIn(mentions, done.out)
+        self.assertEqual(self.tab_ids(), {"w1:t1"})
+        self.assertEqual(fh.closed(self.herdr), [])
+        with self.assertRaises(ValueError):
+            fh.env_of(self.herdr, WORKER)  # 没有叫这个名字的 AI，也没有这个窗格
+        self.assertEqual(fg.calls(self.github), [])
+        both = done.out + done.err
+        self.assertNotIn(run.fake_env()["PATH"], both)
+        for fake_dir in self.fake_dirs():
+            self.assertNotIn(fake_dir, both)
+
+    def fake_dirs(self):
+        """测试装的假 herdr、假 gh 所在的目录。"""
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        found = [entry for entry in run.fake_env()["PATH"].split(os.pathsep)
+                 if Path(entry).resolve().is_relative_to(temp_root)
+                 and any(Path(entry, name).is_file() for name in ("herdr", "gh"))]
+        self.assertEqual(len(found), 2, "没找到假 herdr、假 gh 的目录")
+        return found
+
+    def require_privacy(self):
+        (self.coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
+
+    def test_missing_gh_shim_refuses(self):
+        self.require_privacy()
+        copy = self.copy_scripts()
+        (copy / "shim" / "gh").unlink()
+        self.assert_refused(self.run_copy(copy), mentions="shim/gh")
+
+    def test_missing_git_shim_refuses(self):
+        self.require_privacy()
+        copy = self.copy_scripts()
+        (copy / "shim" / "git").unlink()
+        self.assert_refused(self.run_copy(copy), mentions="shim/git")
+
+    def test_shim_not_executable_refuses(self):
+        self.require_privacy()
+        copy = self.copy_scripts()
+        (copy / "shim" / "gh").chmod(0o644)
+        self.assert_refused(self.run_copy(copy), mentions="shim/gh")
+
+    def test_dispatch_json_not_json_refuses(self):
+        (self.coord / "dispatch.json").write_text("{privacy: required\n", encoding="utf-8")
+        self.assert_refused(self.dispatch())
+
+    def test_dispatch_json_unknown_privacy_refuses(self):
+        (self.coord / "dispatch.json").write_text('{"privacy": "sometimes"}\n', encoding="utf-8")
+        self.assert_refused(self.dispatch())
+
+
+if __name__ == "__main__":
+    unittest.main()
