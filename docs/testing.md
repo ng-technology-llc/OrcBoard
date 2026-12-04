@@ -46,7 +46,7 @@
 
 1. **严禁放宽拦截**：不得在 guard 或 fake-bin 中删除受控命令，不得放宽判定逻辑。
 2. **明确打桩目标**：分析被测逻辑在哪个模块通过何种方式引用了该命令，将桩打在调用方所引用的确切名字上。
-   - 若被测代码调用了 `herdr._run`，可打桩 `unittest.mock.patch.object(herdr, "_run", return_value=...)`。
+   - 若被测代码调用了 `orc.base._herdr._run`，可打桩 `unittest.mock.patch("orc.base._herdr._run", return_value=...)`。
    - 若测试针对特定异常处理，显式提供模拟的返回值或抛出预期的 `OSError` / `subprocess.CalledProcessError`。
 3. **保持测试说真话**：不得依赖「宿主机上碰巧没装该工具」引发的 `FileNotFoundError` 来作为测试通过的条件，所有外部工具依赖必须显式打桩。
 
