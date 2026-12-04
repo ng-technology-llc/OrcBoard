@@ -19,6 +19,10 @@ secrets 任务和 lead-slow 任务里装 gitleaks 的那一步。只写验收和
 #31 以后密钥检查不认文件里自带的放行记号和放行清单（.gitleaksignore），放行只认 .gitleaks.toml：tree、refs、range
 三个入口的用例在「不认文件里自带的放行记号和放行清单（#31）」一节，提交前、推送前两个入口的在 tests/test_secret_gate.py。
 那一节里今天不通过的用例都用真 gitleaks；标着「保持」的今天就通过，是实现不许改坏的现有行为。
+
+#49 以后 range、refs 除了改动的内容也扫提交说明（tree 不变）：用例在「提交说明也查密钥（#49）」一节，提交时、推送前
+两个入口的在 tests/test_secret_gate.py。扫说明要载入 skills/lead/scripts/gh_guard.py，所以世界里现在也带着这个文件；
+替身 gitleaks 的 clean 模式照真 gitleaks 的样子多写一行 `scanned ~N bytes`。这一节里除了标着「保持」的，今天都不通过。
 """
 
 import ast
@@ -40,6 +44,7 @@ TOOLS = ROOT / "tools"
 SWEEP = TOOLS / "secret_sweep.py"
 GATE = TOOLS / "secret_gate.py"
 GITLEAKS_CONFIG = ROOT / ".gitleaks.toml"
+GH_GUARD = ROOT / "skills" / "lead" / "scripts" / "gh_guard.py"
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 INSTALL_HINT = "python3 tools/get_gitleaks.py"
@@ -177,8 +182,9 @@ def write_report(text):
             handle.write(text)
 
 
-if MODE == "clean":
+if MODE == "clean" or (MODE == "stdin-fail" and args[:1] != ["stdin"]):
     write_report("[]\n")
+    sys.stderr.write("9:41AM INF scanned ~4096 bytes (4.10 KB) in 1.2ms\n")
     sys.stderr.write("9:41AM INF no leaks found\n")
     sys.exit(0)
 if MODE == "error-log":
@@ -197,8 +203,10 @@ sys.exit(EXIT_CODE)
 def make_stub_gitleaks(directory, log, mode="fail", exit_code=1, version="8.30.1"):
     """假 gitleaks：每次被调（`version` 除外）在 log 里记一行（参数、当前目录、dir 扫法的目标目录和里面的文件）。
     mode：fail 写一行 FTL、按 exit_code 退出（真 gitleaks 自己出错时退出 1，和默认的「有命中」同一个码）；
-    clean 交一份空报告、退出 0；error-log 交空报告、退出 0，但日志里有一行 ERR；
-    garbage 交一份解析不了的报告、按 --exit-code 给的「有命中」码退出。"""
+    clean 交一份空报告、退出 0，日志里有 `scanned ~N bytes`（N 大于 0）和「没有命中」两行（前一行是 #49 补的：扫文字的
+    那个共用函数只在日志里看到它时才算干净）；error-log 交空报告、退出 0，但日志里有一行 ERR；
+    garbage 交一份解析不了的报告、按 --exit-code 给的「有命中」码退出；
+    stdin-fail 按 stdin 用法被调时和 fail 一样，别的用法（扫补丁、扫目录）和 clean 一样。"""
     directory.mkdir(parents=True, exist_ok=True)
     body = directory / "gitleaks_stub.py"
     body.write_text(STUB_GITLEAKS.format(mode=mode, exit_code=exit_code, log=str(log), version=version), encoding="utf-8")
@@ -286,7 +294,8 @@ class SweepTestCase(unittest.TestCase):
     def make_world(self, name="world", config=True, tools=True):
         """一个有一次初始提交的小仓库：README、部署设置（第 12 行 GITHUB_PAT 为空）、一份源码、一份文档、.gitignore
         （忽略 __pycache__ 和 local/）。tools=True 时把检出里 tools/ 下的 .py 拷进去（被测的脚本和它要用的
-        secret_gate.py 都在里面）；config=True 时把检出的 .gitleaks.toml 也放进去。"""
+        secret_gate.py 都在里面），再按原来的相对路径带上 skills/lead/scripts/gh_guard.py（#49：扫提交说明时
+        secret_gate.py 从自己所在的仓库里载入它）；config=True 时把检出的 .gitleaks.toml 也放进去。"""
         repo = self.tmp / name
         self.init_repo(repo)
         self.write(repo, ".gitignore", "__pycache__/\n*.pyc\nlocal/\n")
@@ -298,6 +307,9 @@ class SweepTestCase(unittest.TestCase):
             (repo / "tools").mkdir()
             for source in sorted(TOOLS.glob("*.py")):
                 shutil.copy(source, repo / "tools" / source.name)
+            if GH_GUARD.is_file():
+                (repo / GH_GUARD.relative_to(ROOT)).parent.mkdir(parents=True)
+                shutil.copy(GH_GUARD, repo / GH_GUARD.relative_to(ROOT))
         if config and GITLEAKS_CONFIG.is_file():
             shutil.copyfile(GITLEAKS_CONFIG, repo / ".gitleaks.toml")
         self.commit(repo, "initial commit")
@@ -1416,6 +1428,316 @@ class EarlyExitWithIgnoreFileTest(StubbedSweepTestCase):
         res = self.sweep(world, "range", tip, tip, env=self.env_with(stub))
         self.assertEqual(res.returncode, 0, f"没有要扫的提交，应照旧退出 0\n{res.stdout}{res.stderr}")
         self.assertEqual(stub_calls(log), [], "没有要扫的提交时不该调 gitleaks")
+
+
+# ═══ 提交说明也查密钥（#49） ═══════════════════════════════════════
+#
+# range 加扫这一段新增提交的说明，refs 加扫全部引用能到的全部提交的说明；tree 不变。扫说明走 tools/secret_gate.py 里
+# 那个「扫一组文字」的函数（它调 skills/lead/scripts/gh_guard.py 的 run_gitleaks_stdin，gitleaks 的 stdin 用法），规则还是
+# 世界里的 .gitleaks.toml。命中只打印规则名和 `提交 <短号> 的说明:<行号>`（短号是提交名的开头，至少 7 位）。
+# GitHub 上这一道不扫标签说明和引用名（工单的「不做」）。每个用例里改动的内容都是干净的。
+
+MESSAGE_HIT = re.compile(r"提交 (?P<short>[0-9a-f]{7,64}) 的说明:(?P<line>\d+)(?!\d)")
+# 一次 stdin 扫描最多读这么多字节（skills/lead/scripts/gh_guard.py 的 GITLEAKS_TEXT_LIMIT）。
+TEXT_LIMIT = 100_000
+# 只有 config_with_marker_rule 那份配置里才有的一条规则，和它认的记号（一串普通的字，不是密钥）。
+MARKER_RULE = "demo-batch-marker"
+MARKER = "quince-ledger-7731"
+CLEAN_MESSAGE = "tune workers\n\nraise the worker count for the staging board\nkeep the log level at info\n"
+
+
+def config_with_marker_rule():
+    """一份 .gitleaks.toml：沿用 gitleaks 自带默认规则，外加一条只有这份配置里才有的规则 demo-batch-marker，
+    认「quince-ledger-」加四位数字这种记号。"""
+    return "\n".join((
+        "# 沿用 gitleaks 自带默认规则，外加一条只有这份配置里才有的规则。",
+        "[extend]",
+        "useDefault = true",
+        "",
+        "[[rules]]",
+        f'id = "{MARKER_RULE}"',
+        'description = "对账批次的记号"',
+        "regex = '''quince-ledger-[0-9]{4}'''",
+    )) + "\n"
+
+
+def long_message(size, subject="import the reconciled ledger"):
+    """一份很长的说明：标题、空行，后面一行一条普通的记录，凑到至少 size 个字节（全是 ASCII）。末尾有换行。"""
+    rows = [subject, ""]
+    total = len(subject) + 2
+    index = 0
+    while total < size:
+        index += 1
+        row = f"- batch {index:05d}: moved {index % 97 + 3} rows from the first sheet to the second sheet"
+        rows.append(row)
+        total += len(row) + 1
+    return "\n".join(rows) + "\n"
+
+
+def stdin_calls(log):
+    """账本里按 stdin 用法调 gitleaks 的那几次。"""
+    return [call for call in stub_calls(log) if call["argv"][:1] == ["stdin"]]
+
+
+class MessageSweepCase(SweepTestCase):
+    """#49 的夹具和断言。"""
+
+    def commit_with(self, world, files, *paragraphs):
+        """提交一次：files 是（相对路径 → 内容）；说明由 paragraphs 各段拼成，段和段之间空一行（`git commit -m 甲 -m 乙`
+        的拼法），所以第二段的第一行是说明的第 3 行。返回新提交。"""
+        for rel, content in files.items():
+            self.write(world, rel, content)
+        self.git(world, "add", "-A")
+        argv = ["commit", "-q"]
+        for paragraph in paragraphs:
+            argv += ["-m", paragraph]
+        self.git(world, *argv)
+        return self.head(world)
+
+    def commit_with_text(self, world, files, text):
+        """提交一次，说明是 text 整份（经 `git commit -F`）。返回新提交。"""
+        for rel, content in files.items():
+            self.write(world, rel, content)
+        self.git(world, "add", "-A")
+        source = self.tmp / "message-to-commit.txt"
+        source.write_text(text, encoding="utf-8")
+        self.git(world, "commit", "-q", "-F", str(source))
+        return self.head(world)
+
+    def leaky_history(self, world, line):
+        """在世界里接着提交四次，内容都干净；第二次的说明第 3 行是 line，别的说明都干净。
+        返回（这四次之前的提交, 说明带 line 的那个提交, 它后面的那个提交, 最新的提交）。"""
+        base = self.head(world)
+        self.commit_with(world, {"docs/guide.md": "# guide\n\n- install\n- run\n"}, "add guide", "covers install and run")
+        leak = self.commit_with(world, {LEAK_FILE: env_text(workers="6")}, "tune workers", line)
+        after = self.commit_with(world, {"README.md": "# demo service\n\nWorkers are tuned in config/deploy.env.\n"},
+                                 "document workers", "the count lives in config/deploy.env")
+        tip = self.commit_with(world, {"src/feature.py": "FLAG = True\nLIMIT = 3\n"}, "add feature flag")
+        rows = self.git(world, "log", "-1", "--format=%B", leak).stdout.splitlines()
+        self.assertEqual(rows[2], line, "夹具不对：说明的第 3 行不是要放的那一行")
+        return base, leak, after, tip
+
+    def assertMessageHit(self, res, rule, sha, line):
+        """有命中：退出 1；输出里有一行同时写着规则名和 `提交 <短号> 的说明:<行号>`，短号是 sha 的开头。"""
+        output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 1, f"有命中应退出 1\n{output}")
+        found = [(match["short"], int(match["line"]))
+                 for row in output.splitlines() if rule in row for match in MESSAGE_HIT.finditer(row)]
+        self.assertTrue(any(sha.startswith(short) and n == line for short, n in found),
+                        f"输出里没有一行同时写着规则名 {rule} 和「提交 {sha[:12]} 的说明:{line}」\n{output}")
+
+    def assertNoMessageHit(self, res, *shas):
+        """这些提交的说明没有被报出。"""
+        output = res.stdout + res.stderr
+        for sha in shas:
+            wrong = [match[0] for match in MESSAGE_HIT.finditer(output) if sha.startswith(match["short"])]
+            self.assertEqual(wrong, [], f"说明干净的提交 {sha[:12]} 被报出了\n{output}")
+
+    def assertErrorExit(self, res, *forbidden):
+        """出错不放行：退出 2；打印的只有脚本自己的提示（每一行都以 `secret_gate:` 或 `secret_sweep:` 开头），没有 Python
+        的出错回溯，没有测试临时目录的路径，forbidden 里的字样（gitleaks 自己的原文）一个都没有。"""
+        output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 2, f"出错应退出 2（不放行，也不当成有命中）\n{output}")
+        rows = [row for row in output.splitlines() if row.strip()]
+        self.assertTrue(rows, "出错时应打印一行提示")
+        foreign = [row for row in rows if not row.startswith(("secret_gate:", "secret_sweep:"))]
+        self.assertEqual(foreign, [], f"打印的应当只有脚本自己的固定提示\n{output}")
+        self.assertNotIn("Traceback", output, "把 Python 的出错回溯转出来了")
+        self.assertNotIn(str(self.tmp), output, "提示里带出了路径")
+        for text in forbidden:
+            self.assertNotIn(text, output, "把 gitleaks 的原文转出来了")
+
+
+class RealGitleaksMessageSweepTest(RealGitleaksTestCase, MessageSweepCase):
+    """验收（#49，GitHub 上）：用真 gitleaks。"""
+
+    def recorder(self, name="recorder"):
+        """（套在真 gitleaks 外面的记账壳，它的账本）。"""
+        log = self.tmp / f"{name}.log"
+        return make_recording_gitleaks(self.tmp / name, log, self.gitleaks), log
+
+    def test_range_reports_a_token_in_a_commit_message_of_the_range(self):
+        """验收：说明里带假令牌的提交在这一段里（前后各隔着干净的提交）：`range <旧> <新>` 退出 1，报出
+        `提交 <短号> 的说明:3`；说明干净的提交不报。假令牌在这一段之前的提交说明里：不报，退出 0（range 只管这一段
+        新增的提交）。"""
+        world = self.make_world()
+        token = fake_token()
+        base, leak, after, tip = self.leaky_history(world, f"retried with {token} after the first timeout")
+        with self.subTest("带假令牌的说明在这一段里"):
+            res = self.sweep(world, "range", base, tip)
+            self.assertMessageHit(res, RULE, leak, 3)
+            self.assertNoMessageHit(res, after, tip)
+            self.assertNoSecret(res, token)
+        with self.subTest("带假令牌的说明在这一段之前（保持）"):
+            self.assertClean(self.sweep(world, "range", leak, tip), token)
+
+    def test_refs_reports_a_token_in_a_commit_message_anywhere_in_the_history(self):
+        """验收：同一个仓库 `refs` 也退出 1，报出 `提交 <短号> 的说明:3`。不给 --repo-dir（扫本仓库）和 --repo-dir 指向
+        另一个仓库，各一例。"""
+        home = self.make_world("home")
+        world = self.make_world()
+        token = fake_token()
+        _, leak, after, tip = self.leaky_history(world, f"retried with {token} after the first timeout")
+        for label, res in (("不给 --repo-dir", self.sweep(world, "refs")),
+                           ("--repo-dir 指向另一个仓库", self.sweep(home, "refs", "--repo-dir", str(world)))):
+            with self.subTest(label):
+                self.assertMessageHit(res, RULE, leak, 3)
+                self.assertNoMessageHit(res, after, tip)
+                self.assertNoSecret(res, token)
+
+    def test_refs_reports_a_token_in_the_message_of_a_commit_only_a_remote_tracking_ref_points_at(self):
+        """要做的事 4（refs 加扫 `git rev-list --all` 能到的全部提交的说明），用真实数据的样子：GitHub 的检出里别的分支
+        只有 refs/remotes/origin/* 这一种引用。说明带假令牌的提交只被 origin/dev 指着，不在检出的分支上：照样报出。"""
+        world = self.make_world()
+        token = fake_token()
+        base = self.head(world)
+        self.git(world, "checkout", "-q", "-b", "dev", base)
+        leak = self.commit_with(world, {LEAK_FILE: env_text(workers="6")}, "tune workers",
+                                f"retried with {token} after the first timeout")
+        self.git(world, "checkout", "-q", "main")
+        self.git(world, "update-ref", "refs/remotes/origin/dev", leak)
+        self.git(world, "branch", "-q", "-D", "dev")
+        self.assertEqual(self.git(world, "for-each-ref", "--contains", leak, "--format=%(refname)").stdout.split(),
+                         ["refs/remotes/origin/dev"], "夹具不对：说明带假令牌的提交应当只被 origin/dev 指着")
+        res = self.sweep(world, "refs")
+        self.assertMessageHit(res, RULE, leak, 3)
+        self.assertNoSecret(res, token)
+
+    def test_clean_messages_pass_after_being_scanned_and_tree_does_not_read_messages(self):
+        """验收（对照）：同样的历史，说明都干净：range、refs 都退出 0——而且是扫过之后的干净：gitleaks 按 stdin 用法被调过，
+        补丁照旧按 git 用法扫。tree 不变（保持）：历史里有一个说明带假令牌的提交，tree 照旧退出 0，也不按 stdin 用法调
+        gitleaks。"""
+        recorder, log = self.recorder()
+        env = self.env_with(recorder)
+        world = self.make_world()
+        base, _, _, tip = self.leaky_history(world, "retried after the first timeout")
+        for label, args in (("range", ("range", base, tip)), ("refs", ("refs",))):
+            with self.subTest(label):
+                seen = len(stub_calls(log))
+                res = self.sweep(world, *args, env=env)
+                self.assertEqual(res.returncode, 0, f"说明都干净，应退出 0\n{res.stdout}{res.stderr}")
+                modes = [call["argv"][0] for call in stub_calls(log)[seen:]]
+                self.assertIn("stdin", modes, f"提交说明没有按 stdin 用法扫过：{modes}")
+                self.assertIn("git", modes, f"补丁照旧要按 git 用法扫：{modes}")
+        with self.subTest("tree 不看提交说明（保持）"):
+            leaky = self.make_world("world-leaky")
+            token = fake_token()
+            self.leaky_history(leaky, f"retried with {token} after the first timeout")
+            seen = len(stub_calls(log))
+            res = self.sweep(leaky, "tree", env=env)
+            self.assertClean(res, token)
+            self.assertEqual([call for call in stub_calls(log)[seen:] if call["argv"][:1] == ["stdin"]], [],
+                             "tree 不该按 stdin 用法调 gitleaks")
+
+    def test_range_and_refs_scan_messages_with_the_rules_of_the_repository(self):
+        """要做的事 1（规则是 `require_gitleaks_and_config` 找到的那份配置文件，和扫改动内容时用的是同一份）：世界里的
+        .gitleaks.toml 多了一条别处没有的规则，说明里对上这条规则的记号被它报出，range、refs 各一例。"""
+        world = self.make_world()
+        self.write(world, ".gitleaks.toml", config_with_marker_rule())
+        self.commit(world, "add a rule for batch markers")
+        base, leak, _, tip = self.leaky_history(world, f"batch {MARKER} stays in the first sheet")
+        for label, args in (("range", ("range", base, tip)), ("refs", ("refs",))):
+            with self.subTest(label):
+                self.assertMessageHit(self.sweep(world, *args), MARKER_RULE, leak, 3)
+
+
+class RealGitleaksOwnHistoryTest(RealGitleaksTestCase):
+    def test_history_of_this_checkout_is_clean_including_its_commit_messages(self):
+        """验收（本仓库自己干净）：在当前检出的根下跑 `python3 -I tools/secret_sweep.py refs`（只读，环境照当前进程的），
+        退出 0——而且提交说明是扫过的：gitleaks 按 stdin 用法被调过。`range origin/main HEAD` 那一条在
+        tests/test_secret_rules_parity.py（跑的也是检出里真的脚本，实现以后连说明一起扫）。
+        检出的根下没有 .git（不是 git 检出）时本机跳过并写明原因，CI 上判失败。"""
+        if not (ROOT / ".git").exists():
+            note = f"{ROOT.name} 的根下没有 .git，不是 git 检出，扫不了本仓库自己的历史"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(f"CI 上这一条必须跑，不能跳过：{note}")
+            self.skipTest(note)
+        log = self.tmp / "recorder.log"
+        env = dict(os.environ)
+        for name in GIT_HOOK_VARS:
+            env.pop(name, None)
+        env["ORCBOARD_GITLEAKS"] = str(make_recording_gitleaks(self.tmp / "recorder", log, self.gitleaks))
+        res = run([sys.executable, "-I", "tools/secret_sweep.py", "refs"], cwd=ROOT, env=env, check=False)
+        self.assertEqual(res.returncode, 0, f"本仓库的历史用自己的规则扫不干净\n{res.stdout}{res.stderr}")
+        modes = [call["argv"][0] for call in stub_calls(log)]
+        self.assertIn("stdin", modes, f"本仓库的提交说明没有按 stdin 用法扫过：{modes}")
+
+
+class MessageSweepErrorTest(StubbedSweepTestCase, MessageSweepCase):
+    """验收（#49，出错不放行）：`range` 这种用法。gitleaks 换成替身，不用真 gitleaks；这一段里只有内容和说明都干净的
+    提交。每条都带一个对照（同样的摆法、不出错时退出 0）：退出 2 不是因为调用写错了。今天这几种都退出 0。"""
+
+    def pending_range(self, world, text=CLEAN_MESSAGE):
+        """世界里再提交一次（内容干净，说明是 text）；返回 range 的两个参数。"""
+        base = self.head(world)
+        tip = self.commit_with_text(world, {"README.md": "# demo service\n\nSecond paragraph.\n"}, text)
+        return base, tip
+
+    def assertPasses(self, res, log, what):
+        self.assertEqual(res.returncode, 0, f"{what}：应退出 0\n{res.stdout}{res.stderr}")
+        self.assertTrue(stdin_calls(log), f"{what}：提交说明没有按 stdin 用法扫过")
+
+    def test_range_exits_2_when_gitleaks_fails_in_the_stdin_usage(self):
+        """验收：gitleaks 替身扫补丁时报干净，在 stdin 用法下出错（写一行 FTL、退出 1）：退出 2，不转出 gitleaks 的原文。
+        refs 也一样（同一个函数）。"""
+        world = self.make_world()
+        base, tip = self.pending_range(world)
+        clean, clean_log = self.stub("clean-bin", "clean")
+        broken, broken_log = self.stub("stdin-fail-bin", "stdin-fail")
+        for label, args in (("range", ("range", base, tip)), ("refs", ("refs",))):
+            with self.subTest(f"对照：{label}，gitleaks 报干净"):
+                clean_log.write_text("", encoding="utf-8")
+                self.assertPasses(self.sweep(world, *args, env=self.env_with(clean)), clean_log, "干净的历史")
+            with self.subTest(f"{label}，gitleaks 在 stdin 用法下出错"):
+                broken_log.write_text("", encoding="utf-8")
+                res = self.sweep(world, *args, env=self.env_with(broken))
+                self.assertTrue(stdin_calls(broken_log), "没有按 stdin 用法调 ORCBOARD_GITLEAKS 给的 gitleaks")
+                self.assertErrorExit(res, "unable to load gitleaks config", "permission denied", "FTL")
+
+    def test_range_exits_2_when_gh_guard_cannot_be_loaded(self):
+        """验收：把 tools/secret_sweep.py、tools/secret_gate.py、tools/privacy_gate.py 拷到一个没有 skills/ 的临时目录里
+        跑，载入不了 gh_guard.py：退出 2，不转出异常的文字。对照：同样拷法再带上 skills/lead/scripts/gh_guard.py，
+        退出 0。被扫的是同一个世界（脚本在别处，当前目录是这个世界）。"""
+        world = self.make_world()
+        base, tip = self.pending_range(world)
+        clean, log = self.stub("clean-bin", "clean")
+        env = self.env_with(clean)
+
+        def copied(name, *extra):
+            root = self.tmp / name
+            for source in (SWEEP, GATE, TOOLS / "privacy_gate.py", *extra):
+                self.assertTrue(source.is_file(), f"{source.relative_to(ROOT)} 不在")
+                target = root / source.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            return root
+
+        def sweep_with(root):
+            return run([sys.executable, "-I", str(root / "tools" / "secret_sweep.py"), "range", base, tip], cwd=world,
+                       env=env, check=False)
+
+        with self.subTest("对照：旁边有 skills/lead/scripts/gh_guard.py"):
+            self.assertPasses(sweep_with(copied("tools-and-guard", GH_GUARD)), log, "干净的一段")
+        with self.subTest("没有 skills/"):
+            alone = copied("tools-only")
+            self.assertFalse((alone / "skills").exists(), "夹具不对：这个目录里不该有 skills/")
+            self.assertErrorExit(sweep_with(alone))
+
+    def test_range_exits_2_when_one_commit_message_does_not_fit_one_scan(self):
+        """验收：单独一段说明超过 100,000 字节：退出 2（说明太长扫不了），不截断、不跳过——截掉或跳过的话替身报干净，
+        会退出 0。对照：同样写法、不到上限的说明，退出 0。"""
+        clean, log = self.stub("clean-bin", "clean")
+        env = self.env_with(clean)
+        with self.subTest("对照：不到上限"):
+            world = self.make_world("world-short")
+            base, tip = self.pending_range(world, long_message(60_000))
+            self.assertPasses(self.sweep(world, "range", base, tip, env=env), log, "说明 60,000 字节的提交")
+        with self.subTest("超过 100,000 字节"):
+            text = long_message(120_000)
+            self.assertGreater(len(text.encode("utf-8")), TEXT_LIMIT, "夹具不对：这份说明应当超过上限")
+            world = self.make_world("world-long")
+            base, tip = self.pending_range(world, text)
+            self.assertErrorExit(self.sweep(world, "range", base, tip, env=env))
 
 
 # ═══ 只用标准库 ═══════════════════════════════════════
