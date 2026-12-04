@@ -1,8 +1,8 @@
 """HTTP error mapping for orcboard actions (#853 / #863)."""
 
 from act.errors import AnswerConflict, AnswerNotFound, AnswerStale, HeldGone, SendRefused
-import herdr
 import infer
+from orc.base.terminal import TerminalError
 import pastes
 import readonly
 
@@ -48,12 +48,14 @@ def map_action_exception(exc: Exception) -> tuple[int, dict]:
             "error": str(exc),
             "code": "SendRefused",
         }
-    if isinstance(exc, readonly.ReadOnlyRefused):
+    if isinstance(exc, readonly.ReadOnlyRefused) or (
+        isinstance(exc, TerminalError) and exc.kind == "readonly"
+    ):
         return 403, {
             "error": "只读实例，不做任何动作",
             "code": "ReadOnly",
         }
-    if isinstance(exc, (ValueError, herdr.HerdrError)):
+    if isinstance(exc, (ValueError, TerminalError)):
         return 400, {
             "error": infer.redact(str(exc))[:60],
             "code": "BadRequest",
