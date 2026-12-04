@@ -27,6 +27,10 @@
 
 哪些今天就通过：标着「保持」的用例守的是不变式，今天（配置里只有「沿用默认」一句）就通过，补了规则以后也得通过；
 其余的今天不通过，等实现。
+
+评审打回之后补的：名字=值多了三组要报出的样本（值里带 public、值的中间有「分隔符加 名字.名字」、名字的另外几种写法），
+反例多了三行（带引号的命令替换、带引号且名字里有数字的变量、打了星号又留着几位的值）。规则按这些修好之前，
+这三组各自的用例、走提交的两条用例和反例文件那一条不通过。
 """
 
 import base64
@@ -142,6 +146,13 @@ HTTP_FILE = ("docs/requests.http",
 PEM_FILE = ("ops/tls-notes.txt",
             ("# what the operator pasted into the ticket", "host: board.internal.example"),
             ("renew before: 2027-01-31", "owner: platform team"))
+TOML_FILE = ("config/service.toml",
+             ("[database]", 'driver = "postgres"', "pool = 5"),
+             ("timeout = 30", 'region = "eu-west-1"'))
+PROPERTIES_FILE = ("config/application.properties",
+                   ("# settings the service reads at start", "storage.region=eu-west-1",
+                    "storage.bucket=orcboard-demo"),
+                   ("server.port=8080", "logging.level=info"))
 
 
 @dataclass(frozen=True)
@@ -263,6 +274,51 @@ ASSIGNMENT_SHAPED_VALUES = (
     assigned("字母、数字加标点", "REDIS_PASSWORD='{}'", "Sommer" + "#31!", ENV_FILE),
     assigned("字母加标点，没有数字", 'mail_password: "{}"', "Sommer" + "!Regen", YAML_FLAT),
 )
+
+# ── 评审打回之后补的三组 ──
+# 每个样本 redaction.py 第 34 条都会改，值都不是纯字母的单词，所以都要报出；每组防一种验收不允许的收窄。
+
+# 第一组：「名字里有 public」这条排除条件只许看名字。值里带 public（开头、中间、驼峰里的 Public）不影响报不报。
+# 这几个值有的超过 10 个字符，默认规则照样不认：它的 generic-api-key 自己按词放过了带 public 的值（实测 8.30.1）。
+ASSIGNMENT_PUBLIC_VALUES = (
+    assigned("不带引号的值以 public- 开头", "DB_PASSWORD={}", "public-" + fake("public-env", 4, string.digits) + "x",
+             ENV_FILE),
+    assigned("单引号里的值以 public_ 开头", "  db_password: '{}'", "public_" + fake("public-yaml", 4, string.digits),
+             YAML_NESTED),
+    assigned("双引号里的值中间有 -public-", '  "password": "{}",', "my-public-" + phrase("mantel", "52"), JSON_FILE),
+    assigned("双引号里的值是驼峰，中间有 Public", 'const dbPassword = "{}";', "myPublic" + phrase("Zelten", "46"),
+             TS_FILE),
+)
+
+# 第二组：「值是不带引号的成员访问」这条排除条件只许看名字和分隔符后面紧跟的那个不带引号的值。值的中间出现
+# 「等号或冒号，后面跟 名字.名字」不算成员访问。名字和后半截分两段写：整行写出来会被 RULES 第 34 条改。
+ASSIGNMENT_DOTTED_VALUES = (
+    assigned("双引号里是一串连接参数，中间有主机名", "dsn" + ' = "host=db.example.com user=app password={}"',
+             phrase("becher", "68"), TOML_FILE),
+    assigned("双引号里的值，中间的冒号后面跟 名字.名字", "password" + ': "user:pa.{}"', phrase("wolken", "17"),
+             YAML_FLAT),
+    assigned("不带引号的值，中间的冒号后面跟 名字.名字", "password" + ": user:pa.{}", phrase("ziegel", "39"),
+             YAML_FLAT),
+)
+
+# 第三组：名字的写法。redaction.py 把名字按下划线、点、连字符和驼峰拆成词，看最后一个词，或者「限定词加 key」。
+# 首字母大写的、分隔符后面接驼峰的、小写后面接几个大写字母的、只有一个字母的前缀的，它都认。
+ASSIGNMENT_NAME_FORMS = (
+    assigned("首字母大写的 SecretKey，JSON 字段", '  "SecretKey": "{}",', phrase("kerzen", "84"), JSON_FILE),
+    assigned("首字母大写的 AccessKey，冒号，不带引号", "AccessKey: {}", phrase("tunnel", "61"), YAML_FLAT),
+    assigned("首字母大写的 PrivateKey，等号，双引号", 'PrivateKey = "{}"', phrase("balkon", "27"), TOML_FILE),
+    assigned("首字母大写的 SigningKey", "SigningKey: {}", phrase("kessel", "95"), YAML_FLAT),
+    assigned("首字母大写的 EncryptionKey", "EncryptionKey: {}", phrase("treppe", "43"), YAML_FLAT),
+    assigned("点后面是首字母大写的 AccessKey", "storage.AccessKey={}", phrase("nelken", "83"), PROPERTIES_FILE),
+    assigned("点后面是小写开头的驼峰", "cloud.secretKey={}", phrase("birken", "36"), PROPERTIES_FILE),
+    assigned("下划线后面是小写开头的驼峰", 'my_privateKey = "{}"', phrase("ampeln", "71"), TOML_FILE),
+    assigned("小写后面接 APIKey", 'const demoAPIKey = "{}";', phrase("hobeln", "29"), TS_FILE),
+    assigned("只有一个字母的前缀", 'const aToken = "{}";', phrase("sattel", "54"), TS_FILE),
+)
+
+# 有意留着不测的一种（领队在工单上的裁定）：名字带 public 的字段，引号里的值本身又是一段带口令的赋值。redaction.py
+# 会往引号里再看一层，gitleaks 一处命中不再往里找；要补上，名字带 public 的字段下面带地址的值都会被拦，不值。这种写法
+# 不放进样本，也不放进反例，报不报都不断言。
 
 # 可以不报的那一种，理由照抄工单：代码里把一个变量赋给另一个变量，redaction.py 也会改掉，放进提交前的检查会误拦。
 # 这两行不断言报不报，只放进「每条排除条件都有对应用例」那条用例的文件里。分段拼：本文件里没有整行。
@@ -451,7 +507,8 @@ SAMPLE_TABLE = (
             HTTP_FILE),
     )),
     Row(34, "名字=值（值是普通口令）", rule=NEW_RULES[34],
-        samples=(*ASSIGNMENT_FORMS, *ASSIGNMENT_WORD_VALUES, *ASSIGNMENT_SHAPED_VALUES)),
+        samples=(*ASSIGNMENT_FORMS, *ASSIGNMENT_WORD_VALUES, *ASSIGNMENT_SHAPED_VALUES, *ASSIGNMENT_PUBLIC_VALUES,
+                 *ASSIGNMENT_DOTTED_VALUES, *ASSIGNMENT_NAME_FORMS)),
     Row(35, "文末被截断的钥匙", not_aligned=_NOT_ALIGNED_CUT, samples=(
         one("半截令牌", "preview ends with gh" + "p_" + fake("cut", 10), fake("cut", 10)),
     )),
@@ -494,8 +551,8 @@ def pairs(rows, first_only=False):
 
 
 def slot(row, sample):
-    """每个样本一个自己的目录：同一份扫描里各放各的文件。"""
-    return f"r{row.number:02d}{string.ascii_lowercase[row.samples.index(sample)]}"
+    """每个样本一个自己的目录：同一份扫描里各放各的文件。按序号起名，一行里的样本再多也排得下。"""
+    return f"r{row.number:02d}-{row.samples.index(sample) + 1:02d}"
 
 
 def sample_path(row, sample):
@@ -505,6 +562,9 @@ def sample_path(row, sample):
 # ═══ 反例：不该报的 ═══════════════════════════════════════
 # 同一个多行文件，一条接一条，每条后面都还有内容。每一行按 RULES 第 1 到 34 条逐行去套都不改：redaction.py 自己就不当它是
 # 密钥（SampleTableTest 核对）。「对应」写的是这一行守的是什么。
+# 评审打回之后补的三行（变量名里有数字的 $ 变量、命令替换、打了星号又留着四位数字）分两段写：规则补上对应的排除条件
+# 之前，整行写在本文件里会被仓库自己的检查拦下。gitleaks 默认规则自带的全局条件只管纯字母的 $VAR 和一整串星号，
+# 这三种它不管。
 
 COUNTER_EXAMPLES = (
     ("开头的普通文字", "# settings the deploy script reads"),
@@ -526,9 +586,12 @@ COUNTER_EXAMPLES = (
     ("值是全大写的标识符", "DEPLOY_TOKEN=DEPLOY_TOKEN_NAME"),
     ("值是数字", "password: 12345678"),
     ("值是带引号的 $ 变量", 'export DB_PASSWORD="$DB_PASSWORD"'),
+    ("值是带引号的 $ 变量，变量名里有数字", "REPLICA_PASSWORD" + '="$DB_PASSWORD_1"'),
+    ("值是带引号的命令替换", "export DB_PASSWORD" + '="$(cat /run/secrets/db_password)"'),
     ("值是带引号的 {{ }} 变量", 'password: "{{ vault_db_password }}"'),
     ("值是带引号的占位符", 'secret_key: "<your-secret-key>"'),
     ("值已经打了星号", "password: ********"),
+    ("值打了星号，后面留着四位数字", "password" + ": ****" + fake("masked-tail", 4, string.digits)),
     ("值已经被隐去", '"token": "[已隐去]",'),
     ("名字里带 public", "NEXT_PUBLIC_API_TOKEN=demo4821"),
     ("名字只是提到密钥：结尾不是那几个词", "SECRET_NAME=orcboard-demo-7"),
@@ -1077,6 +1140,33 @@ class RealGitleaksTreeTest(RealGitleaksTestCase):
         chosen = [(row, sample) for sample in ASSIGNMENT_SHAPED_VALUES]
         self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
 
+    def test_assignment_values_that_carry_public_are_reported(self):
+        """评审打回之后补。验收：名字=值只许窄到「值是纯字母的单词」；「要做的事」第 4 条：不许按词排除。「名字里有
+        public」这条排除条件只许看名字：值以 public- 开头、以 public_ 开头、中间有 -public-、驼峰里有 Public 的口令，
+        redaction.py 第 34 条都会改，都要报出。"""
+        row = SAMPLE_TABLE[ALIGNED - 1]
+        chosen = [(row, sample) for sample in ASSIGNMENT_PUBLIC_VALUES]
+        self.assertEqual(len(chosen), 4)
+        self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
+
+    def test_assignment_values_with_a_dotted_part_in_the_middle_are_reported(self):
+        """评审打回之后补。验收：名字=值只许窄到「值是纯字母的单词」。「值是不带引号的成员访问」这条排除条件只许看
+        名字、分隔符后面紧跟的那个不带引号的值（redaction.py 只在值不带引号、并且从头就是成员访问时才不改）。值的
+        中间出现「等号或冒号，后面跟 名字.名字」的三种写法都要报出：双引号里的一串连接参数、双引号里的值、不带引号的值。"""
+        row = SAMPLE_TABLE[ALIGNED - 1]
+        chosen = [(row, sample) for sample in ASSIGNMENT_DOTTED_VALUES]
+        self.assertEqual(len(chosen), 3)
+        self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
+
+    def test_assignment_names_in_other_spellings_are_reported(self):
+        """评审打回之后补。验收：名字=值按名字的收窄不行（点名了「只认全大写的名字」）。redaction.py 认的这些名字都要
+        报出：首字母大写的 SecretKey、AccessKey、PrivateKey、SigningKey、EncryptionKey（单独出现的，和点后面的）；
+        点或下划线后面接小写开头的驼峰；小写后面接 APIKey；只有一个字母的前缀。"""
+        row = SAMPLE_TABLE[ALIGNED - 1]
+        chosen = [(row, sample) for sample in ASSIGNMENT_NAME_FORMS]
+        self.assertEqual(len(chosen), 10)
+        self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
+
     def test_three_kinds_of_address_with_a_password_are_each_reported(self):
         """验收：地址里夹着的密码也是一组。数据库的（postgres://）、https:// 的、redis:// 的各一个，都要报出。"""
         row = SAMPLE_TABLE[20]
@@ -1088,7 +1178,8 @@ class RealGitleaksTreeTest(RealGitleaksTestCase):
         """保持。验收：不该报的。反例都放在同一个多行文件里，一条接一条，每条后面都还有内容（最后一条后面也有一行普通
         文字）；整份文件不被报，退出 0。有工单列的那几条（从环境变量或参数取值、引用变量、空值、占位符、没有密码的地址、
         普通句子里的 Basic 和 Bearer、两条跨行的），再加 redaction.py 当作「指向别处」的每种值的形状和「只是提到密钥」
-        的名字：「要做的事」第 4 条说的排除条件，每条在这里都有一条对应的反例。"""
+        的名字：「要做的事」第 4 条说的排除条件，每条在这里都有一条对应的反例。评审打回之后补了三行，redaction.py 都
+        不改、脚本和配置里常见：带引号的命令替换、带引号且变量名里有数字的 $ 变量、打了星号又留着四位数字的值。"""
         self.assertGreaterEqual(len(COUNTER_EXAMPLES), 12)
         res = self.tree_scan({COUNTER_FILE: counter_text()})
         output = res.stdout + res.stderr
