@@ -89,10 +89,10 @@ def _run(*args: str, timeout: float = 10, machine: str | None = None) -> str:
         raise terminal.TerminalError(f"herdr {cmd_label}: {exc}", kind="missing") from exc
     except OSError as exc:
         raise terminal.TerminalError(f"herdr {cmd_label}: {exc}", kind="error") from exc
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
         raise terminal.TerminalError(
-            f"herdr {cmd_label}: {exc}", kind="timeout", remote=machine
-        ) from exc
+            f"herdr {cmd_label}: timed out after {timeout}s", kind="timeout", remote=machine
+        ) from None
     if out.returncode != 0:
         msg, code = _parse_herdr_error(out.stderr, out.returncode)
         kind = _classify_error_kind(code, machine)
@@ -472,6 +472,19 @@ def _resolve_pane_id(target: str) -> str:
     return term.ref
 
 
+def _secret_variants(secret: str) -> tuple[str, ...]:
+    """生成敏感值可能的转义表示，避免多行或带引号内容经转义后残留。"""
+    variants = [secret]
+    raw_repr = repr(secret)
+    if len(raw_repr) >= 2:
+        variants.append(raw_repr[1:-1])
+    raw_json = json.dumps(secret, ensure_ascii=False)
+    if len(raw_json) >= 2:
+        variants.append(raw_json[1:-1])
+    variants.append(shlex.quote(secret))
+    return tuple(variants)
+
+
 def _redact_error(
     exc: terminal.TerminalError,
     secrets: Sequence[str],
@@ -480,7 +493,17 @@ def _redact_error(
     """将报错文本中的敏感内容替换为占位符，保留 kind、remote 与 code。"""
     msg = str(exc)
     # 跳过空串并按长度从长到短替换，避免短值把长值切碎导致残留。
-    tokens = sorted({s for s in secrets if isinstance(s, str) and s}, key=len, reverse=True)
+    tokens = sorted(
+        {
+            variant
+            for s in secrets
+            if isinstance(s, str) and s
+            for variant in _secret_variants(s)
+            if variant
+        },
+        key=len,
+        reverse=True,
+    )
     for token in tokens:
         msg = msg.replace(token, placeholder)
     return terminal.TerminalError(msg, kind=exc.kind, remote=exc.remote, code=exc.code)
@@ -500,6 +523,9 @@ def _validate_launch_spec(spec: terminal.LaunchSpec) -> None:
     if spec.title is not None:
         if not isinstance(spec.title, str) or "\n" in spec.title or "\r" in spec.title:
             raise terminal.TerminalError(f"invalid title: {spec.title!r}", kind="invalid")
+    if spec.prelude is not None:
+        if not isinstance(spec.prelude, str) or not spec.prelude.strip():
+            raise terminal.TerminalError("prelude cannot be empty", kind="invalid")
     if spec.kind is not None:
         _validate_kind(spec.kind)
     if spec.argv is not None:
@@ -566,6 +592,21 @@ def launch(spec: terminal.LaunchSpec) -> terminal.TermInfo:
         raise _redact_error(exc, env_secrets, "<env>") from None
 
 
+def _rollback_launched(pane_id: str, tab_id: str | None) -> None:
+    """收走第 4 步开出的新窗口；若读取快照也失败，改用已知标签页或窗格编号直接关闭。"""
+    try:
+        close(pane_id, whole_group=True)
+        return
+    except terminal.TerminalError:
+        pass
+    if tab_id:
+        with contextlib.suppress(terminal.TerminalError):
+            _run("tab", "close", tab_id)
+            return
+    with contextlib.suppress(terminal.TerminalError):
+        _run("pane", "close", pane_id)
+
+
 def _launch_validated(spec: terminal.LaunchSpec) -> terminal.TermInfo:
     ws_id, ws_label = _find_place(spec.place)
     if ws_id is not None and ws_label is not None:
@@ -608,9 +649,16 @@ def _launch_validated(spec: terminal.LaunchSpec) -> terminal.TermInfo:
     raw = _run(*args)
     try:
         payload = json.loads(raw)
-        pane_id = payload["result"]["root_pane"]["pane_id"]
+        result_obj = payload["result"]
+        root_pane = result_obj["root_pane"]
+        pane_id = root_pane["pane_id"]
         if not isinstance(pane_id, str) or not pane_id:
             raise TypeError("missing root_pane.pane_id")
+        tab_obj = result_obj.get("tab")
+        raw_tab = tab_obj.get("tab_id") if isinstance(tab_obj, dict) else None
+        if not isinstance(raw_tab, str) or not raw_tab:
+            raw_tab = root_pane.get("tab_id")
+        tab_id = raw_tab if isinstance(raw_tab, str) and raw_tab else None
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise terminal.TerminalError(
             f"herdr {args[0]} {args[1]}: {exc}", kind="error"
@@ -631,17 +679,15 @@ def _launch_validated(spec: terminal.LaunchSpec) -> terminal.TermInfo:
             )
         else:
             run_line(pane_id, shlex.join(spec.argv))
+        info = get(pane_id)
+        if info is None:
+            raise terminal.TerminalError(
+                f"launched pane {pane_id} disappeared", kind="gone"
+            )
+        return info
     except Exception:
-        with contextlib.suppress(terminal.TerminalError):
-            close(pane_id, whole_group=True)
+        _rollback_launched(pane_id, tab_id)
         raise
-
-    info = get(pane_id)
-    if info is None:
-        with contextlib.suppress(terminal.TerminalError):
-            close(pane_id, whole_group=True)
-        raise terminal.TerminalError(f"launched pane {pane_id} disappeared", kind="gone")
-    return info
 
 
 def start_agent(
