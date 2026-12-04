@@ -289,7 +289,12 @@ def load_role_table() -> tuple[object, dict] | None:
         if spec is None or spec.loader is None:
             return None
         roles = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(roles)
+        sys.modules["lead_roles"] = roles
+        try:
+            spec.loader.exec_module(roles)
+        except BaseException:
+            sys.modules.pop("lead_roles", None)
+            raise
         table, _ = roles.valid_table(roles.get_default_table_path())
     except Exception:
         return None

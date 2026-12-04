@@ -100,7 +100,7 @@ Never write an email address in code, tests, commit messages, PR or issue commen
 For each finding, reproduce the failure with the exact command or scenario
 given by the reviewer. Change implementation code only (unless authorized under
 the test-file exceptions above). Keep the diff minimal
-and follow the surrounding code's patterns.
+and follow the surrounding code's patterns. Follow `skills/lead/TEST-RULES.md` when writing or changing tests (写或改测试按 `TEST-RULES.md`).
 
 Before the checks, if `TARGET` has moved, merge it into `BRANCH` once using the
 merge-main brief's rules; never rebase and never force-push. Resolve only

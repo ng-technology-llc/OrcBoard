@@ -76,7 +76,7 @@ you with `--pin implement=opus` and the issue or a lead comment says so, you may
 edit test files. A ticket sent with `--no-tests-first` (it changes no behavior)
 has no tests to write. Use the project's declared test stack; this repository's
 Python tools use only the standard library and `unittest`. Follow existing
-patterns elsewhere in the codebase rather than inventing a parallel one.
+patterns elsewhere in the codebase rather than inventing a parallel one. Follow `skills/lead/TEST-RULES.md` when writing or changing tests (写或改测试按 `TEST-RULES.md`).
 
 Test conclusions must not depend on machine speed. To prove that a second read
 or retry happened, drive the stub by call count, or set the wait ceiling large

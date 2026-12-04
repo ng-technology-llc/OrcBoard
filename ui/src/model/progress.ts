@@ -21,10 +21,13 @@ export interface RequestRow {
 export interface RequestsData { present?: boolean | null; error?: string | null; stale?: boolean | null; rows?: RequestRow[] | null; }
 export interface LeadHealth { problems?: string[] | null; auto_notify?: { kind?: string | null; state?: string | null; at?: number | null }[] | null; }
 export interface LeadAgent extends Agent { open_asks?: number | null; needs_you?: boolean | null; decide?: boolean | null; health?: LeadHealth | null; }
-export interface Project { id: string; lead?: LeadAgent | null; all_agents?: Agent[] | null; rows?: RowItem[] | null; requests?: RequestsData | null; }
+export interface Project {
+  id: string; lead?: LeadAgent | null; all_agents?: Agent[] | null; rows?: RowItem[] | null; requests?: RequestsData | null;
+  glance?: { relay_steps?: Record<string, string> | null } | null;
+}
 export interface Board { projects?: Project[] | null; }
 export const ROLE_DOING: Record<string, string> = { 实现: '实现中', 评审: '评审中', 计划评审: '评审中', 评判: '评审中', 修复: '修复中', 测试: '编写测试中', 合并: '合并中', 计划: '设计中', 调研: '调研中', 取证: '取证中' };
-export const PLACES = ['工作中', '等待评审', '等待修复', '等待测试', '等待实现', '等待合并', '等待 CI', '等待领队处理', '状态未知', '已完成，待关闭', '空闲'] as const;
+export const PLACES = ['工作中', '等待评审', '等待修复', '等待测试', '等待实现', '等待合并', '等待 CI', '接力运行中', '等待领队处理', '状态未知', '已完成，待关闭', '空闲'] as const;
 export type WorkerBucket = typeof PLACES[number];
 export const WAIT_FOR_ROLE: Record<string, WorkerBucket> = { 评审: '等待评审', 计划评审: '等待评审', 评判: '等待评审', 修复: '等待修复', 测试: '等待测试', 实现: '等待实现', 合并: '等待合并' };
 export const SEGMENTS = [{ key: 'mine', name: '待办' }, { key: 'doing', name: '进行中' }, { key: 'queued', name: '排队中' }, { key: 'stalled', name: '暂无工人' }, { key: 'unplanned', name: '未安排' }, { key: 'confirm', name: '待领队确认' }, { key: 'done', name: '已完成' }] as const;
@@ -67,6 +70,16 @@ export function issueState(p: Project | null | undefined, n: number): 'open' | '
 export const closedAndMerged = (p: Project | null | undefined, n: number): boolean => issueState(p, n) === 'closed' && Boolean(mergedPr(rowOf(p, n)));
 export const issueTitle = (p: Project | null | undefined, n: number): string => factOf(p, n)?.title || rowOf(p, n)?.title || '';
 export const doersOf = (p: Project | null | undefined, n: number): Agent[] => workers(p).filter(a => a.worker_issue === n && isWorking(a)).sort((x, y) => num(x.for_seconds) - num(y.for_seconds));
+function relayStepOf(p: Project | null | undefined, n: number): string | null {
+  const steps = p?.glance?.relay_steps;
+  if (!steps || typeof steps !== 'object') return null;
+  const key = String(n);
+  if (!Object.prototype.hasOwnProperty.call(steps, key)) return null;
+  const step = steps[key];
+  if (typeof step !== 'string') return null;
+  const trimmed = step.trim();
+  return trimmed && trimmed !== 'woken' ? step : null;
+}
 export interface IssueStepDoer { name: string; role: string; stage: string; step: string; forSeconds: number; }
 export interface IssueStepResult {
   n: number; title: string; doers: IssueStepDoer[]; live: boolean; unknown: boolean;
@@ -89,6 +102,8 @@ export function issueStep(p: Project | null | undefined, n: number): IssueStepRe
   }
   if (state === null) return { ...base, stage: '状态未知', holder: null, unknown: true };
   const pr = openPr(row);
+  const relayStep = relayStepOf(p, n);
+  if (relayStep) return { ...base, stage: '接力运行中', holder: '接力', pr: pr?.number ?? null };
   if (pr) {
     if (pr.ci === 'pending') return { ...base, stage: '等待 CI', holder: 'CI', pr: pr.number ?? null };
     if (pr.ci === 'fail') return { ...base, stage: 'CI 未通过', holder: '领队', pr: pr.number ?? null };
@@ -114,6 +129,8 @@ export function whereabouts(p: Project | null | undefined, a: Agent): Whereabout
       const w = roleWord(other);
       return { bucket: WAIT_FOR_ROLE[w] ?? '等待领队处理', why: `${other.name} ${ROLE_DOING[w] || '工作中'}` };
     }
+    const relayStep = relayStepOf(p, n);
+    if (relayStep) return { bucket: '接力运行中', why: `接力 · ${relayStep}` };
     const pr = openPr(rowOf(p, n));
     if (pr?.ci === 'pending') return { bucket: '等待 CI', why: `PR #${pr.number} 检查中` };
     if (pr?.ci === 'fail') return { bucket: '等待领队处理', why: `PR #${pr.number} CI 未通过` };

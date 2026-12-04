@@ -63,6 +63,8 @@ tests outside Herdr in the delivery tool's long-lived source copy
 
 ## Work
 
+Follow `skills/lead/TEST-RULES.md` when writing or changing tests (写或改测试按 `TEST-RULES.md`).
+
 Before writing, identify every acceptance criterion and every site returned
 by the issue's same-rule search. Each criterion gets its own failing test.
 Each same-rule location gets its own test or a written reason in the issue
@@ -74,15 +76,9 @@ test exercises the real code path instead of stubbing the behavior under
 test. Use the project's declared test stack; this repository's Python tools
 use only the standard library and `unittest`.
 
-Run every new test twice in a row on `BRANCH`. Both runs must fail because the
-required behavior is absent. A syntax error, test-discovery error, broken
-fixture, or unrelated failure does not satisfy the red-test requirement.
-Rewrite the test until both failures prove the missing behavior.
+To satisfy rule 4 of `TEST-RULES.md`, run every new test twice in a row on `BRANCH` and confirm both runs fail because the target behavior is missing.
 
-Test conclusions must not depend on machine speed. To prove that a second read
-or retry happened, drive the stub by call count, or set the wait ceiling large
-enough and the polling interval close to zero. Do not write an assertion such
-as "at least N events within 0.05 seconds" (测试的结论不能取决于机器快慢。要证明「发生了第二次读取／重试」，用桩按次数驱动，或把等待上限放到足够大、轮询间隔压到接近 0；不写「0.05 秒内至少发生 N 次」这类断言).
+To satisfy rule 7 of `TEST-RULES.md`, when proving that a second read or retry happened, drive the stub by call count, or set the wait ceiling large enough and the polling interval close to zero (按 `TEST-RULES.md` 第 4、7 条的做法：新测试连跑两遍；要证明发生了第二次读取／重试，按次数驱动桩，或把等待上限放到足够大、轮询间隔压到接近 0).
 
 Do not weaken an assertion to create a failure or a pass. Do not implement
 the behavior. If the issue is genuinely untestable, present the evidence in
@@ -95,8 +91,7 @@ failure, not a red or green result.
 If `TARGET` moved while you worked, fetch and merge it normally, then rerun
 both red runs. Never rebase or force-push a branch that has been pushed.
 
-Commit and push the tests to `BRANCH`. Do not open the implementation pull
-request.
+When committing red tests whose failure causes the pre-commit fast check to reject them: after `git add`, manually run the project's pre-commit gates first (in this repository, the privacy and secret gates documented in `AGENTS.md`「提交前检查与整套检查」); only when both exit 0 may you use `git commit --no-verify` to commit the red tests. Such a commit must include only the test files and fixtures written by the test-writer in this round. Push to `BRANCH` normally without any skip (never pass `--no-verify` and never temporarily swap the hooks directory). Do not open the implementation pull request (`git add` 之后，先手动跑项目在提交前跑的两道闸——本项目是隐私闸和密钥闸，见 `AGENTS.md`「提交前检查与整套检查」——两道都退出 0，才可以用 `git commit --no-verify` 提交红测试；这样的提交只含测试写手这次写的测试文件和夹具；推送不带任何跳过，不加 `--no-verify`，不临时改钩子目录；不要开实现 PR).
 
 ## Final action
 

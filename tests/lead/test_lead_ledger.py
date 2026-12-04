@@ -63,6 +63,11 @@ class LedgerOwedTest(kit.OwedCase):
         end = lines.index(QUESTIONS_TITLE, start)
         return lines[start + 1:end], lines[:start] + lines[end:]
 
+    def test_ledger_help_exits_zero(self):
+        """子进程跑 `ledger.py --help` 能正常加载兄弟脚本并退出 0。"""
+        result = self.script("ledger.py", "--help")
+        self.assertEqual(result.returncode, 0, f"`ledger.py --help` 应当退出 0{self.shown(result)}")
+
     def test_owed_section_sits_between_main_branch_and_open_questions(self):
         """验收：这一节列出每份欠着的草稿（文件名和冷读时间），位置在「主干」之后、「待答的题：」之前；别的节原样；不写文件。"""
         self.two_owed()

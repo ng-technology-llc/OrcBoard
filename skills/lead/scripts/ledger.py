@@ -38,7 +38,12 @@ def load_sibling(module_name: str, file_name: str) -> Any:
     """Load a sibling script by file name; ticket-gate.py has a hyphen, so it cannot be imported by name."""
     spec = importlib.util.spec_from_file_location(module_name, SCRIPTS_DIR / file_name)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
