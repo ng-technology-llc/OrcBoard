@@ -79,10 +79,7 @@ def _find_checkout() -> Path | None:
 
     # 4. ~/.local/bin/orcboard 的真实路径所在目录。
     local_bin = Path.home() / ".local" / "bin" / "orcboard"
-    if local_bin.is_file():
-        return _checkout_from_link(local_bin)
-
-    return None
+    return _checkout_from_link(local_bin)
 
 
 def _is_direct_script() -> bool:
