@@ -3,7 +3,9 @@
 
 Reads a draft from --file or stdin, checks the machine-verifiable items in
 TALK.md (items 1, 2, 3, 5, 6, 9), prints one `coldread: <item> <problem>` line
-per issue or `coldread: ok`, never writes any file, and always exits 0.
+per issue or `coldread: ok`, records `--file` drafts that pass with
+`coldread: ok` in owed-replies.json (never recording stdin or drafts with
+reminders; write errors log one line to stderr), and always exits 0.
 """
 from __future__ import annotations
 
@@ -362,6 +364,17 @@ def main(argv: list[str] | None = None) -> int:
     problems = analyze_draft(text)
     if not problems:
         print("coldread: ok")
+        if args.file is not None:
+            try:
+                script_dir = str(Path(__file__).resolve().parent)
+                if script_dir not in sys.path:
+                    sys.path.insert(0, script_dir)
+                import owed
+
+                owed.record_draft(Path(args.file), text)
+            except Exception as exc:
+                msg = str(exc).splitlines()[0] if str(exc).splitlines() else repr(exc)
+                sys.stderr.write(f"coldread: 无法记录待发答复：{msg}\n")
     else:
         for line in problems:
             print(line)
