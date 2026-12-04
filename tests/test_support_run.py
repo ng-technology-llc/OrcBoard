@@ -67,8 +67,10 @@ class SupportRunTest(unittest.TestCase):
             "ORCBOARD_DIRECT_TOKEN_X": "not-a-real-value",
         })
         env = self.child_env()
-        for name in ("HERDR_PANE_ID", "LEAD_PRIVACY", "GIT_DIR", "ORCBOARD_DIRECT_TOKEN_X"):
-            self.assertNotIn(name, env)
+        # 只比名字：失败时不把子进程的整份环境打进（公开的）日志。
+        leaked = [name for name in ("HERDR_PANE_ID", "LEAD_PRIVACY", "GIT_DIR", "ORCBOARD_DIRECT_TOKEN_X")
+                  if name in env]
+        self.assertEqual(leaked, [])
 
     def test_child_gets_the_fixed_variables(self):
         env = self.child_env()
