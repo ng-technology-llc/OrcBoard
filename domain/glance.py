@@ -239,7 +239,8 @@ def project_glance(slug, gh, rows, tracker, now, no_issue_rows=None, asks=(), wa
     relays: {issue: step} for the relays still running (running_relays). An open issue with one is 进行中 too, with
     a line saying what the relay waits on (#393). Defaults to the project's rows.
     index: when a dict is passed, it is filled with {issue: {stage, workers}} for every issue listed, cut short or not
-    (#429: the lead's requests read the same stage the glance shows).
+    (#429: the lead's requests read the same stage the glance shows). The return dict also carries relay_steps:
+    {str(issue): step} for every 进行中 issue with a running relay, not truncated by GLANCE_LIMIT (#41).
     relay_records: the watcher's {issue: fact} for the project's relay records (#626). An issue whose relay queues
     for a worker slot (relay_waits: queued) reads 排队中 under 没人在做 unless a window works on it; an issue whose
     relay stopped for the Owner's approval reads 待你批准 under 待你决定."""
@@ -274,6 +275,7 @@ def project_glance(slug, gh, rows, tracker, now, no_issue_rows=None, asks=(), wa
     doing_numbers = {number for number, ws in linked.items() if any(_is_working(w) for w in ws)} | relay_numbers
     buckets = {key: [] for key in ("you", "doing", "nobody", "closed")}
     counts = {"open": 0, "you": 0, "doing": 0, "nobody": 0, "closed_7d": 0}
+    relay_steps = {}
     for number, issue in issues.items():
         open_prs = [pr for pr in _issue_prs(slug, number, gh) if pr.get("state") == "OPEN"]
         progress, closed_ago = _issue_progress(
@@ -315,9 +317,12 @@ def project_glance(slug, gh, rows, tracker, now, no_issue_rows=None, asks=(), wa
             _attach_windows(item, linked.get(number, []))
             if number in relays:
                 item["relay"] = "接力 · " + RELAY_QUEUED if wait == "queued" else relay_line(relays[number])
+        relay_step = relays.get(number) if group == "doing" else None
+        if isinstance(relay_step, str) and relay_step:
+            relay_steps[str(number)] = relay_step
         if index is not None:
             index[number] = {"stage": item["stage"], "relay": item.get("relay"),
-                             "relay_step": relays.get(number) if group == "doing" else None,
+                             "relay_step": relay_step,
                              "workers": [w["name"] for w in linked.get(number, []) if _is_working(w)]}
         buckets[group].append((order, item))
     groups = {}
@@ -342,7 +347,7 @@ def project_glance(slug, gh, rows, tracker, now, no_issue_rows=None, asks=(), wa
         no_issue = sum(row.get("type") == "item" and not row.get("number") and row.get("status") != "done"
                        for row in no_issue_rows)
     loose_items = [_loose_worker(w, issues) for w in loose]
-    return {**counts, "no_issue": no_issue, "groups": groups, "loose": loose_items}
+    return {**counts, "no_issue": no_issue, "groups": groups, "loose": loose_items, "relay_steps": relay_steps}
 
 
 def _waiting_owner_group(issues, tagged, tracker, slug, waiting):
