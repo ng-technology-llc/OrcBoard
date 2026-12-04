@@ -93,6 +93,8 @@ both red runs. Never rebase or force-push a branch that has been pushed.
 
 When committing red tests whose failure causes the pre-commit fast check to reject them: after `git add`, manually run the project's pre-commit gates first (in this repository, the privacy and secret gates documented in `AGENTS.md`「提交前检查与整套检查」); only when both exit 0 may you use `git commit --no-verify` to commit the red tests. Such a commit must include only the test files and fixtures written by the test-writer in this round. Push to `BRANCH` normally without any skip (never pass `--no-verify` and never temporarily swap the hooks directory). Do not open the implementation pull request (`git add` 之后，先手动跑项目在提交前跑的两道闸——本项目是隐私闸和密钥闸，见 `AGENTS.md`「提交前检查与整套检查」——两道都退出 0，才可以用 `git commit --no-verify` 提交红测试；这样的提交只含测试写手这次写的测试文件和夹具；推送不带任何跳过，不加 `--no-verify`，不临时改钩子目录；不要开实现 PR).
 
+**Waiting for CI / 等 CI：** Stop as soon as you post your final comment—do not stay behind to wait for CI; the relay monitors pre-merge checks and handles failures（交完最后一条留言就停，不等 CI，CI 由接力盯，红了接力会处理）。Only when `交付设定` or the project supplement requires observing CI results, wait with a single foreground blocking command carrying `--interval 120`: `gh pr checks <PR> --watch --interval 120`. Never leave `gh run watch` without `--interval` running in the background, and never write a polling loop of `gh run view` or `gh pr checks` sleeping less than 60 seconds（不在后台挂不带 `--interval` 的 `gh run watch`，不写 sleep 短于 60 秒的 `gh run view`、`gh pr checks` 查询循环）。
+
 ## Final action
 
 Before posting the final comment, clean up what this round started: stop every
