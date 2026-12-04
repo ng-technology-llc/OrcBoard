@@ -8,7 +8,7 @@
 退出码：
   0  通过（或本地去处、仅删除引用、无新提交）
   1  有命中（仅输出规则名、文件、行号，绝不输出命中值）
-  2  找不到固定版本的 gitleaks、配置缺失、带传输前缀或认不出的推送地址、非提交引用、工具或 git 出错、参数错误（出错不放行）
+  2  找不到固定版本的 gitleaks、配置缺失、存在 .gitleaksignore、带传输前缀或认不出的推送地址、非提交引用、工具或 git 出错、参数错误（出错不放行）
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ sys.dont_write_bytecode = True
 VERSION = "8.30.1"
 ENV_GITLEAKS = "ORCBOARD_GITLEAKS"
 INSTALL_HINT = "python3 tools/get_gitleaks.py"
+IGNORE_FILENAME = ".gitleaksignore"
 # 真 gitleaks 8.30.1 自己出错时退出 1（读不到设置）或 126（不认识的参数），这里用专用码区分「有命中」和工具出错。
 LEAKS_EXIT_CODE = 10
 LS_REMOTE_TIMEOUT = 120
@@ -125,20 +126,42 @@ def stderr_has_error(stderr: str) -> bool:
     return False
 
 
-def run_gitleaks(
+def refuse_if_ignore_file(work_dir: Path, prefix: str) -> bool:
+    """检查 work_dir 根下是否有 .gitleaksignore（含悬空符号链接）；有则拒绝扫描。"""
+    ignore_path = work_dir / IGNORE_FILENAME
+    try:
+        os.lstat(ignore_path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        print(f"{prefix}: 无法检查 {IGNORE_FILENAME}（{exc}），不放行", file=sys.stderr)
+        return True
+    print(
+        f"{prefix}: 检测到扫描目录根下存在 {IGNORE_FILENAME}，不放行；"
+        "误报放行请另开工单修改 .gitleaks.toml，不在当前提交自行添加",
+        file=sys.stderr,
+    )
+    return True
+
+
+def execute_gitleaks(
     binary: Path,
-    repo_root: Path,
+    work_dir: Path,
     config: Path,
-    git_args: list[str],
+    mode_args: list[str],
+    *,
+    prefix: str = "secret_gate",
 ) -> tuple[int, list[dict[str, object]]]:
-    """调用 gitleaks git 扫描，返回 (状态码 0/1/2, 命中列表)。不转发原始命中值。"""
+    """在 work_dir 下执行 gitleaks 扫描，返回 (状态码 0/1/2, 命中列表)。不转发原始命中值。"""
+    if refuse_if_ignore_file(work_dir, prefix):
+        return 2, []
     argv = [
         str(binary),
-        "git",
-        *git_args,
+        *mode_args,
         "--no-banner",
         "--no-color",
         "--redact",
+        "--ignore-gitleaks-allow",
         "--exit-code",
         str(LEAKS_EXIT_CODE),
         "-c",
@@ -151,7 +174,7 @@ def run_gitleaks(
     try:
         res = subprocess.run(
             argv,
-            cwd=repo_root,
+            cwd=work_dir,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -159,43 +182,53 @@ def run_gitleaks(
             timeout=GITLEAKS_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
-        print("secret_gate: gitleaks 运行超时，不放行", file=sys.stderr)
+        print(f"{prefix}: gitleaks 运行超时，不放行", file=sys.stderr)
         return 2, []
     except OSError as exc:
-        print(f"secret_gate: 无法启动 gitleaks（{exc}），不放行", file=sys.stderr)
+        print(f"{prefix}: 无法启动 gitleaks（{exc}），不放行", file=sys.stderr)
         return 2, []
 
     if res.returncode == LEAKS_EXIT_CODE:
         try:
             data = json.loads(res.stdout)
         except json.JSONDecodeError:
-            print("secret_gate: gitleaks 输出无法解析，不放行", file=sys.stderr)
+            print(f"{prefix}: gitleaks 输出无法解析，不放行", file=sys.stderr)
             return 2, []
         if not isinstance(data, list) or not data:
-            print("secret_gate: gitleaks 命中报告为空或格式异常，不放行", file=sys.stderr)
+            print(f"{prefix}: gitleaks 命中报告为空或格式异常，不放行", file=sys.stderr)
             return 2, []
         findings = [item for item in data if isinstance(item, dict)]
         if len(findings) != len(data):
-            print("secret_gate: gitleaks 命中条目格式异常，不放行", file=sys.stderr)
+            print(f"{prefix}: gitleaks 命中条目格式异常，不放行", file=sys.stderr)
             return 2, []
         return 1, findings
 
     if res.returncode == 0:
         if stderr_has_error(res.stderr):
-            print("secret_gate: gitleaks 日志报 ERR/FTL，不放行", file=sys.stderr)
+            print(f"{prefix}: gitleaks 日志报 ERR/FTL，不放行", file=sys.stderr)
             return 2, []
         try:
             data = json.loads(res.stdout)
         except json.JSONDecodeError:
-            print("secret_gate: gitleaks 输出不是有效 JSON，不放行", file=sys.stderr)
+            print(f"{prefix}: gitleaks 输出不是有效 JSON，不放行", file=sys.stderr)
             return 2, []
         if data not in ([], None):
-            print("secret_gate: gitleaks 返回 0 但报告非空，不放行", file=sys.stderr)
+            print(f"{prefix}: gitleaks 返回 0 但报告非空，不放行", file=sys.stderr)
             return 2, []
         return 0, []
 
-    print(f"secret_gate: gitleaks 运行失败（退出码 {res.returncode}），不放行", file=sys.stderr)
+    print(f"{prefix}: gitleaks 运行失败（退出码 {res.returncode}），不放行", file=sys.stderr)
     return 2, []
+
+
+def run_gitleaks(
+    binary: Path,
+    repo_root: Path,
+    config: Path,
+    git_args: list[str],
+) -> tuple[int, list[dict[str, object]]]:
+    """调用 gitleaks git 扫描，返回 (状态码 0/1/2, 命中列表)。不转发原始命中值。"""
+    return execute_gitleaks(binary, repo_root, config, ["git", *git_args], prefix="secret_gate")
 
 
 def path_in_target(repo_root: Path, commit: str, path: str) -> bool:

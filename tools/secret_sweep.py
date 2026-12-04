@@ -9,13 +9,12 @@
 退出码：
   0  干净
   1  有命中（仅输出规则名、文件、行号及提交短 sha，绝不输出命中值）
-  2  找不到固定版本的 gitleaks、配置缺失、工具或 git 出错、参数错误、range 含三个及以上双亲的合并
+  2  找不到固定版本的 gitleaks、配置缺失、存在 .gitleaksignore、工具或 git 出错、参数错误、range 含三个及以上双亲的合并
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -96,70 +95,7 @@ def run_gitleaks_dir(
     config: Path,
 ) -> tuple[int, list[dict[str, object]]]:
     """在 scan_dir 根下以 `.` 调用 gitleaks dir，参数和报错规矩与 secret_gate.run_gitleaks 一致。"""
-    argv = [
-        str(binary),
-        "dir",
-        ".",
-        "--no-banner",
-        "--no-color",
-        "--redact",
-        "--exit-code",
-        str(secret_gate.LEAKS_EXIT_CODE),
-        "-c",
-        str(config),
-        "-f",
-        "json",
-        "-r",
-        "-",
-    ]
-    try:
-        res = subprocess.run(
-            argv,
-            cwd=scan_dir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=secret_gate.GITLEAKS_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired:
-        print("secret_sweep: gitleaks 运行超时，不放行", file=sys.stderr)
-        return 2, []
-    except OSError as exc:
-        print(f"secret_sweep: 无法启动 gitleaks（{exc}），不放行", file=sys.stderr)
-        return 2, []
-
-    if res.returncode == secret_gate.LEAKS_EXIT_CODE:
-        try:
-            data = json.loads(res.stdout)
-        except json.JSONDecodeError:
-            print("secret_sweep: gitleaks 输出无法解析，不放行", file=sys.stderr)
-            return 2, []
-        if not isinstance(data, list) or not data:
-            print("secret_sweep: gitleaks 命中报告为空或格式异常，不放行", file=sys.stderr)
-            return 2, []
-        findings = [item for item in data if isinstance(item, dict)]
-        if len(findings) != len(data):
-            print("secret_sweep: gitleaks 命中条目格式异常，不放行", file=sys.stderr)
-            return 2, []
-        return 1, findings
-
-    if res.returncode == 0:
-        if secret_gate.stderr_has_error(res.stderr):
-            print("secret_sweep: gitleaks 日志报 ERR/FTL，不放行", file=sys.stderr)
-            return 2, []
-        try:
-            data = json.loads(res.stdout)
-        except json.JSONDecodeError:
-            print("secret_sweep: gitleaks 输出不是有效 JSON，不放行", file=sys.stderr)
-            return 2, []
-        if data not in ([], None):
-            print("secret_sweep: gitleaks 返回 0 但报告非空，不放行", file=sys.stderr)
-            return 2, []
-        return 0, []
-
-    print(f"secret_sweep: gitleaks 运行失败（退出码 {res.returncode}），不放行", file=sys.stderr)
-    return 2, []
+    return secret_gate.execute_gitleaks(binary, scan_dir, config, ["dir", "."], prefix="secret_sweep")
 
 
 def export_tracked_files(target: Path, export_dir: Path) -> bool:
