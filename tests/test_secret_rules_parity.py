@@ -33,7 +33,8 @@
 这三组各自的用例、走提交的两条用例和反例文件那一条不通过。
 
 第 3 轮评审之后又补的：名字=值多了两组要报出的样本（带引号的变量引用里写死了默认口令、名字结尾带分隔符），
-反例多了三行守住该放走的形状（带花括号且名字里有数字的变量、默认值为空、默认值又是带花括号的变量）。
+反例多了四行守住该放走的形状（带花括号且名字里有数字的变量、默认值为空、默认值又是一个变量，带花括号和
+不带花括号的各一行）。不带花括号的那一行 redaction.py 第 34 条会改，领队裁定不报：有意比 redaction.py 窄的一处。
 """
 
 import base64
@@ -345,12 +346,7 @@ ASSIGNMENT_QUOTED_DEFAULTS = (
              "django-insecure-" + phrase("wippen", "73"), YAML_FLAT),
 )
 
-# 默认值又是一个变量引用的，领队的裁定是以 redaction.py 第 34 条为准：它会改的就报，它不改的就不报。不带花括号的
-# （下面这一个）它会改，要报出；带花括号的、默认值为空的它不改，在反例里。
-ASSIGNMENT_VARIABLE_DEFAULTS = (
-    assigned("默认值是不带花括号的变量引用", "DB_PASSWORD" + '="${DB_PASSWORD:-{}}"', "$FALLBACK_PASSWORD",
-             SHELL_FILE),
-)
+# 默认值为空、或者默认值又是一个变量引用的（带不带花括号都算），领队裁定不报：值里没有写死的口令。它们在反例里。
 
 # 第五组：名字结尾带分隔符（成员变量习惯在结尾加下划线的代码里常见）。redaction.py 拆词时丢掉空词，这些它都认；
 # 名字最后一个词后面允许跟分隔符。
@@ -555,7 +551,7 @@ SAMPLE_TABLE = (
     Row(34, "名字=值（值是普通口令）", rule=NEW_RULES[34],
         samples=(*ASSIGNMENT_FORMS, *ASSIGNMENT_WORD_VALUES, *ASSIGNMENT_SHAPED_VALUES, *ASSIGNMENT_PUBLIC_VALUES,
                  *ASSIGNMENT_DOTTED_VALUES, *ASSIGNMENT_NAME_FORMS, *ASSIGNMENT_QUOTED_DEFAULTS,
-                 *ASSIGNMENT_VARIABLE_DEFAULTS, *ASSIGNMENT_TRAILING_SEPARATOR_NAMES)),
+                 *ASSIGNMENT_TRAILING_SEPARATOR_NAMES)),
     Row(35, "文末被截断的钥匙", not_aligned=_NOT_ALIGNED_CUT, samples=(
         one("半截令牌", "preview ends with gh" + "p_" + fake("cut", 10), fake("cut", 10)),
     )),
@@ -615,6 +611,14 @@ def sample_path(row, sample):
 # 第 3 轮评审之后补的三行守的是「值以 $ 开头」那条排除条件该放走的形状：带花括号且名字里有数字的变量（整个值就是
 # 一个变量引用）、默认值为空、默认值又是带花括号的变量（后两种 redaction.py 第 34 条不改）。同样分两段写。
 
+# 领队裁定不报、redaction.py 第 34 条却会改的反例：有意比 redaction.py 窄的地方，上面「逐行去套都不改」对它们不适用
+# （SampleTableTest 反过来核对它们确实会被改）。现在只有一行：变量引用的默认值是不带花括号的另一个变量。值里没有
+# 写死的口令，报了会拦正常提交；和带花括号的那一行只差一对花括号，结果应当一样。分三段写：整行写出来会被 RULES
+# 第 34 条改。
+RULED_COUNTER_EXAMPLES = (
+    ("带引号的变量引用，默认值又是不带花括号的变量", "DB_PASSWORD" + '="${DB_PASSWORD:-' + '$FALLBACK_PASSWORD}"'),
+)
+
 COUNTER_EXAMPLES = (
     ("开头的普通文字", "# settings the deploy script reads"),
     ("从环境变量取值的赋值", 'password = os.environ["DB_PASSWORD"]'),
@@ -640,6 +644,7 @@ COUNTER_EXAMPLES = (
     ("值是带引号、带花括号的 $ 变量，变量名里有数字", "REPLICA_PASSWORD" + '="${DB_PASSWORD_2}"'),
     ("带引号的变量引用，默认值为空", "DB_PASSWORD" + '="${DB_PASSWORD:-}"'),
     ("带引号的变量引用，默认值又是带花括号的变量", "DB_PASSWORD" + '="${DB_PASSWORD:-${FALLBACK_PASSWORD}}"'),
+    *RULED_COUNTER_EXAMPLES,
     ("值是带引号的 {{ }} 变量", 'password: "{{ vault_db_password }}"'),
     ("值是带引号的占位符", 'secret_key: "<your-secret-key>"'),
     ("值已经打了星号", "password: ********"),
@@ -999,9 +1004,16 @@ class SampleTableTest(unittest.TestCase):
 
     def test_counter_examples_are_left_alone_by_the_rules(self):
         """保持。夹具：反例的每一行，按 RULES 第 1 到 34 条逐行去套都不改（redaction.py 自己就不当它是密钥）；
-        「可以排除」的那几行则确实会被改（所以它们不在反例里，只算可以不报）。"""
+        「可以排除」的那几行则确实会被改（所以它们不在反例里，只算可以不报）。例外是领队裁定不报的那几行
+        （RULED_COUNTER_EXAMPLES）：它们在反例文件里，第 34 条确实会改，别的条不改。"""
+        ruled = {line for _, line in RULED_COUNTER_EXAMPLES}
+        self.assertTrue(ruled <= {line for _, line in COUNTER_EXAMPLES}, "裁定不报的行没有放进反例文件")
         for what, line in COUNTER_EXAMPLES:
             for index, rule in enumerate(RULES[:ALIGNED], start=1):
+                if line in ruled and index == ALIGNED:
+                    self.assertNotEqual(rule(line), line,
+                                        f"反例「{what}」不再被 RULES 第 {index} 条改：它该算普通的反例，不用单列")
+                    continue
                 self.assertEqual(rule(line), line, f"反例「{what}」被 RULES 第 {index} 条改了，它不该算反例")
         for line in OPTIONAL_EXCLUSIONS:
             self.assertTrue(any(rule(line) != line for rule in RULES[:ALIGNED]),
@@ -1228,15 +1240,6 @@ class RealGitleaksTreeTest(RealGitleaksTestCase):
         self.assertEqual(len(chosen), 7)
         self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
 
-    def test_quoted_variable_reference_defaulting_to_a_bare_variable_is_reported(self):
-        """第 3 轮评审之后补。默认值又是一个变量引用的，以 redaction.py 第 34 条为准：它会改的就报。默认值是不带
-        花括号的变量引用时它会改（SampleTableTest 核对），要报出；它不改的两种（默认值为空、默认值是带花括号的变量）
-        在反例文件里。"""
-        row = SAMPLE_TABLE[ALIGNED - 1]
-        chosen = [(row, sample) for sample in ASSIGNMENT_VARIABLE_DEFAULTS]
-        self.assertEqual(len(chosen), 1)
-        self.assertEachReported(self.tree_scan(self.sample_files(chosen)), chosen)
-
     def test_assignment_names_that_end_in_a_separator_are_reported(self):
         """第 3 轮评审之后补。验收：名字=值按名字的收窄不行。名字最后一个词后面跟着分隔符的（password_、api_key_、
         token_、client_secret_），redaction.py 拆词时丢掉空词，都认；4 种写法都要报出。"""
@@ -1258,8 +1261,9 @@ class RealGitleaksTreeTest(RealGitleaksTestCase):
         普通句子里的 Basic 和 Bearer、两条跨行的），再加 redaction.py 当作「指向别处」的每种值的形状和「只是提到密钥」
         的名字：「要做的事」第 4 条说的排除条件，每条在这里都有一条对应的反例。评审打回之后补了三行，redaction.py 都
         不改、脚本和配置里常见：带引号的命令替换、带引号且变量名里有数字的 $ 变量、打了星号又留着四位数字的值。
-        第 3 轮评审之后又补三行，守住「值以 $ 开头」那条排除条件该放走的形状：带花括号且名字里有数字的变量、默认值
-        为空、默认值又是带花括号的变量。"""
+        第 3 轮评审之后又补四行，守住「值以 $ 开头」那条排除条件该放走的形状：带花括号且名字里有数字的变量、默认值
+        为空、默认值又是一个变量（带花括号和不带花括号的各一行）。不带花括号的那一行 redaction.py 会改，领队裁定
+        不报：值里没有写死的口令。"""
         self.assertGreaterEqual(len(COUNTER_EXAMPLES), 12)
         res = self.tree_scan({COUNTER_FILE: counter_text()})
         output = res.stdout + res.stderr
