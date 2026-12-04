@@ -1,2 +1,0 @@
-herdr.py -> infer | 清零：未排 | herdr 引用 infer
-herdr.py -> run herdr | 次数：2 | 清零：B11a | 看板终端封装起 herdr

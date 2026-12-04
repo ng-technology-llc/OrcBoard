@@ -32,7 +32,6 @@ ROOT_MODULE_MAPPING = {
     "infer.py": ("ai", 3),
     "roles_view.py": ("collect", 3),
     "watcher.py": ("collect", 3),
-    "herdr.py": ("collect", 3),
     "lead_health.py": ("collect", 3),
     "lead_questions.py": ("collect", 3),
     "lead_requests.py": ("collect", 3),
@@ -49,6 +48,21 @@ START_PROGRAMS = ("herdr", "gh")
 RUN_BASELINE_TARGETS = {f" -> run {prog}": prog for prog in START_PROGRAMS}
 ORC_BASE_TIER = 1
 ORC_ENTRY_TIER = 6
+
+RESTRICTED_EXPORTS = (
+    (
+        "orc.base.terminal",
+        "terminal",
+        frozenset({"send", "press"}),
+        frozenset({"act/sendlog.py", "orc/base/cli.py"}),
+    ),
+    (
+        "act.sendlog",
+        "sendlog",
+        frozenset({"prompt", "send_keys"}),
+        frozenset({"act/send.py"}),
+    ),
+)
 
 
 def _orc_layer(rel_path: str) -> tuple[str, int] | None:
@@ -300,6 +314,71 @@ def _record_private_base_violations(
             )
 
 
+def _module_aliases(tree: ast.AST, rel_path: str) -> dict[str, str]:
+    """Map imported local names in tree to dotted module paths."""
+    aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".", 1)[0]
+                    aliases.setdefault(top, top)
+        elif isinstance(node, ast.ImportFrom):
+            mod = _resolve_import_from_module(rel_path, node)
+            if not mod:
+                continue
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                aliases[local] = f"{mod}.{alias.name}"
+    return aliases
+
+
+def _resolve_attr_module(node: ast.AST, aliases: dict[str, str]) -> str | None:
+    """Resolve an attribute receiver expression to a dotted module path."""
+    if isinstance(node, ast.Name):
+        if node.id in aliases:
+            return aliases[node.id]
+        # Allow direct bare-name detection in minimal snippets without explicit import statements.
+        if node.id == "terminal":
+            return "orc.base.terminal"
+        if node.id == "sendlog":
+            return "act.sendlog"
+        return None
+    if isinstance(node, ast.Attribute):
+        base = _resolve_attr_module(node.value, aliases)
+        return f"{base}.{node.attr}" if base else None
+    return None
+
+
+def find_restricted_send_references(tree: ast.AST, rel_path: str) -> list[tuple[int, str]]:
+    """Return sorted (lineno, target) for forbidden terminal/sendlog send references."""
+    active_rules = [rule for rule in RESTRICTED_EXPORTS if rel_path not in rule[3]]
+    if not active_rules:
+        return []
+    by_mod = {mod_path: (short_name, attrs) for mod_path, short_name, attrs, _ in active_rules}
+    aliases = _module_aliases(tree, rel_path)
+    hits: set[tuple[int, str]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = _resolve_import_from_module(rel_path, node)
+            if mod in by_mod:
+                short_name, attrs = by_mod[mod]
+                for alias in node.names:
+                    if alias.name in attrs:
+                        hits.add((node.lineno, f"{short_name}.{alias.name}"))
+        elif isinstance(node, ast.Attribute):
+            mod = _resolve_attr_module(node.value, aliases)
+            if mod in by_mod:
+                short_name, attrs = by_mod[mod]
+                if node.attr in attrs:
+                    hits.add((node.lineno, f"{short_name}.{node.attr}"))
+    return sorted(hits)
+
+
 def _summary_line(entry_count: int, file_count: int) -> str:
     return f"check_layers: baseline {entry_count} entries in {file_count} files"
 
@@ -521,26 +600,13 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
                         else:
                             violations.append(f"{pm.rel_path}:{node.lineno}: domain layer forbidden call '{call_name}'")
 
-        # 2. Check herdr.prompt and herdr.send_keys
-        if pm.rel_path != "herdr.py" and pm.rel_path != "act/send.py":
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "herdr":
-                    for alias in node.names:
-                        if alias.name in ("prompt", "send_keys"):
-                            target = f"herdr.{alias.name}"
-                            key = f"{pm.rel_path} -> {target}"
-                            if key in baseline_entries:
-                                used_baseline.add(key)
-                            else:
-                                violations.append(f"{pm.rel_path}:{node.lineno}: forbidden reference to '{target}' outside act")
-                elif isinstance(node, ast.Attribute) and node.attr in ("prompt", "send_keys"):
-                    if isinstance(node.value, ast.Name) and node.value.id == "herdr":
-                        target = f"herdr.{node.attr}"
-                        key = f"{pm.rel_path} -> {target}"
-                        if key in baseline_entries:
-                            used_baseline.add(key)
-                        else:
-                            violations.append(f"{pm.rel_path}:{node.lineno}: forbidden reference to '{target}' outside act")
+        # 2. Check orc.base.terminal (send/press) and act.sendlog (prompt/send_keys)
+        for lineno, target in find_restricted_send_references(tree, pm.rel_path):
+            key = f"{pm.rel_path} -> {target}"
+            if key in baseline_entries:
+                used_baseline.add(key)
+            else:
+                violations.append(f"{pm.rel_path}:{lineno}: forbidden reference to '{target}' outside act")
 
         # 3. Check inter-layer references
         imported_targets: set[tuple[str, int]] = set()
