@@ -85,3 +85,17 @@ def is_worker_name(name: str) -> bool:
 
 def is_worker_process(command_line: str) -> bool:
     return bool(worker_name(command_line))
+
+
+def process_info_dict(info) -> dict:
+    """将 terminal.ProcInfo 转回 herdr 原样字典。
+
+    这是过渡期给按 herdr 原样字典读进程信息的老代码用的，下一批换掉调用方后删。
+    """
+    return {
+        "shell_pid": info.shell_pid,
+        "foreground_processes": [
+            {"pid": p.pid, "name": p.name, "argv": list(p.argv), "cwd": p.cwd}
+            for p in info.foreground
+        ],
+    }

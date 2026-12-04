@@ -88,6 +88,41 @@ class BaseProcsTest(unittest.TestCase):
         self.assertIs(cleanup.is_worker_process, procs.is_worker_process)
         self.assertIs(resources.SHELL_NAMES, procs.SHELL_NAMES)
 
+    def test_process_info_dict_and_non_shell_foreground(self):
+        """process_info_dict 将 ProcInfo 转回字典，且 non_shell_foreground 只保留非 shell 前台进程。"""
+        procs = self._require_procs()
+        from orc.base.terminal import Proc, ProcInfo
+
+        scripts_dir = str(run.CHECKOUT / "skills" / "lead" / "scripts")
+        saved_path = list(sys.path)
+        self.addCleanup(sys.path.__setitem__, slice(None), saved_path)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import reclaim
+
+        info = ProcInfo(
+            shell_pid=4194400,
+            foreground=(
+                Proc(4194400, "zsh", ("zsh",), "/w"),
+                Proc(4194401, "node", ("node", "a.js"), "/w"),
+            ),
+        )
+        got = procs.process_info_dict(info)
+        self.assertEqual(
+            got,
+            {
+                "shell_pid": 4194400,
+                "foreground_processes": [
+                    {"pid": 4194400, "name": "zsh", "argv": ["zsh"], "cwd": "/w"},
+                    {"pid": 4194401, "name": "node", "argv": ["node", "a.js"], "cwd": "/w"},
+                ],
+            },
+        )
+        self.assertEqual(
+            reclaim.non_shell_foreground(got),
+            [{"pid": 4194401, "name": "node", "argv": ["node", "a.js"], "cwd": "/w"}],
+        )
+
     def test_board_loads_deployed_reclaim_by_path(self):
         """看板子进程按路径加载无上层 orc/ 的已投递 reclaim.py，照常可用且共享 SHELL_NAMES。"""
         tmp = Path(tempfile.mkdtemp(prefix="base-procs-")).resolve()
