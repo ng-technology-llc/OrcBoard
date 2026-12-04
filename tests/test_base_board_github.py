@@ -177,6 +177,15 @@ class BoardGithubTest(unittest.TestCase):
                           lambda: (lambda p: p if p.get("checked_at") is not None and p["checked_at"] != after
                                    else None)(self._ci(board)), board)
 
+    def _ci_jobs(self, payload):
+        """/api/ci 上列出的全部任务：(运行, 任务名, 状态, 结论)，排好序。"""
+        jobs = []
+        for pool in payload["pools"]:
+            for group in ("running", "queued", "pending", "waiting"):
+                jobs += pool[group]
+        jobs += payload["recent"]
+        return sorted((job["run_id"], job["job"], job["status"], job["conclusion"] or "") for job in jobs)
+
     def _ci_calls(self, calls):
         """调用记录里 CI 队列读的那几种路径：(路径, HTTP 码, 扣的额度)。"""
         found = []
@@ -223,37 +232,42 @@ class BoardGithubTest(unittest.TestCase):
         self.assertEqual((code, payload), (503, {"error": ISSUES_NOT_READ}))
 
     def test_ci_lists_runs_and_reads_again_conditionally(self):
-        """3. CI 状态：每次运行的任务各出现一次，状态、结论对；第二轮只拿到 304，不扣额度。"""
+        """3. CI 状态：每次运行的任务各出现一次，状态、结论对；第二轮同一批路径只拿到 304、不扣额度，页面照旧。"""
         self._ci_world()
         board = self._start()
 
         first = self._ci_round(board)
         mark = len(fake_github.calls(self.gh))
 
-        jobs = []
-        for pool in first["pools"]:
-            for group in ("running", "queued", "pending", "waiting"):
-                jobs += pool[group]
-        jobs += first["recent"]
-        self.assertEqual(
-            sorted((job["run_id"], job["job"], job["status"], job["conclusion"] or "") for job in jobs),
-            [
-                (QUEUED_RUN, "build", "queued", ""),
-                (RUNNING_RUN, "build", "in_progress", ""),
-                (FAILED_RUN, "build", "completed", "success"),
-                (FAILED_RUN, "lint", "completed", "failure"),
-                (FAILED_RUN, "unit", "completed", "failure"),
-                (PASSED_RUN, "build", "completed", "success"),
-            ],
-        )
+        expected = [
+            (QUEUED_RUN, "build", "queued", ""),
+            (RUNNING_RUN, "build", "in_progress", ""),
+            (FAILED_RUN, "build", "completed", "success"),
+            (FAILED_RUN, "lint", "completed", "failure"),
+            (FAILED_RUN, "unit", "completed", "failure"),
+            (PASSED_RUN, "build", "completed", "success"),
+        ]
+        self.assertEqual(self._ci_jobs(first), expected)
         self.assertEqual(first["jobless"], [])
         self.assertEqual(first["error"], "")
 
-        self._ci_round(board, after=first["checked_at"])
+        again = self._ci_round(board, after=first["checked_at"])
 
+        # 第二轮读的是同一批路径：运行列表、运行器、两次没跑完的运行的任务；都是 304，不扣额度。
         second = self._ci_calls(fake_github.calls(self.gh)[mark:])
-        self.assertTrue(second, "第二轮没有读 CI")
-        self.assertEqual([(path, http, quota) for path, http, quota in second if (http, quota) != (304, None)], [])
+        self.assertEqual(
+            sorted(second),
+            sorted([
+                (f"repos/{REPO}/actions/runs?per_page=20", 304, None),
+                (f"orgs/{ORG}/actions/runners?per_page=100", 304, None),
+                (f"repos/{REPO}/actions/runs/{QUEUED_RUN}/jobs?per_page=100", 304, None),
+                (f"repos/{REPO}/actions/runs/{RUNNING_RUN}/jobs?per_page=100", 304, None),
+            ]),
+        )
+        # 304 时用存着的正文：页面上的 CI 状态和第一轮一样，不丢、不报错。
+        self.assertEqual(self._ci_jobs(again), expected)
+        self.assertEqual(again["jobless"], [])
+        self.assertEqual(again["error"], "")
 
     def test_ci_when_the_rate_limit_is_used_up(self):
         """4. 限额用完：/api/ci 不报 500，说额度暂时用完。"""
