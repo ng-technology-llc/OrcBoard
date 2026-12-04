@@ -5,6 +5,7 @@
 - 新增越界、基线放行、过期基线报错；
 - 分文件基线的四种红（来源不符、源文件不存在、空基线文件、旧基线文件还在）与缺清零报错；
 - orc/ 登记为 orc.base（含 _ 开头文件与 __init__.py）、同层只放行 orc.base -> common、上层可用 orc.base、orc/ 下未登记文件报错；
+- orc/entry/** 与 orc/<块>/cli.py 登记为最顶层 orc.entry（高过 web），外壳可用 orc.entry 与下层公开模块，但不可用 orc.base._*，下层不可引用 orc.entry 或 cli.py；
 - 八个旧包保持跳过 _ 开头文件（跨层/禁用调用仍跳过，herdr/gh 起法照扫）；
 - orc.base._* 私有模块在 orc/base/ 外导入报错（含领队脚本、orcboard、web/），领队脚本与 orcboard 不查层号；
 - herdr 只许在 orc/base/ 下起、gh 只许在 orc/base/github.py 里起，按文件次数进基线（增减和缺次数都红）；
@@ -277,17 +278,112 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         repo = self.make_repo(
             "unregistered-orc",
             {
-                "orc/entry/cli.py": "CLI = 1\n",
+                "orc/other/x.py": "OTHER = 1\n",
             },
         )
         rc, out, err = self.run_check(repo)
         combined = out + err
         self.assertEqual(rc, 1, combined)
-        self.assertIn("unregistered package file 'orc/entry/cli.py'", combined)
+        self.assertIn("unregistered package file 'orc/other/x.py'", combined)
         self.assertEqual(
             err.splitlines()[-2:],
             ["check_layers: baseline 0 entries in 0 files", "check_layers: FAILED"],
         )
+
+    def test_entry_layer_and_block_cli_can_import_entry_and_lower_public_modules(self):
+        repo = self.make_repo(
+            "entry-layer-allowed",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/terminal.py": "X = 1\n",
+                "orc/entry/__init__.py": "from orc.base import terminal\nfrom . import table\nOK = 0\n",
+                "orc/entry/table.py": "GROUPS = {'term': 'orc.base.cli'}\n",
+                "orc/base/cli.py": "from orc import entry\nfrom orc.base import terminal\n",
+                "orc/dispatch/cli.py": "from orc import entry\nfrom orc.base import terminal\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: OK", out)
+
+    def test_block_cli_importing_private_orc_base_fails(self):
+        repo = self.make_repo(
+            "block-cli-private-base",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/_herdr.py": "H = 1\n",
+                "orc/base/cli.py": "from orc.base import _herdr\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("private module 'orc.base._herdr' imported outside orc/base", combined)
+        self.assertIn("orc/base/cli.py:1: private module 'orc.base._herdr' imported outside orc/base", combined)
+
+    def test_lower_tier_importing_orc_entry_fails(self):
+        cases = (
+            (
+                "orc-base-to-orc-entry",
+                {
+                    "orc/__init__.py": "",
+                    "orc/base/__init__.py": "",
+                    "orc/entry/__init__.py": "OK = 0\n",
+                    "orc/base/terminal.py": "from orc import entry\n",
+                },
+                "orc/base/terminal.py:1: upward reference: orc.base (tier 1) -> orc.entry (tier 6) (orc.entry)",
+            ),
+            (
+                "web-to-orc-entry",
+                {
+                    "orc/__init__.py": "",
+                    "orc/entry/__init__.py": "OK = 0\n",
+                    "web/x.py": "import orc.entry\n",
+                },
+                "web/x.py:1: upward reference: web (tier 5) -> orc.entry (tier 6) (orc.entry)",
+            ),
+        )
+        for label, files, expected in cases:
+            with self.subTest(label):
+                repo = self.make_repo(label, files)
+                rc, out, err = self.run_check(repo)
+                combined = out + err
+                self.assertEqual(rc, 1, combined)
+                self.assertIn(expected, combined)
+
+    def test_orc_base_importing_block_cli_fails(self):
+        repo = self.make_repo(
+            "orc-base-to-block-cli",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/cli.py": "WORDS = {}\n",
+                "orc/base/terminal.py": "from orc.base import cli\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn(
+            "orc/base/terminal.py:1: upward reference: orc.base (tier 1) -> orc.entry (tier 6) (orc.base.cli)",
+            combined,
+        )
+
+    def test_block_cli_starting_herdr_fails(self):
+        repo = self.make_repo(
+            "block-cli-starts-herdr",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/cli.py": "CMD = ['herdr', 'pane', 'list']\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("orc/base/cli.py: starts herdr 1 times outside the base", combined)
 
     def test_eight_legacy_packages_still_skip_underscore_files(self):
         repo = self.make_repo(
