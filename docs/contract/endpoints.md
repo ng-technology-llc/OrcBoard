@@ -67,6 +67,6 @@
 - `POST /api/catchup/shown`（正文 `{"keys": [...], "via": "board"}`）忽略当前看板不认识的 key，返回 `{"ok": true, "marked": <新增条数>}`；`keys` 超过 200 个返回 400。
 - 只读实例对两个 `POST` 返回 403；两个 `POST` 的来源与跨站放行规则与 `/api/reply` 一致。
 
-`/api/ci` 的 `failed[*]`（扫描失败的仓库或运行器列表）除必填的 `repo`、`error` 外，后台（`ci_queue.py`）还给出可选字段 `last_good_at`（数字时间戳或 `null`）：这一项上次读取成功的时刻，从未读到过为 `null`。页面据此写「显示的是 HH:MM:SS 的数据」，`null` 时写「暂无这一项的数据」。它不在 `required` 里；后台还给出的 `name` 页面不读，没有写进契约。
+`/api/ci` 的 `failed[*]`（扫描失败的仓库或运行器列表）除必填的 `repo`（字符串或 `null`，运行器列表那一项为 `null`）、`error` 外，后台（`ci_queue.py`）还给出可选字段 `name`（字符串，这一项的显示名，运行器列表那一项是「运行器列表」）与 `last_good_at`（数字时间戳或 `null`：这一项上次读取成功的时刻，从未读到过为 `null`），两者都不在 `required` 里；页面用 `last_good_at` 写「显示的是 HH:MM:SS 的数据」（`null` 时写「暂无这一项的数据」），并在 `repo` 为空时用 `name` 显示这项名称。
 
 `/api/peek` 的 `source`、`steps`、`revision`（#1418，停靠栏「领队在做什么」用）：`steps` 是转录里的工具调用，按 `tool_use_id` 把调用和结果合成一条，旧的在前，最多最近 30 条；`status` 为 `running`（还没有结果）、`done`、`failed`（结果带 `is_error`，或这一轮已结束而始终没有结果）。`source` 是 `screen` 时（找不到转录、窗格不在快照里，或 agent 没有转录解析器，目前只有 Claude 有）`steps` 为空，页面改读 `text`。`revision` 随条目增减或状态变化变大，两次读到一样就是没有新东西；转录被截短重读后会从 0 重新数，页面按「变了」判断。`screen=0` 不读屏幕、`text` 为空；页面只在有进行中的 `Bash` 条目、或 `source` 为 `screen` 时才带 `screen=1`。

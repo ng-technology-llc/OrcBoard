@@ -95,7 +95,15 @@ ruff 只开会导致出错的规则（`pyproject.toml` 的 `[tool.ruff.lint]`：
    ```
 
    它只打印各类条数和整份名单的 `sha256`。只拿这个 sha256 和领队给的比，一致就放好了；不一致就重新要，不要打开名单逐条对。
-4. 试一次：`python3 -I tools/privacy_gate.py; echo $?`，期望退出 0 并打印各类条数。
+4. 试一次：`python3 -I tools/privacy_gate.py; echo $?`，期望退出 0，没有命中时不打印。
+
+### GitHub 检查里的 `privacy` 任务
+
+GitHub 检查里的 `privacy` 任务（`.github/workflows/ci.yml`）在每次事件都会跑，不按改动范围跳过。步骤是先取完整历史、准备 Python 环境，再由 `tools/privacy_sweep.py` 在不带隐私名单、只用通用规则的模式下完成两项检查：按事件定出提交范围扫提交，以及严格扫描当前仓库文件树；两项都干净才通过。
+
+### `config/privacy-examples.txt`
+
+`config/privacy-examples.txt` 是隐私扫描的白名单示例文件（`skills/lead/scripts/privacy_scan.py` 会读取它），用来放行文档里刻意使用的虚构名字、通用词和本仓库自身名字。被拦下时应当改写文本，不得自行往里添加；确实需要新增一行时，得由把它列进「可写的文件」的工单来加。具体放行条件与完整规矩见 `config/privacy-examples.txt` 开头的注释。
 
 ## 8. 仓库里没有测试时（#2825）
 
@@ -107,6 +115,6 @@ ruff 只开会导致出错的规则（`pyproject.toml` 的 `[tool.ruff.lint]`：
 
 ## 9. 写测试
 
-本项目写测试或改测试按领队技能的 `skills/lead/TEST-RULES.md` 执行（规矩正文只留在那里，本文件不重抄）。
+本项目写测试或改测试按领队技能的 `skills/lead/TEST-RULES.md` 执行（规矩正文只留在那里，本文件不重抄）。低、普通风险单由写代码的人连测试一起写，评审改坏实现验测试；高风险单（碰隐私、密钥、删数据、发出去收不回的）由测试写手先写。
 
 提交先写的红测试时，因为测试必然失败而无法通过提交前快检，测试写手可在 `git add` 之后先手动运行隐私闸（`python3 -I tools/privacy_gate.py`）和密钥闸（`python3 -I tools/secret_gate.py`），确认两道都退出 0 后，再用 `git commit --no-verify` 仅提交这次新增的测试文件和夹具；`git push` 不得跳过钩子（见 `AGENTS.md`「这是公开仓库」与「提交前检查与整套检查」）。

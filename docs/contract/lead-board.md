@@ -6,7 +6,7 @@
 
 机器可读的部分在 `docs/contract/schemas/`：`manifest.json` 列出全部 12 项，每项一份 JSON Schema。schema 只用标准库就能校验的一小套关键字，校验器是 `tools/contract_check.py`。
 
-已有的两份细则仍然有效，这里不重抄，只列字段和代码位置：[`docs/lead-questions-file.md`](../lead-questions-file.md)、[`docs/lead-requests-file.md`](../lead-requests-file.md)。领队回复正文里的答题卡写法见 [`docs/lead-reply-format.md`](../lead-reply-format.md)，那是自由文本，由 `tests/test_lead_reply_format.py` 守着，不在本约定的 schema 里。
+已有的两份细则仍然有效，这里不重抄，只列字段和代码位置：[`docs/lead-questions-file.md`](../lead-questions-file.md)、[`docs/lead-requests-file.md`](../lead-requests-file.md)。领队回复正文里的答题卡写法见 [`docs/lead-reply-format.md`](../lead-reply-format.md)，那是自由文本，目前没有测试守着（测试按工单补），不在本约定的 schema 里。
 
 ## 怎么读这份约定
 
