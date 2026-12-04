@@ -2,14 +2,15 @@
 
 拦截目录经 `roles.SHIM_DIR` 注入：每条用例把它指到临时目录里的一份拷贝（`gh`、`git` 拷自检出里的
 `skills/lead/scripts/shim/`），再按那一行的情况删掉文件、去掉可执行位。`privacy_guard_env` 本身不打桩。
-`herdr` 一律是桩（记下每次调用），`git` 是本机真的 git。测试不读本机已安装的那份领队工具。
+`herdr` 用的是 `tests/support/fake_herdr.py` 的假 herdr（`NewTabTest` 直接测 `create_herdr_tab`，还用文件里的
+`FakeHerdr` 桩），断言看假世界的状态；`git` 是本机真的 git。测试不读本机已安装的那份领队工具。
 
 每条用例是一张表，表里每一行是一个 subTest。标着「保持」的行今天就是通过的，是不许改坏的现有行为；
 其余的行今天不通过，等实现。
 
 只有高风险单先派测试写手（#46）：文件后半（`DispatchWorld` 往下）。被测的是检出里的 `roles.py`，经命令行起
-（`tests/support/run.py`），不在测试进程里导入；它会碰到的外部命令全是记账的假程序：`herdr`、`gh` 装在 `PATH`
-上，账号池经 `LEAD_POOL_SCRIPT` 指过去。仓库、协作目录、全机名额的记录都在每一行自己的临时目录里。
+（`tests/support/run.py`），不在测试进程里导入；它会碰到的外部命令全是假程序：`herdr` 用的是
+`tests/support/fake_herdr.py`，断言看假世界的状态；记账的假 `gh` 装在 `PATH` 上，账号池经 `LEAD_POOL_SCRIPT` 指过去。仓库、协作目录、全机名额的记录都在每一行自己的临时目录里。
 
 重置清得掉默认表已经删掉的角色（#108）：文件末尾（`RoleTables` 往下）。被测的也是检出里的 `roles.py`，经命令行起；
 默认表和本机表都是临时目录里的，经 `LEAD_ROLES_DEFAULT_TABLE`、`LEAD_ROLES_LOCAL` 指过去，命令一律不带 `--table`。
@@ -38,6 +39,8 @@ SHIM = SCRIPTS / "shim"
 sys.path.insert(0, str(SCRIPTS))
 import roles  # noqa: E402
 
+from tests.support import fake_herdr as fh  # noqa: E402
+from tests.support import run as run_support  # noqa: E402
 from tests.support.run import clear_fakes, install_fake, lead, run  # noqa: E402
 
 REAL_RUN = subprocess.run
@@ -301,6 +304,8 @@ class DispatchTest(GuardCase):
 class RelayRestartTest(GuardCase):
     OLD_TAB = {"tab_id": "w1:t3", "label": "orc-q7", "workspace_id": "w1"}
     OTHER_TAB = {"tab_id": "w1:t4", "label": "orc-x7", "workspace_id": "w1"}
+    # 每个标签页里的窗格；`w1:p4` 是状态文件里工人的窗格。
+    PANES = {"w1:t3": "w1:p3", "w1:t4": "w1:p4"}
 
     def setUp(self):
         super().setUp()
@@ -338,14 +343,27 @@ class RelayRestartTest(GuardCase):
         self.addCleanup(patcher.stop)
 
     def restart(self, shim, document):
-        """跑一次 `roles.py relay-restart --prefix orc --issue 7`，返回（退出码, 输出, herdr 的桩）。"""
+        """跑一次 `roles.py relay-restart --prefix orc --issue 7`，返回（退出码, 输出, 假 herdr 的状态文件）。
+        每跑一次是一个新的假世界：工作区 `w1`，`OLD_TAB`、`OTHER_TAB` 各带一个窗格。"""
         self.write_dispatch(self.coord_dir, document)
-        herdr = FakeHerdr([self.OLD_TAB, self.OTHER_TAB])
+        clear_fakes()
+        self.addCleanup(clear_fakes)
+        self.made += 1
+        state = fh.new_world(self.tmp / f"herdr{self.made}")
+        fh.add_workspace(state, "w1", label="orc", cwd=self.repo)
+        for tab in (self.OLD_TAB, self.OTHER_TAB):
+            fh.add_tab(state, tab["tab_id"], ws=tab["workspace_id"], label=tab["label"])
+            fh.add_pane(state, self.PANES[tab["tab_id"]], tab=tab["tab_id"], cwd=self.repo)
+        fh.install_fake_herdr(state)
         printed = io.StringIO()
-        with mock.patch.object(roles, "SHIM_DIR", shim), mock.patch.object(subprocess, "run", herdr.run), \
+        with mock.patch.object(roles, "SHIM_DIR", shim), mock.patch.dict(os.environ, run_support.fake_env()), \
                 contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
             code = roles.main(["relay-restart", "--prefix", "orc", "--issue", "7"])
-        return code, printed.getvalue(), herdr
+        return code, printed.getvalue(), state
+
+    def new_tabs(self, state):
+        """跑完以后多出来的标签页（不是 `OLD_TAB`、`OTHER_TAB` 的）。"""
+        return [tab for tab in fh.tabs(state) if tab["tab_id"] not in (self.OLD_TAB["tab_id"], self.OTHER_TAB["tab_id"])]
 
     def test_relay_restart_checks_the_guard_before_it_closes_the_old_tab(self):
         """验收：relay-restart 在拦截设置不满足时，旧窗口没有被关（桩记录到没有调用关闭），退出非 0。
@@ -358,10 +376,9 @@ class RelayRestartTest(GuardCase):
         ]
         for label, shim, document, name in unmet:
             with self.subTest(拦截设置=label):
-                code, printed, herdr = self.restart(shim, document)
-                self.assertEqual(len(herdr.made("tab", "close")), 0,
-                                 f"{label}：拦截设置不满足，旧窗口不许关（记到了关闭调用）")
-                self.assertEqual(len(herdr.made("tab", "create")), 0, f"{label}：不许开新窗口")
+                code, printed, state = self.restart(shim, document)
+                self.assertEqual(fh.closed(state), [], f"{label}：拦截设置不满足，旧窗口不许关（记到了关闭）")
+                self.assertEqual(self.new_tabs(state), [], f"{label}：不许开新窗口")
                 self.assertNotEqual(code, 0, f"{label}：要以非 0 退出")
                 self.assertTrue(printed.strip(), f"{label}：要打印原因")
                 if name is not None:
@@ -371,13 +388,25 @@ class RelayRestartTest(GuardCase):
         # 保持：拦截设置满足时照旧先关旧窗口、再开新窗口，新窗口带上拦截环境。
         for label, document, expected in (("required，拦截目录完整", "required", "required"), ("off", "off", None)):
             with self.subTest(拦截设置=label + "（保持）"):
-                code, printed, herdr = self.restart(self.shim(), document)
+                code, printed, state = self.restart(self.shim(), document)
                 self.assertEqual(code, 0, f"输出：{printed!r}")
-                steps = [cmd[1:3] for cmd in herdr.calls if cmd[1:3] in (["tab", "close"], ["tab", "create"])]
-                self.assertEqual(steps, [["tab", "close"], ["tab", "create"]])
-                self.assertEqual(herdr.made("tab", "close")[0][3], self.OLD_TAB["tab_id"])
-                self.assertEqual(tab_env(herdr.made("tab", "create")[0]).get("LEAD_PRIVACY"), expected)
-                self.assertEqual(len(herdr.made("pane", "run")), 1, "接力要在新窗口里重新跑起来")
+                closed_tabs = [record["tab"] for record in fh.closed(state) if record["what"] == "tab"]
+                self.assertEqual(closed_tabs, [self.OLD_TAB["tab_id"]], "要关的正好是旧的接力窗口")
+                new_tabs = self.new_tabs(state)
+                self.assertEqual([tab["label"] for tab in new_tabs], [self.OLD_TAB["label"]], "要正好开一个新窗口")
+                panes = fh.load(state)["machines"][""]["panes"]
+                new_panes = [pane for pane, info in panes.items() if info["tab"] == new_tabs[0]["tab_id"]]
+                self.assertEqual(len(new_panes), 1, "新窗口里要正好一个窗格")
+                new_pane = new_panes[0]
+                records = fh.load(state)["records"]
+                close_at = [index for index, record in enumerate(records)
+                            if record["action"] == "close" and record.get("what") == "tab"
+                            and record["tab"] == self.OLD_TAB["tab_id"]]
+                run_at = [index for index, record in enumerate(records)
+                          if record["action"] == "run" and record["pane"] == new_pane]
+                self.assertTrue(close_at and run_at and close_at[0] < run_at[0], "要先关旧窗口、再在新窗口里跑接力")
+                self.assertEqual(fh.env_of(state, new_pane).get("LEAD_PRIVACY"), expected)
+                self.assertEqual(len(fh.commands_run(state, new_pane)), 1, "接力要在新窗口里重新跑起来")
 
 
 # ── 只有高风险单先派测试写手（#46）──
@@ -402,6 +431,10 @@ TABS = (
     {"tab_id": "w1:t3", "label": "orc-x41", "workspace_id": "w1"},
     {"tab_id": "w2:t5", "label": "demo-r12", "workspace_id": "w2"},
 )
+# 领队自己的标签页：label 不以 `orc-` 打头，不碰 `check_tab_availability`。
+LEAD_TAB = {"tab_id": "w1:t1", "label": "lead", "workspace_id": "w1"}
+# 每个窗格在哪个标签页：各 AI 所在的窗格，和领队给的现成窗格 `OWN_PANE`。
+PANE_TABS = {"w1:p1": "w1:t1", "w1:p3": "w1:t3", "w2:p5": "w2:t5", OWN_PANE: "w1:t1"}
 AGENTS_WITH_A_FREE_SLOT = (
     {"name": "orc-x41", "agent_status": "working", "pane_id": "w1:p3"},
     {"name": "demo-r12", "agent_status": "idle", "pane_id": "w2:p5"},
@@ -417,39 +450,6 @@ DECISIONS = (
     "- 2026-11-30 09:12 PST #41 跳过闸派出：依赖已在主干；闸：wait: #41 等 #39 合入\n"
     "- 2026-12-01 16:40 PST #38 不先写测试派出：只改说明文字\n"
 )
-
-# 假 herdr：每次调用记一行，照 herdr.json 回话；窗口和工人都不真起。
-FAKE_HERDR = r"""
-import json
-import os
-import sys
-from pathlib import Path
-
-world = Path(os.environ["FAKE_HERDR_WORLD"])
-argv = sys.argv[1:]
-calls = world / "herdr-calls.jsonl"
-with open(calls, "a", encoding="utf-8") as log:
-    log.write(json.dumps(argv, ensure_ascii=False) + "\n")
-setup = json.loads((world / "herdr.json").read_text(encoding="utf-8"))
-action = argv[:2]
-reply = {}
-code = 0
-if action == ["tab", "list"]:
-    reply = {"result": {"tabs": setup["tabs"]}}
-elif action == ["agent", "list"]:
-    reply = {"result": {"agents": setup["agents"]}}
-elif action == ["tab", "create"]:
-    with open(calls, encoding="utf-8") as log:
-        made = sum(1 for line in log if json.loads(line)[:2] == ["tab", "create"])
-    reply = {"result": {"tab": {"tab_id": f"w1:t{8 + made}"}, "root_pane": {"pane_id": f"w1:p{8 + made}"}}}
-elif action == ["agent", "wait"]:
-    # 工人接了活就一直在干：等 working 马上等到，等 done 等不到。
-    code = 0 if argv[argv.index("--until") + 1] == "working" else 1
-elif action == ["pane", "read"]:
-    sys.exit(0)
-print(json.dumps(reply))
-sys.exit(code)
-"""
 
 # 假 gh：额度充足（GitHub 这一头不拦派工）；`issue view` 照 issues.json 回正文。别的调用一律报错。
 FAKE_GH = r"""
@@ -513,10 +513,23 @@ class DispatchWorld:
 
         self.world = self.tmp / "world"
         self.world.mkdir()
-        agents = AGENTS_ON_A_FULL_MACHINE if full else AGENTS_WITH_A_FREE_SLOT
-        self.write(self.world / "herdr.json", json.dumps({"tabs": TABS, "agents": agents}, ensure_ascii=False))
-        install_fake("herdr", self.write(self.tmp / "fake_herdr.py", FAKE_HERDR), "FAKE_HERDR_WORLD", self.world)
         install_fake("gh", self.write(self.tmp / "fake_gh.py", FAKE_GH), "FAKE_GH_WORLD", self.world)
+
+        # 假 herdr 的世界：两个工作区，已有的标签页、窗格和 AI；工人接了活就一直在干。
+        self.herdr_state = fh.new_world(self.tmp / "herdr")
+        for ws in ("w1", "w2"):
+            fh.add_workspace(self.herdr_state, ws, label=ws, cwd=self.tmp)
+        for tab in (LEAD_TAB, *TABS):
+            fh.add_tab(self.herdr_state, tab["tab_id"], ws=tab["workspace_id"], label=tab["label"])
+        for pane, tab in PANE_TABS.items():
+            fh.add_pane(self.herdr_state, pane, tab=tab, cwd=self.tmp)
+        for agent in AGENTS_ON_A_FULL_MACHINE if full else AGENTS_WITH_A_FREE_SLOT:
+            fh.add_agent(self.herdr_state, agent["pane_id"], name=agent["name"], status=agent["agent_status"])
+        fh.add_reaction(self.herdr_state, on="prompt", who=None, then=[{"status": "working"}])
+        fh.install_fake_herdr(self.herdr_state)
+        # 跑之前就有的标签页和有 AI 的窗格：读出函数靠它分出新开的。
+        self.tabs_before = {tab["tab_id"] for tab in fh.tabs(self.herdr_state)}
+        self.agent_panes_before = set(fh.load(self.herdr_state)["machines"][""]["agents"])
 
         self.repo = self.tmp / "storefront"
         self.repo.mkdir()
@@ -564,36 +577,42 @@ class DispatchWorld:
         )
         return done.code, done.out + done.err
 
-    def herdr(self, *action):
-        """假 herdr 记下的调用里，以 `action` 开头的那些。"""
-        log = self.world / "herdr-calls.jsonl"
-        if not log.is_file():
-            return []
-        calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        return [call for call in calls if call[:len(action)] == list(action)]
-
     def started(self):
-        """派工当场起的工人：`herdr agent start <名字> --pane <窗格> …` 里的（名字, 窗格）。"""
-        return [(call[2], call[4]) for call in self.herdr("agent", "start")]
+        """派工当场起的工人：跑完以后多出来的 AI 的（名字, 窗格），照起的先后。"""
+        agents = fh.load(self.herdr_state)["machines"][""]["agents"]
+        return [(agent.get("name"), pane) for pane, agent in agents.items() if pane not in self.agent_panes_before]
 
     def prompted(self):
-        """收到提示词的工人：`herdr agent prompt <名字> <提示词>` 里的（名字, 提示词）。"""
-        return [(call[2], call[3]) for call in self.herdr("agent", "prompt")]
+        """收到提示词的工人：假 herdr 记下的每次发话的（名字, 提示词），照先后。"""
+        return [(record["agent"], record["text"])
+                for record in fh.load(self.herdr_state)["records"] if record["action"] == "prompt"]
+
+    def new_tabs(self):
+        """跑完以后多出来的标签页，照开的先后。"""
+        return [tab for tab in fh.tabs(self.herdr_state) if tab["tab_id"] not in self.tabs_before]
 
     def opened_tabs(self):
         """新开的窗口的名字，照开的先后。"""
-        return [option_values(call, "--label")[0] for call in self.herdr("tab", "create")]
+        return [tab["label"] for tab in self.new_tabs()]
 
     def pane_of(self, label):
-        """假 herdr 给这个新开的窗口发的窗格号（第 n 个新开的窗口是 `w1:p<8+n>`）；没开过这个窗口时是 None。"""
-        opened = self.opened_tabs()
-        return f"w1:p{9 + opened.index(label)}" if label in opened else None
+        """这个新开的窗口里唯一的窗格；没开过这个窗口时是 None。"""
+        tabs = [tab["tab_id"] for tab in self.new_tabs() if tab["label"] == label]
+        if not tabs:
+            return None
+        panes = fh.load(self.herdr_state)["machines"][""]["panes"]
+        found = [pane for pane, info in panes.items() if info["tab"] in tabs]
+        if len(found) != 1:
+            self.case.fail(f"新开的窗口 {label} 要正好一个窗格，有 {len(found)} 个")
+        return found[0]
 
     def relay_launches(self):
-        """接力是在它自己的窗口里起的（`herdr pane run <窗格> <命令行>`）；每起一次，返回 relay.py 收到的参数。"""
+        """接力是在它自己的窗口里起的（在窗格里跑一行命令）；每起一次，返回 relay.py 收到的参数。"""
         launches = []
-        for call in self.herdr("pane", "run"):
-            words = shlex.split(call[3])
+        for record in fh.load(self.herdr_state)["records"]:
+            if record["action"] != "run":
+                continue
+            words = shlex.split(record["command"])
             for index, word in enumerate(words):
                 if Path(word).name == "relay.py":
                     launches.append(words[index + 1:])
