@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import infer
-import readonly
+from orc.base import github
 import common.beats as beats
 from watcher import BRANCH_NUM
 
@@ -392,6 +392,7 @@ class CIQueue(threading.Thread):
         super().__init__(daemon=True, name="ci-queue")
         # callable: the "owner/name" slugs of the board's repositories, or None while the board does not know them
         self._repos = repos
+        # callable: args without leading "gh" -> (returncode, stdout, stderr)
         self._gh = gh or _run_gh
         self._runner_token_fn = runner_token or _read_runner_token
         self._runner_token = None
@@ -877,7 +878,7 @@ class CIQueue(threading.Thread):
         with self._cache_lock:
             self._used.add(path)
             etag, saved = self._cache.get(path, (None, None))
-        args = ["gh", "api", "-i"]
+        args = ["api", "-i"]
         if etag:
             args += ["-H", f"If-None-Match: {etag}"]
         args.append(path)
@@ -1031,13 +1032,12 @@ def _read_runner_token():
 
 
 def _run_gh(args, env=None):
-    """Run gh and return (exit code, stdout, stderr). A missing gh or a timeout gives no status."""
+    """Run gh (args without leading 'gh') and return (exit code, stdout, stderr). A missing gh or a timeout gives no status."""
     try:
-        readonly.check_exec(args)
         run_env = {**os.environ, **env} if env else None
-        out = subprocess.run(args, capture_output=True, text=True, timeout=GH_TIMEOUT, env=run_env)
-    except subprocess.TimeoutExpired:
-        return None, "", "gh 超时"
-    except OSError as e:
+        out = github.call(args, env=run_env, timeout=GH_TIMEOUT)
+    except github.GitHubError as e:
+        if e.kind == "timeout":
+            return None, "", "gh 超时"
         return None, "", str(e)
     return out.returncode, out.stdout, out.stderr

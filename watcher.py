@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from domain.workers import NO_TOOL_SECONDS
-from orc.base import terminal
+from orc.base import github, terminal
 from orc.base.terminal import TerminalError
 import infer
 import readonly
@@ -291,19 +291,15 @@ def read_agent_model(agent):
             pane = agent.get("pane_id")
             if pane:
                 try:
-                    res = _run(["herdr", "pane", "process-info", "--pane", pane], timeout=5)
-                    if res:
-                        data = json.loads(res)
-                        pinfo = data.get("result", {}).get("process_info", {})
-                        procs = pinfo.get("foreground_processes") or []
-                        if procs:
-                            proc = procs[0]
-                            if proc.get("argv"):
-                                model_arg = parse_model_arg(proc["argv"])
-                            if not model_arg and proc.get("pid"):
-                                pid = proc["pid"]
-                except Exception:
-                    pass
+                    info = terminal.processes(pane)
+                except terminal.TerminalError:
+                    info = None
+                if info and info.foreground:
+                    proc = info.foreground[0]
+                    if proc.argv:
+                        model_arg = parse_model_arg(proc.argv)
+                    if not model_arg and proc.pid:
+                        pid = proc.pid
         if not model_arg and pid:
             out = _run(["ps", "-o", "args=", "-p", str(pid)], timeout=5)
             if out:
@@ -366,9 +362,14 @@ def linked_issues(body, branch):
 
 
 def _gh_json(args):
-    raw = _run(args, timeout=40)
     try:
-        return json.loads(raw) if raw else None
+        res = github.call(args, timeout=40)
+    except github.GitHubError:
+        return None
+    if res.returncode != 0 or not res.stdout:
+        return None
+    try:
+        return json.loads(res.stdout)
     except ValueError:
         return None
 
@@ -452,15 +453,14 @@ def _fetch_graphql_issues(slug, numbers):
             "}"
         )
         args = [
-            "gh", "api", "graphql",
+            "api", "graphql",
             "-f", f"query={query}",
             "-f", f"owner={owner}",
             "-f", f"name={name}",
         ]
         try:
-            readonly.check_exec(args)
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=40)
-        except (OSError, subprocess.TimeoutExpired):
+            proc = github.call(args, timeout=40)
+        except github.GitHubError:
             failed.update(chunk)
             continue
         try:
@@ -515,9 +515,8 @@ def _gh_api_include(args, timeout=40):
     the status comes from the HTTP line, or from the "HTTP 502" gh prints on stderr; it is None when gh did not run
     or GitHub could not be reached. The probe needs the status line and the ETag, which _gh_json does not give."""
     try:
-        readonly.check_exec(args)
-        out = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
+        out = github.call(args, timeout=timeout)
+    except github.GitHubError:
         return None, None, ""
     text = (out.stdout or "").replace("\r\n", "\n")
     status, etag, body = None, None, text
@@ -542,7 +541,7 @@ def probe_repo_updated_at(slug):
     no REST quota, and the saved updated_at is returned. Any other answer returns None and keeps the saved ETag."""
     with _probe_lock:
         etag, saved = _probe_saved.get(slug, (None, None))
-    args = ["gh", "api", "-i"]
+    args = ["api", "-i"]
     if etag:
         args += ["-H", f"If-None-Match: {etag}"]
     args.append(f"repos/{slug}/issues?state=all&sort=updated&direction=desc&per_page=1")
@@ -572,7 +571,7 @@ CHECKBOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$", re.M)
 
 def issue_detail(slug, number):
     """Title, body, the body's own checkboxes, and the last few comments of one issue."""
-    data = _gh_json(["gh", "issue", "view", str(number), "-R", slug, "--json", "title,body,comments,updatedAt,url"])
+    data = _gh_json(["issue", "view", str(number), "-R", slug, "--json", "title,body,comments,updatedAt,url"])
     if data is None:
         return None
     body = data.get("body") or ""
@@ -586,7 +585,7 @@ def issue_detail(slug, number):
 
 def issue_body(slug, number):
     """Body and updatedAt of one issue, for a Source line. No comments: they are what makes issue view expensive."""
-    data = _gh_json(["gh", "issue", "view", str(number), "-R", slug, "--json", "body,updatedAt"])
+    data = _gh_json(["issue", "view", str(number), "-R", slug, "--json", "body,updatedAt"])
     if data is None:
         return None
     return {"body": data.get("body") or "", "updated_at": data.get("updatedAt")}
@@ -595,7 +594,7 @@ def issue_body(slug, number):
 def issue_conclusion(slug, number):
     """The latest comment that calls itself a ruling or decision, quoted as written (first paragraph).
     Rulings often sit far up the thread, so every comment is searched, newest first."""
-    data = _gh_json(["gh", "issue", "view", str(number), "-R", slug, "--json", "url,comments"])
+    data = _gh_json(["issue", "view", str(number), "-R", slug, "--json", "url,comments"])
     if data is None:
         return None
     for c in reversed(data.get("comments") or []):
@@ -1145,9 +1144,9 @@ class Watcher:
 
     def _fetch_repo_github(self, slug, now, probe_updated_at=None, force=False):
         fetch_started_at = now
-        issues = _gh_json(["gh", "issue", "list", "-R", slug, "--state", "all", "--limit", "400",
+        issues = _gh_json(["issue", "list", "-R", slug, "--state", "all", "--limit", "400",
                            "--json", "number,title,state,url,closedAt,updatedAt,labels,stateReason,body"])
-        prs = _gh_json(["gh", "pr", "list", "-R", slug, "--state", "all", "--limit", "200",
+        prs = _gh_json(["pr", "list", "-R", slug, "--state", "all", "--limit", "200",
                         "--json", "number,title,state,url,mergedAt,headRefName,body,statusCheckRollup"])
 
         if issues is None or prs is None:
