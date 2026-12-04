@@ -285,7 +285,8 @@ GITLEAKS_ENV = "ORCBOARD_GITLEAKS"
 GITLEAKS_LEAKS_EXIT = 10
 GITLEAKS_VERSION_TIMEOUT = 15
 GITLEAKS_SCAN_TIMEOUT = 300
-GITLEAKS_RULES = "[extend]\nuseDefault = true\n"
+GITLEAKS_RULES_FILENAME = "gitleaks.toml"
+ASSIGNED_SECRET_RULE = "orcboard-assigned-secret"
 RE_REVIEW_TOKEN_LINE = re.compile(
     r"^Review token: ([0-9a-f]{32})(?:\s*[.。,，])?\s*$"
 )
@@ -310,6 +311,9 @@ RE_GITLEAKS_SCANNED = re.compile(r"\bscanned ~(\d+) bytes\b")
 GITLEAKS_UNAVAILABLE = (
     f"找不到固定版本（{GITLEAKS_VERSION}）的 gitleaks 或运行失败；"
     "请在本仓库的检出里运行 python3 tools/get_gitleaks.py 安装"
+)
+GITLEAKS_RULES_UNAVAILABLE = (
+    "找不到脚本旁边的密钥扫描规则拷贝或无法读取；请重新投递领队技能，或联系领队核对脚本同目录下的规则文件"
 )
 
 
@@ -387,20 +391,66 @@ def _prepare_gitleaks_input(segments: list[tuple[str, str]]) -> tuple[bytes, lis
     return ("\n".join(out_lines) + "\n").encode("utf-8", "replace"), line_map
 
 
-def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
+def _validate_gitleaks_rules(rules: str) -> bytes:
+    """校验规则文本：必须可编成 UTF-8 且至少含默认规则开关或自定义规则，避免空壳配置静默放行。"""
+    try:
+        rules_bytes = rules.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE) from None
+    if not any(line.strip() and not line.lstrip().startswith("#") for line in rules.splitlines()):
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE)
+    try:
+        import tomllib
+    except ImportError:
+        return rules_bytes
+    try:
+        parsed = tomllib.loads(rules)
+    except tomllib.TOMLDecodeError:
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE) from None
+    extend = parsed.get("extend")
+    has_default = isinstance(extend, dict) and extend.get("useDefault") is True
+    defined_rules = parsed.get("rules")
+    has_rules = isinstance(defined_rules, list) and any(isinstance(rule, dict) and bool(rule) for rule in defined_rules)
+    if not has_default and not has_rules:
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE)
+    return rules_bytes
+
+
+def _load_gitleaks_rules() -> str:
+    """按脚本自身位置读取旁边的规则拷贝；缺失、读不出、不是 UTF-8 或没有规则内容一律拒发。"""
+    from pathlib import Path
+    try:
+        rules_path = Path(__file__).resolve().parent / GITLEAKS_RULES_FILENAME
+        if not rules_path.is_file():
+            raise Refuse(GITLEAKS_RULES_UNAVAILABLE)
+        rules = rules_path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE) from None
+    _validate_gitleaks_rules(rules)
+    return rules
+
+
+def run_gitleaks_stdin(binary, payload: bytes, rules: str) -> list[dict[str, Any]]:
     """在新建的空临时目录里运行 gitleaks stdin，用完即删；出错一律拒发。
 
+    payload 为 UTF-8 的 bytes，rules 为规则文件文字；返回的命中里 StartLine 已减掉垫块行数，从 payload 第 1 行起。
     标准输入是一个不留名的临时文件（垫的那块加上 payload），不是管道：见 GITLEAKS_PAD 上面的说明。"""
     import json
     from pathlib import Path
     import subprocess
     import tempfile
 
+    if not payload:
+        return []
+    if len(payload) > GITLEAKS_TEXT_LIMIT:
+        raise Refuse(GITLEAKS_TOO_LONG)
+    rules_bytes = _validate_gitleaks_rules(rules)
+
     # GITLEAKS_CONFIG、GITLEAKS_CONFIG_TOML 之外的 GITLEAKS_* 也一并去掉：要用的开关都在下面显式给出。
     child_env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")}
     with tempfile.TemporaryDirectory(prefix="gh-guard-gitleaks-") as tmpdir:
-        rules_path = Path(tmpdir) / "gitleaks.toml"
-        rules_path.write_text(GITLEAKS_RULES, encoding="utf-8")
+        rules_path = Path(tmpdir) / GITLEAKS_RULES_FILENAME
+        rules_path.write_bytes(rules_bytes)
         argv = [
             str(binary),
             "stdin",
@@ -445,6 +495,11 @@ def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
             raise Refuse(GITLEAKS_UNAVAILABLE) from None
         if not isinstance(data, list) or not data or not all(isinstance(item, dict) for item in data):
             raise Refuse(GITLEAKS_UNAVAILABLE)
+        for item in data:
+            for field in ("StartLine", "EndLine"):
+                line = item.get(field)
+                if isinstance(line, int) and not isinstance(line, bool):
+                    item[field] = line - GITLEAKS_PAD_LINES
         return data
     if res.returncode == 0 and not _stderr_has_error(stderr):
         try:
@@ -465,34 +520,42 @@ def _scan_secrets(texts: Texts) -> None:
         return
     if len(payload) > GITLEAKS_TEXT_LIMIT:
         raise Refuse(GITLEAKS_TOO_LONG)
+    rules = _load_gitleaks_rules()
     binary = _resolve_gitleaks()
-    findings = _run_gitleaks_stdin(binary, payload)
+    findings = run_gitleaks_stdin(binary, payload, rules)
     if not findings:
         return
 
     def sort_key(item: dict[str, Any]) -> tuple[int, str]:
         raw_line = item.get("StartLine")
-        return (raw_line if isinstance(raw_line, int) else 0, str(item.get("RuleID") or "unknown"))
+        return (
+            raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else 0,
+            str(item.get("RuleID") or "unknown"),
+        )
 
     grouped: dict[tuple[str, int], list[str]] = {}
     all_rules: list[str] = []
     for item in sorted(findings, key=sort_key):
         rule = str(item.get("RuleID") or "unknown")
         start_line = item.get("StartLine")
-        if isinstance(start_line, int):
-            start_line -= GITLEAKS_PAD_LINES
-        if isinstance(start_line, int) and 1 <= start_line <= len(line_map):
+        if isinstance(start_line, int) and not isinstance(start_line, bool) and 1 <= start_line <= len(line_map):
             where, local_line = line_map[start_line - 1]
         else:
-            where, local_line = "文本", start_line if isinstance(start_line, int) and start_line > 0 else 1
+            valid_line = isinstance(start_line, int) and not isinstance(start_line, bool) and start_line > 0
+            where, local_line = "文本", start_line if valid_line else 1
         grouped.setdefault((where, local_line), []).append(rule)
         all_rules.append(rule)
 
+    unique_rules = list(dict.fromkeys(all_rules))
+    hints = ["密钥、令牌、密码不写进文字；要举例就写「一个令牌」"]
+    if ASSIGNED_SECRET_RULE in unique_rules:
+        hints.append("真的口令、令牌，把值整个删掉，写成「一个口令」或尖括号占位（如 DB_PASSWORD=<口令>）")
+        hints.append("讨论检查规则、要举样例时，值整个写成尖括号占位，或者写样本表里的行号，不贴整行")
     _raise_scan_refusal(
         "密钥扫描拦下",
         (f"  {'、'.join(dict.fromkeys(rules))}：{where}，第 {line} 行" for (where, line), rules in grouped.items()),
-        ("密钥、令牌、密码不写进文字；要举例就写「一个令牌」",),
-        list(dict.fromkeys(all_rules)),
+        hints,
+        unique_rules,
     )
 
 
