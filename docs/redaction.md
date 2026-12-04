@@ -16,4 +16,4 @@
 
 ## 来源和限度
 
-规则表改写自 Threadbear（MIT，见 `THIRD_PARTY_NOTICES.md`）。规则只认得写进去的样子，没见过的格式照样会漏；密钥一旦出现在别处，换掉它才算处理完。每条规则在约 1MB 的病态长串上都是线性的，`tests/test_redaction.py` 的 `LongRuns` 会检查。
+规则表改写自 Threadbear（MIT，见 `THIRD_PARTY_NOTICES.md`）。规则只认得写进去的样子，没见过的格式照样会漏；密钥一旦出现在别处，换掉它才算处理完。每条规则在约 1MB 的病态长串上都应保持线性，目前没有测试守着，测试按工单补。

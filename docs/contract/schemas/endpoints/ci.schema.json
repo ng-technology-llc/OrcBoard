@@ -141,8 +141,12 @@
       "required": ["repo", "error"],
       "properties": {
         "repo": {
+          "type": ["string", "null"],
+          "description": "仓库名称；运行器列表那一项为 null"
+        },
+        "name": {
           "type": "string",
-          "description": "仓库名称"
+          "description": "这一项的显示名；运行器列表那一项是「运行器列表」"
         },
         "error": {
           "type": "string",
