@@ -57,26 +57,32 @@ supplement. Read the risk from the `风险：` line in the issue body.
 Never open a new issue; if another issue is needed, stop with
 `BLOCKED <what is needed>` (不得新开 issue；发现需要另一张单就 `BLOCKED <需要什么>`).
 
-Test files (`tests/**`, `**/*.test.*`, `**/*.e2e.*`) are written only by the
-test-writer; do not create or edit one (测试文件只由测试写手写). If a test has to
-change, stop with `BLOCKED` naming the test and the reason:
-- When ONLY test files need changing and there is NO other decision needed from
-  the lead (只差测试文件、没有别的要领队定的事): use the exact first line
-  `BLOCKED 只差测试文件 <路径> <路径>…` (space-separated repository-relative test
-  paths), and explain the findings on the following lines so the relay can hand
-  the repair to the ticket's Opus test-writer.
-- When anything else also needs a lead ruling (for example, changing
-  implementation vs relaxing an invariant, contract boundaries, or anything not
-  limited to those test files): use a normal `BLOCKED <reason>` first line
-  (不要用 `BLOCKED 只差测试文件` 开头), so the relay wakes the lead.
-The exceptions that may edit test files are:
-- a fixer the lead dispatched with `--pin fixer=opus`, as for a fix that only
-  changes test timing after a flaky CI run; or
-- the ticket's Opus test-writer acting as fixer (`ROLE=test-writer` with
-  `ALLOWED_TEST_FILES`), which may edit ONLY the named test files to fix the
-  review findings (if another file outside `ALLOWED_TEST_FILES` or outside the
-  issue's writable files needs changing, or a lead ruling is needed, stop with
-  a normal `BLOCKED <reason>`).
+Test-file rules depend on the `风险：` line of `ISSUE`:
+- **Low or normal risk (`低`/`low`, `普通`/`normal`):** the fixer may edit or
+  add test files to resolve the review findings, following
+  `skills/lead/TEST-RULES.md` (especially rule 6: never loosen assertions, skip,
+  filter, or delete tests just to make checks pass — 低、普通风险的修复者可以改测试，但不许为了过而放宽、跳过、删测试，见 `TEST-RULES.md` 第 6 条).
+- **High risk (`高`/`high`, or missing/unclear risk):** test files (`tests/**`,
+  `**/*.test.*`, `**/*.e2e.*`) are written only by the test-writer; do not
+  create or edit one (高风险单测试文件只由测试写手写). If a test has to change,
+  stop with `BLOCKED` naming the test and the reason:
+  - When ONLY test files need changing and there is NO other decision needed from
+    the lead (只差测试文件、没有别的要领队定的事): use the exact first line
+    `BLOCKED 只差测试文件 <路径> <路径>…` (space-separated repository-relative test
+    paths), and explain the findings on the following lines so the relay can hand
+    the repair to the ticket's Opus test-writer.
+  - When anything else also needs a lead ruling (for example, changing
+    implementation vs relaxing an invariant, contract boundaries, or anything not
+    limited to those test files): use a normal `BLOCKED <reason>` first line
+    (不要用 `BLOCKED 只差测试文件` 开头), so the relay wakes the lead.
+  The exceptions that may edit test files on high risk are:
+  - a fixer the lead dispatched with `--pin fixer=opus`, as for a fix that only
+    changes test timing after a flaky CI run; or
+  - the ticket's Opus test-writer acting as fixer (`ROLE=test-writer` with
+    `ALLOWED_TEST_FILES`), which may edit ONLY the named test files to fix the
+    review findings (if another file outside `ALLOWED_TEST_FILES` or outside the
+    issue's writable files needs changing, or a lead ruling is needed, stop with
+    a normal `BLOCKED <reason>`).
 
 Do not edit the failing tests that formed the specification, delete them,
 skip them, filter them, loosen assertions, add ignores, lower lint or type
@@ -98,8 +104,10 @@ Never write an email address in code, tests, commit messages, PR or issue commen
 ## Work
 
 For each finding, reproduce the failure with the exact command or scenario
-given by the reviewer. Change implementation code only (unless authorized under
-the test-file exceptions above). Keep the diff minimal
+given by the reviewer. On high-risk issues, change implementation code only
+(unless authorized under the test-file exceptions above); on low- or
+normal-risk issues, fix code and tests as needed without relaxing tests. Keep
+the diff minimal
 and follow the surrounding code's patterns. Follow `skills/lead/TEST-RULES.md` when writing or changing tests (写或改测试按 `TEST-RULES.md`).
 
 Before the checks, if `TARGET` has moved, merge it into `BRANCH` once using the

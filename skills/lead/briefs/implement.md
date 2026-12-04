@@ -66,17 +66,21 @@ Never write an email address in code, tests, commit messages, PR or issue commen
 
 ## Work
 
-Read the issue's acceptance section before changing code. The failing tests
-are already on the branch: the test-writer wrote them first (测试由测试写手先写), and your job is to make them pass. Test files (`tests/**`,
-`**/*.test.*`, `**/*.e2e.*`) are written only by the test-writer; do not create
-or edit one. If a test itself has to change, stop with `BLOCKED` naming the test
-and the reason, and the lead dispatches the Opus test-writer (测试文件只由测试写手写；
-发现测试本身要改，回 `BLOCKED` 说明原因). The exception: when the lead dispatched
-you with `--pin implement=opus` and the issue or a lead comment says so, you may
-edit test files. A ticket sent with `--no-tests-first` (it changes no behavior)
-has no tests to write. Use the project's declared test stack; this repository's
-Python tools use only the standard library and `unittest`. Follow existing
-patterns elsewhere in the codebase rather than inventing a parallel one. Follow `skills/lead/TEST-RULES.md` when writing or changing tests (写或改测试按 `TEST-RULES.md`).
+Read the issue's acceptance section before changing code. Determine how tests are
+handled from the `风险：` line of `ISSUE`:
+- **Low or normal risk (`低`、`普通`):** write the tests together with the
+  implementation code following `skills/lead/TEST-RULES.md` (低、普通风险由你连测试一起写，照 `skills/lead/TEST-RULES.md`). Do not weaken, skip, or delete existing tests.
+- **High risk (`高`):** the failing tests are already on the branch: the
+  `test-writer` wrote them first (高风险单由测试写手先写), and your job is to make
+  them pass. Test files (`tests/**`, `**/*.test.*`, `**/*.e2e.*`) are written
+  only by the `test-writer`; do not create or edit one. If a test itself has to
+  change, stop with `BLOCKED` naming the test and the reason, and the lead
+  dispatches the Opus `test-writer` (高风险单测试文件只由测试写手写；发现测试本身要改，回 `BLOCKED` 说明原因). The exception: when the lead dispatched you with `--pin implement=opus` and the issue or a lead comment says so, you may edit test files.
+
+Use the project's declared test stack; this repository's Python tools use only
+the standard library and `unittest`. Follow existing patterns elsewhere in the
+codebase rather than inventing a parallel one. Follow
+`skills/lead/TEST-RULES.md` when writing or changing tests (写或改测试按 `TEST-RULES.md`).
 
 Test conclusions must not depend on machine speed. To prove that a second read
 or retry happened, drive the stub by call count, or set the wait ceiling large

@@ -6,6 +6,10 @@
 
 每条用例是一张表，表里每一行是一个 subTest。标着「保持」的行今天就是通过的，是不许改坏的现有行为；
 其余的行今天不通过，等实现。
+
+只有高风险单先派测试写手（#46）：文件后半（`DispatchWorld` 往下）。被测的是检出里的 `roles.py`，经命令行起
+（`tests/support/run.py`），不在测试进程里导入；它会碰到的外部命令全是记账的假程序：`herdr`、`gh` 装在 `PATH`
+上，账号池经 `LEAD_POOL_SCRIPT` 指过去。仓库、协作目录、全机名额的记录都在每一行自己的临时目录里。
 """
 
 import contextlib
@@ -13,6 +17,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +32,8 @@ SHIM = SCRIPTS / "shim"
 
 sys.path.insert(0, str(SCRIPTS))
 import roles  # noqa: E402
+
+from tests.support.run import clear_fakes, install_fake, lead, run  # noqa: E402
 
 REAL_RUN = subprocess.run
 # 上限放宽：结论不取决于机器快慢。
@@ -366,6 +373,389 @@ class RelayRestartTest(GuardCase):
                 self.assertEqual(herdr.made("tab", "close")[0][3], self.OLD_TAB["tab_id"])
                 self.assertEqual(tab_env(herdr.made("tab", "create")[0]).get("LEAD_PRIVACY"), expected)
                 self.assertEqual(len(herdr.made("pane", "run")), 1, "接力要在新窗口里重新跑起来")
+
+
+# ── 只有高风险单先派测试写手（#46）──
+
+ISSUE = 46
+# 写代码的人的窗口名、接力的窗口名（`<前缀>-x<单号>`、`<前缀>-q<单号>`）。
+WORKER = f"orc-x{ISSUE}"
+RELAY_TAB = f"orc-q{ISSUE}"
+# 带 --name/--pane 派时，领队给的现成窗格。
+OWN_PANE = "w1:p4"
+PROMPT = ("你是 implement 工人。先读 briefs/implement.md 并严格照做。"
+          f"参数：ISSUE=#{ISSUE}（仓库 example-org/storefront）；BRANCH=issue-{ISSUE}；TARGET=dev。")
+NO_TESTS_REASON = "只改说明文字，不动行为"
+# 先写测试时 dispatch 打的那一行：今天低、普通风险以「先写测试」开头，高风险是下面这一整行。
+TESTS_FIRST_WORDS = "先写测试"
+HIGH_RISK_LINE = "高风险：实现者由 relay 在测试就位后派出"
+
+# 全机上限（经本机的 roles.local.json 设小，不靠检出里那张表上的数）。
+MAX_WORKING = 2
+# herdr 里已有的窗口和工人。别的单子上的工人有一个在干活；`lead-` 开头的是领队自己的会话，不占名额。
+TABS = (
+    {"tab_id": "w1:t3", "label": "orc-x41", "workspace_id": "w1"},
+    {"tab_id": "w2:t5", "label": "demo-r12", "workspace_id": "w2"},
+)
+AGENTS_WITH_A_FREE_SLOT = (
+    {"name": "orc-x41", "agent_status": "working", "pane_id": "w1:p3"},
+    {"name": "demo-r12", "agent_status": "idle", "pane_id": "w2:p5"},
+    {"name": "lead-orc", "agent_status": "working", "pane_id": "w1:p1"},
+)
+AGENTS_ON_A_FULL_MACHINE = (
+    {"name": "orc-x41", "agent_status": "working", "pane_id": "w1:p3"},
+    {"name": "demo-r12", "agent_status": "working", "pane_id": "w2:p5"},
+    {"name": "lead-orc", "agent_status": "working", "pane_id": "w1:p1"},
+)
+# 协作目录里已经记着的两条决定：派工不该再往后添。
+DECISIONS = (
+    "- 2026-11-30 09:12 PST #41 跳过闸派出：依赖已在主干；闸：wait: #41 等 #39 合入\n"
+    "- 2026-12-01 16:40 PST #38 不先写测试派出：只改说明文字\n"
+)
+
+# 假 herdr：每次调用记一行，照 herdr.json 回话；窗口和工人都不真起。
+FAKE_HERDR = r"""
+import json
+import os
+import sys
+from pathlib import Path
+
+world = Path(os.environ["FAKE_HERDR_WORLD"])
+argv = sys.argv[1:]
+calls = world / "herdr-calls.jsonl"
+with open(calls, "a", encoding="utf-8") as log:
+    log.write(json.dumps(argv, ensure_ascii=False) + "\n")
+setup = json.loads((world / "herdr.json").read_text(encoding="utf-8"))
+action = argv[:2]
+reply = {}
+code = 0
+if action == ["tab", "list"]:
+    reply = {"result": {"tabs": setup["tabs"]}}
+elif action == ["agent", "list"]:
+    reply = {"result": {"agents": setup["agents"]}}
+elif action == ["tab", "create"]:
+    with open(calls, encoding="utf-8") as log:
+        made = sum(1 for line in log if json.loads(line)[:2] == ["tab", "create"])
+    reply = {"result": {"tab": {"tab_id": f"w1:t{8 + made}"}, "root_pane": {"pane_id": f"w1:p{8 + made}"}}}
+elif action == ["agent", "wait"]:
+    # 工人接了活就一直在干：等 working 马上等到，等 done 等不到。
+    code = 0 if argv[argv.index("--until") + 1] == "working" else 1
+elif action == ["pane", "read"]:
+    sys.exit(0)
+print(json.dumps(reply))
+sys.exit(code)
+"""
+
+# 假 gh：额度充足（GitHub 这一头不拦派工）；`issue view` 照 issues.json 回正文。别的调用一律报错。
+FAKE_GH = r"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+world = Path(os.environ["FAKE_GH_WORLD"])
+argv = sys.argv[1:]
+with open(world / "gh-calls.jsonl", "a", encoding="utf-8") as log:
+    log.write(json.dumps(argv, ensure_ascii=False) + "\n")
+if argv[:2] == ["api", "rate_limit"]:
+    graphql = {"limit": 5000, "used": 180, "remaining": 4820, "reset": int(time.time()) + 1800}
+    print(json.dumps({"resources": {"graphql": graphql}}))
+    sys.exit(0)
+issues = world / "issues.json"
+if argv[:2] == ["issue", "view"] and issues.is_file():
+    bodies = json.loads(issues.read_text(encoding="utf-8"))
+    if argv[2] in bodies:
+        print(json.dumps({"body": bodies[argv[2]]}, ensure_ascii=False))
+        sys.exit(0)
+sys.stderr.write("假 gh 不认识这个调用：" + " ".join(argv) + "\n")
+sys.exit(1)
+"""
+
+# 假账号池：`pick` 发一个 Claude 账号（起它不用再问别的命令），别的子命令（release）什么都不做。
+FAKE_POOL = r"""
+import json
+import sys
+from pathlib import Path
+
+with open(Path(__file__).with_name("pool-calls.jsonl"), "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\n")
+if sys.argv[1:2] == ["pick"]:
+    print("agent=claude account=2 model=claude-haiku-5-5 env=none "
+          "args='--model claude-haiku-5-5 --permission-mode auto' lock=held-2")
+"""
+
+
+def option_values(arguments, option):
+    """命令行里 `option` 后面跟的值，出现几次列几个。"""
+    return [arguments[index + 1] for index, word in enumerate(arguments[:-1]) if word == option]
+
+
+def lines_starting(text, prefix):
+    return [line for line in text.splitlines() if line.startswith(prefix)]
+
+
+class DispatchWorld:
+    """一次派工会碰到的外部东西。每造一个就是一套新的：假程序、仓库、协作目录、名额记录互不相干。"""
+
+    def __init__(self, case, *, full=False):
+        self.case = case
+        # 同一时间只留一套假程序：先装的在 PATH 上排前面，不清掉会用到上一行的。
+        clear_fakes()
+        case.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-dispatch-")).resolve()
+        case.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+        self.world = self.tmp / "world"
+        self.world.mkdir()
+        agents = AGENTS_ON_A_FULL_MACHINE if full else AGENTS_WITH_A_FREE_SLOT
+        self.write(self.world / "herdr.json", json.dumps({"tabs": TABS, "agents": agents}, ensure_ascii=False))
+        install_fake("herdr", self.write(self.tmp / "fake_herdr.py", FAKE_HERDR), "FAKE_HERDR_WORLD", self.world)
+        install_fake("gh", self.write(self.tmp / "fake_gh.py", FAKE_GH), "FAKE_GH_WORLD", self.world)
+
+        self.repo = self.tmp / "storefront"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.worktrees = self.tmp / "worktrees"
+        self.coord = self.make_coord()
+        self.write(self.coord / "decisions.md", DECISIONS)
+        self.env = {
+            "HERDR_WORKSPACE_ID": "w1",
+            # 全机名额的记录、账号池、本机的角色表、Claude 的用量文件：都不落到这台机器真的那份上。
+            "LEAD_STATE_DIR": str(self.tmp / "state"),
+            "LEAD_POOL_SCRIPT": str(self.write(self.tmp / "pool.py", FAKE_POOL)),
+            "LEAD_ROLES_LOCAL": str(self.write(self.tmp / "roles.local.json",
+                                               json.dumps({"max_working_workers": MAX_WORKING}))),
+            "CLAUDE_CONFIG_PATH": str(self.tmp / "no-claude.json"),
+        }
+
+    @staticmethod
+    def write(path, text):
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def make_coord(self):
+        directory = self.tmp / "coord"
+        directory.mkdir()
+        return directory
+
+    def git(self, *arguments, cwd=None):
+        done = run(["git", *arguments], cwd=cwd or self.repo)
+        if done.code != 0:
+            self.case.fail(f"测试自己的 git {arguments[0]} 失败：{done.err.strip()}")
+        return done.out
+
+    def dispatch(self, risk, *extra, new_tab=True):
+        """跑一次 `roles.py dispatch implement --relay …`，参数照 `go.py start` 传的那一套；
+        `new_tab=False` 时换成领队自己给窗口（--name/--pane）。返回（退出码, 两路输出合在一起）。"""
+        worktree = self.worktrees / WORKER
+        worktree.mkdir(parents=True, exist_ok=True)
+        where = ["--new-tab", "--cwd", str(worktree)] if new_tab else ["--name", WORKER, "--pane", OWN_PANE]
+        done = lead(
+            "roles.py", "dispatch", "implement", *where, "--prefix", "orc", "--issue", str(ISSUE),
+            "--risk", risk, "--prompt", PROMPT, "--relay", "--target", "dev",
+            "--worktree-root", str(self.worktrees), "--gate-passed", "--coord-dir", str(self.coord), *extra,
+            cwd=self.repo, env=self.env,
+        )
+        return done.code, done.out + done.err
+
+    def herdr(self, *action):
+        """假 herdr 记下的调用里，以 `action` 开头的那些。"""
+        log = self.world / "herdr-calls.jsonl"
+        if not log.is_file():
+            return []
+        calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [call for call in calls if call[:len(action)] == list(action)]
+
+    def started(self):
+        """派工当场起的工人：`herdr agent start <名字> --pane <窗格> …` 里的（名字, 窗格）。"""
+        return [(call[2], call[4]) for call in self.herdr("agent", "start")]
+
+    def prompted(self):
+        """收到提示词的工人：`herdr agent prompt <名字> <提示词>` 里的（名字, 提示词）。"""
+        return [(call[2], call[3]) for call in self.herdr("agent", "prompt")]
+
+    def opened_tabs(self):
+        """新开的窗口的名字，照开的先后。"""
+        return [option_values(call, "--label")[0] for call in self.herdr("tab", "create")]
+
+    def pane_of(self, label):
+        """假 herdr 给这个新开的窗口发的窗格号（第 n 个新开的窗口是 `w1:p<8+n>`）；没开过这个窗口时是 None。"""
+        opened = self.opened_tabs()
+        return f"w1:p{9 + opened.index(label)}" if label in opened else None
+
+    def relay_launches(self):
+        """接力是在它自己的窗口里起的（`herdr pane run <窗格> <命令行>`）；每起一次，返回 relay.py 收到的参数。"""
+        launches = []
+        for call in self.herdr("pane", "run"):
+            words = shlex.split(call[3])
+            for index, word in enumerate(words):
+                if Path(word).name == "relay.py":
+                    launches.append(words[index + 1:])
+                    break
+        return launches
+
+    def decisions(self):
+        return (self.coord / "decisions.md").read_text(encoding="utf-8")
+
+
+class WorldCase(unittest.TestCase):
+    maxDiff = None
+
+    def the_relay(self, world, text, issue=ISSUE):
+        """这次派工起的那一个接力收到的参数；没起、起了不止一个都判失败。"""
+        launches = world.relay_launches()
+        self.assertEqual(len(launches), 1, f"要正好起一个接力；输出：{text!r}")
+        self.assertEqual(option_values(launches[0], "--issue"), [str(issue)])
+        return launches[0]
+
+    def assert_nothing_started(self, world, text):
+        self.assertEqual(world.started(), [], f"不该起工人；输出：{text!r}")
+        self.assertEqual(world.opened_tabs(), [], f"不该开窗口；输出：{text!r}")
+        self.assertEqual(world.relay_launches(), [], f"不该起接力；输出：{text!r}")
+
+
+class TestsFirstOnlyAtHighRiskTest(WorldCase):
+    def test_only_a_high_risk_relay_starts_at_test_writer(self):
+        """验收 1：`dispatch --relay` 按风险。low、normal 起接力时不带 `--start test-writer`、不打印「先写测试」，
+        写代码的人当场起；high 照旧带 `--start test-writer`、打印高风险那一行，写代码的人留给接力。"""
+        for risk in ("low", "normal"):
+            world = DispatchWorld(self)
+            code, text = world.dispatch(risk)
+            with self.subTest(风险=risk, 看="接力从哪一步起"):
+                self.assertEqual(code, 0, text)
+                starts = option_values(self.the_relay(world, text), "--start")
+                self.assertNotIn("test-writer", starts, f"{risk} 风险不先派测试写手；输出：{text!r}")
+                self.assertNotIn("queued-implement", starts, "有空位，不该排队")
+            with self.subTest(风险=risk, 看="不打印「先写测试」"):
+                self.assertEqual(lines_starting(text, TESTS_FIRST_WORDS), [])
+                self.assertNotIn(HIGH_RISK_LINE, text)
+            with self.subTest(风险=risk, 看="写代码的人当场起"):
+                self.assertEqual(sorted(world.opened_tabs()), sorted([WORKER, RELAY_TAB]), f"输出：{text!r}")
+                self.assertEqual(world.started(), [(WORKER, world.pane_of(WORKER))], "要起在它自己的新窗口里")
+                self.assertEqual(world.prompted(), [(WORKER, PROMPT)])
+                self.assertEqual(len(lines_starting(text, f"started: name={WORKER} ")), 1, text)
+
+        # 保持（不变式）：高风险单先派测试写手。
+        with self.subTest(风险="high（保持）"):
+            world = DispatchWorld(self)
+            code, text = world.dispatch("high")
+            self.assertEqual(code, 0, text)
+            self.assertEqual(option_values(self.the_relay(world, text), "--start"), ["test-writer"])
+            self.assertIn(HIGH_RISK_LINE, text)
+            self.assertEqual(world.started(), [], "高风险单写代码的人由接力在测试就位后派，不在这里起")
+            self.assertEqual(world.opened_tabs(), [RELAY_TAB])
+
+    def test_no_tests_first_is_only_noted_below_high_risk_and_refused_at_high(self):
+        """验收 2：`--risk normal --no-tests-first "<理由>"` 照常派出、退出码 0、打出 `note:` 行、`decisions.md`
+        不多行（low 一样）；`--risk high --no-tests-first "<理由>"` 仍是 `refused:`、退出码 3。"""
+        for risk in ("low", "normal"):
+            world = DispatchWorld(self)
+            code, text = world.dispatch(risk, "--no-tests-first", NO_TESTS_REASON)
+            with self.subTest(风险=risk, 看="照常派出（保持）"):
+                self.assertEqual(code, 0, text)
+                self.assertEqual(lines_starting(text, "refused:"), [])
+                self.assertEqual(sorted(world.opened_tabs()), sorted([WORKER, RELAY_TAB]), f"输出：{text!r}")
+                self.assertEqual(world.started(), [(WORKER, world.pane_of(WORKER))])
+                self.assertNotIn("test-writer", option_values(self.the_relay(world, text), "--start"))
+            with self.subTest(风险=risk, 看="打出 note: 行"):
+                self.assertTrue(lines_starting(text, "note:"),
+                                f"这个开关对 {risk} 风险是多余的，要打一行 note: 说明；输出：{text!r}")
+            with self.subTest(风险=risk, 看="decisions.md 不多行"):
+                self.assertEqual(world.decisions(), DECISIONS)
+
+        # 保持（不变式）：高风险单拒绝 --no-tests-first，什么都不起、不记。
+        with self.subTest(风险="high（保持）"):
+            world = DispatchWorld(self)
+            code, text = world.dispatch("high", "--no-tests-first", NO_TESTS_REASON)
+            self.assertEqual(code, 3, text)
+            self.assertEqual(len(lines_starting(text, "refused:")), 1, text)
+            self.assert_nothing_started(world, text)
+            self.assertEqual(world.decisions(), DECISIONS)
+
+    def test_a_relay_below_high_risk_may_run_in_a_pane_the_lead_gives(self):
+        """验收 3：普通风险的 `--relay` 带 `--name`/`--pane`（不带 `--new-tab`）不再被
+        「先写测试的 --relay 要用 --new-tab」拒绝（low 一样）；高风险先写测试，照旧要 `--new-tab`。"""
+        for risk in ("low", "normal"):
+            with self.subTest(风险=risk):
+                world = DispatchWorld(self)
+                code, text = world.dispatch(risk, new_tab=False)
+                self.assertEqual(lines_starting(text, "refused:"), [])
+                self.assertEqual(code, 0, text)
+                self.assertEqual(world.started(), [(WORKER, OWN_PANE)], "写代码的人要起在领队给的窗格里")
+                self.assertEqual(world.prompted(), [(WORKER, PROMPT)])
+                self.assertEqual(world.opened_tabs(), [RELAY_TAB], "只给接力开窗口")
+                self.assertNotIn("test-writer", option_values(self.the_relay(world, text), "--start"))
+
+        with self.subTest(风险="high（保持）"):
+            world = DispatchWorld(self)
+            code, text = world.dispatch("high", new_tab=False)
+            self.assertEqual(code, 3, text)
+            refused = lines_starting(text, "refused:")
+            self.assertEqual(len(refused), 1, text)
+            self.assertIn("--new-tab", refused[0])
+            self.assert_nothing_started(world, text)
+
+    def test_a_full_machine_queues_the_implementer_below_high_risk(self):
+        """验收 4：普通风险、全机已满时打 `queued: capacity …`，接力以 `--start queued-implement` 起，退出码 0
+        （和今天带 `--no-tests-first` 时一样；low 一样）。不变式：全机上限和排队照常算；高风险的流程不变。"""
+        rows = (
+            ("low", "low", ()),
+            ("normal", "normal", ()),
+            ("normal，带 --no-tests-first（保持）", "normal", ("--no-tests-first", NO_TESTS_REASON)),
+        )
+        for label, risk, extra in rows:
+            with self.subTest(风险=label):
+                world = DispatchWorld(self, full=True)
+                code, text = world.dispatch(risk, *extra)
+                self.assertEqual(code, 0, text)
+                self.assertEqual(len(lines_starting(text, "queued: capacity ")), 1,
+                                 f"全机已满（{MAX_WORKING}/{MAX_WORKING}），要排队；输出：{text!r}")
+                self.assertEqual(option_values(self.the_relay(world, text), "--start"), ["queued-implement"])
+                self.assertEqual(world.started(), [], "满了不当场起工人，等接力在空出名额后起")
+                self.assertEqual(world.opened_tabs(), [RELAY_TAB])
+
+        # 保持（不变式）：高风险先写测试，这一步不查上限、不排队。
+        with self.subTest(风险="high（保持）"):
+            world = DispatchWorld(self, full=True)
+            code, text = world.dispatch("high")
+            self.assertEqual(code, 0, text)
+            self.assertEqual(lines_starting(text, "queued:"), [])
+            self.assertEqual(option_values(self.the_relay(world, text), "--start"), ["test-writer"])
+            self.assertIn(HIGH_RISK_LINE, text)
+            self.assertEqual(world.started(), [])
+
+
+# 验收 6 的那条命令查的四种旧说法，和今天还带着它们的五处：（文件, 旧说法）。
+OLD_WORDINGS = ("every risk level", "每张单先写红测试", "Every ticket starts at test-writer", "at every risk")
+OLD_WORDING_SITES = (
+    ("skills/lead/DELIVERY.md", "at every risk"),
+    ("skills/lead/DISPATCH.md", "每张单先写红测试"),
+    ("skills/lead/DISPATCH.md", "every risk level"),
+    ("skills/lead/scripts/go.py", "Every ticket starts at test-writer"),
+    ("skills/lead/scripts/roles.py", "at every risk"),
+)
+
+
+class OldWordingTest(unittest.TestCase):
+    maxDiff = None
+
+    def hits(self, wordings, path):
+        """`git grep -n -i` 在受版本控制的文件里找这几种说法（不分大小写、按原文不按正则），返回命中的行。"""
+        patterns = [part for wording in wordings for part in ("-e", wording)]
+        done = run(["git", "grep", "-n", "-i", "-F", *patterns, "--", path], cwd=ROOT)
+        if done.code not in (0, 1):
+            self.fail(f"git grep 没跑成（退出码 {done.code}）：{done.err.strip()}")
+        return done.out.splitlines()
+
+    def test_the_lead_skill_no_longer_says_every_ticket_gets_tests_first(self):
+        """验收 6：`git grep -n -i 'every risk level\\|每张单先写红测试\\|Every ticket starts at test-writer\\|at every risk'
+        -- skills/lead` 没有命中。今天有旧说法的五处各一行，最后一行是整个目录。"""
+        for path, wording in OLD_WORDING_SITES:
+            with self.subTest(文件=path, 旧说法=wording):
+                self.assertEqual(self.hits([wording], path), [])
+        with self.subTest(文件="skills/lead 整个目录"):
+            self.assertEqual(self.hits(OLD_WORDINGS, "skills/lead"), [])
 
 
 if __name__ == "__main__":

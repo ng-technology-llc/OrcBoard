@@ -3868,8 +3868,12 @@ def check_agy_model_available(requested_model: str) -> tuple[bool, list[str], st
 
 
 def tests_first(options: argparse.Namespace) -> bool:
-    """A relay starts at test-writer at every risk level, unless --no-tests-first says the ticket changes no behavior (#1823)."""
-    return bool(getattr(options, "relay", False)) and getattr(options, "no_tests_first", None) is None
+    """A relay starts at test-writer only for high risk (#46)."""
+    return (
+        bool(getattr(options, "relay", False))
+        and getattr(options, "risk", None) == "high"
+        and getattr(options, "no_tests_first", None) is None
+    )
 
 
 def capacity_gate(
@@ -4000,39 +4004,7 @@ def dispatch_worker(
             f"- {stamped} #{options.issue} 跳过闸派出：{gate_state['skip_gate'].strip()}；闸：{gate_state['gate_first']}",
         )
         print(f"gate-skipped: #{options.issue}")
-    reason = getattr(options, "no_tests_first", None)
-    if code == 0 and reason is not None and getattr(options, "relay", False):
-        record_no_tests_first(options, reason.strip())
     return code
-
-
-def record_no_tests_first(options: argparse.Namespace, reason: str) -> None:
-    """Keep why a ticket skipped test-writer: a line in decisions.md and the dispatch record, never relay state (#1823)."""
-    coord_dir = getattr(options, "coord_dir", None)
-    if coord_dir is None:
-        coord_dir = coordinator_directory(current_checkout())
-    coord_dir = Path(coord_dir)
-    now = datetime.now().astimezone()
-    stamped = now.strftime("%Y-%m-%d %H:%M %Z").strip()
-    try:
-        append_decision(coord_dir, f"- {stamped} #{options.issue} 不先写测试派出：{reason}")
-        path = coord_dir / f"dispatch-{options.issue}.json"
-        data: dict[str, Any] = {}
-        if path.is_file():
-            try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                loaded = None
-            if isinstance(loaded, dict):
-                data = loaded
-        data["issue"] = int(options.issue)
-        data["no_tests_first"] = {
-            "reason": reason,
-            "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
-        write_relay_state_file(path, data)
-    except OSError as error:
-        print(f"warning: --no-tests-first 理由未写入: {error}", file=sys.stderr)
 
 
 def _dispatch_worker_impl(
@@ -4126,10 +4098,7 @@ def _dispatch_worker_impl(
             print("refused: 高风险单不许 --no-tests-first，一律先写测试")
             return 3
     if tests_first(options) and not getattr(options, "new_tab", False):
-        print(
-            "refused: 先写测试的 --relay 要用 --new-tab（不带 --name/--pane）；"
-            "不改行为的单加 --no-tests-first \"<理由>\""
-        )
+        print("refused: 高风险先写测试的 --relay 要用 --new-tab（不带 --name/--pane）")
         return 3
 
     if getattr(options, "relay", False):
@@ -4563,10 +4532,7 @@ def _dispatch_worker_impl(
         if lock:
             release_pool_lock(pool_script, lock)
             lock = None
-        if options.risk == "high":
-            print("高风险：实现者由 relay 在测试就位后派出")
-        else:
-            print("先写测试：实现者由 relay 在测试就位后派出")
+        print("高风险：实现者由 relay 在测试就位后派出")
         return launch_relay_for_worker(options, agent_id, account, model, impl_effort=effort_used)
 
     if queued_note:
@@ -5002,6 +4968,8 @@ def launch_relay_for_worker(
     if code != 0:
         print(f"failed: {err}")
         return code
+    if getattr(options, "no_tests_first", None) is not None and options.risk != "high":
+        print("note: 低、普通风险本来不先写测试")
     print(f"relay: {relay_info['pane_id']}")
     return 0
 
@@ -6697,8 +6665,8 @@ def parser() -> argparse.ArgumentParser:
         default=None,
         metavar="REASON",
         help=(
-            "with --relay, for a ticket that changes no behavior only: start the implementer without "
-            "test-writer; refused for high risk; the reason goes to decisions.md and dispatch-<N>.json"
+            "with --relay, redundant for low/normal risk (prints a note, no longer recorded); "
+            "refused for high risk"
         ),
     )
     dispatch.add_argument(
