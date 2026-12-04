@@ -366,6 +366,10 @@ PYEOF
   esac
 fi
 
+if [ -f "tools/check_layers.py" ]; then
+  "$PYTHON" -I tools/check_layers.py
+fi
+
 if [ "$PY_SCOPE" = "lead" ] && [ "$SKIP_PYTHON_UNITTEST" != "yes" ]; then
   # 只改了领队技能：到这里为止，只剩 check_copy（#1359）。
   if [ -f "tools/check_copy.py" ]; then
@@ -377,10 +381,6 @@ fi
 
 if [ -f "tools/check_patch_targets.py" ]; then
   "$PYTHON" -I tools/check_patch_targets.py
-fi
-
-if [ -f "tools/check_layers.py" ]; then
-  "$PYTHON" -I tools/check_layers.py
 fi
 
 if [ -f "tools/check_move.py" ] && [ -d "tools/move_allow" ]; then

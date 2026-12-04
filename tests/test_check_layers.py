@@ -1,12 +1,14 @@
-"""分层检查（tools/check_layers.py）与快检触发判定（tools/check_fast_runner.py）的测试（#119）。
+"""分层检查（tools/check_layers.py）与快检触发判定（tools/check_fast_runner.py）的测试（#119、#120）。
 
 覆盖：
-- 真检出通过并输出基线总数（12 条、10 个文件）；
+- 真检出通过并输出基线总数（42 条、31 个文件）与底座外 herdr/gh 总数；
 - 新增越界、基线放行、过期基线报错；
 - 分文件基线的四种红（来源不符、源文件不存在、空基线文件、旧基线文件还在）与缺清零报错；
 - orc/ 登记为 orc.base（含 _ 开头文件与 __init__.py）、同层只放行 orc.base -> common、上层可用 orc.base、orc/ 下未登记文件报错；
-- 八个旧包保持跳过 _ 开头文件；
+- 八个旧包保持跳过 _ 开头文件（跨层/禁用调用仍跳过，herdr/gh 起法照扫）；
 - orc.base._* 私有模块在 orc/base/ 外导入报错（含领队脚本、orcboard、web/），领队脚本与 orcboard 不查层号；
+- herdr 只许在 orc/base/ 下起、gh 只许在 orc/base/github.py 里起，按文件次数进基线（增减和缺次数都红）；
+- tools/check.sh 在只改领队技能提前结束之前调用 tools/check_layers.py；
 - check_fast_runner.layers_check_needed 覆盖新旧触发路径，且只改基线文件时快检真的跑分层检查。
 """
 
@@ -36,7 +38,7 @@ def load_check_fast_runner():
 
 
 class RealCheckoutTest(unittest.TestCase):
-    """第一条：在真检出根下运行 tools/check_layers.py，确认现有代码与 12 条基线全部通过。"""
+    """第一条：在真检出根下运行 tools/check_layers.py，确认现有代码与 42 条基线全部通过。"""
 
     def test_real_checkout_passes_with_expected_baseline_summary(self):
         res = subprocess.run(
@@ -52,9 +54,13 @@ class RealCheckoutTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"真检出应当通过\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}")
         lines = res.stdout.splitlines()
         self.assertEqual(
-            lines[-2:],
-            ["check_layers: baseline 12 entries in 10 files", "check_layers: OK"],
-            f"最后两行应当给出基线总数与 OK，实际：\n{res.stdout}",
+            lines[-3:],
+            [
+                "check_layers: baseline 42 entries in 31 files",
+                "check_layers: starts outside the base: herdr 90, gh 93",
+                "check_layers: OK",
+            ],
+            f"最后三行应当给出基线总数、底座外起法总数与 OK，实际：\n{res.stdout}",
         )
 
 
@@ -102,8 +108,12 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         self.assertEqual(rc, 1, combined)
         self.assertIn("domain/x.py:1: domain layer forbidden import 'subprocess'", combined)
         self.assertEqual(
-            err.splitlines()[-2:],
-            ["check_layers: baseline 0 entries in 0 files", "check_layers: FAILED"],
+            err.splitlines()[-3:],
+            [
+                "check_layers: baseline 0 entries in 0 files",
+                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: FAILED",
+            ],
         )
 
     def test_violation_covered_by_per_file_baseline_passes(self):
@@ -117,8 +127,12 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(
-            out.splitlines()[-2:],
-            ["check_layers: baseline 1 entries in 1 files", "check_layers: OK"],
+            out.splitlines()[-3:],
+            [
+                "check_layers: baseline 1 entries in 1 files",
+                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: OK",
+            ],
         )
 
     def test_stale_baseline_entry_fails_with_delete_hint(self):
@@ -134,8 +148,12 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         self.assertEqual(rc, 1, combined)
         self.assertIn("domain/x.py -> subprocess：已修好，请删掉这一行", combined)
         self.assertEqual(
-            err.splitlines()[-2:],
-            ["check_layers: baseline 1 entries in 1 files", "check_layers: FAILED"],
+            err.splitlines()[-3:],
+            [
+                "check_layers: baseline 1 entries in 1 files",
+                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: FAILED",
+            ],
         )
 
     def test_four_new_baseline_errors(self):
@@ -342,9 +360,191 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(
-            out.splitlines()[-2:],
-            ["check_layers: baseline 1 entries in 1 files", "check_layers: OK"],
+            out.splitlines()[-3:],
+            [
+                "check_layers: baseline 1 entries in 1 files",
+                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: OK",
+            ],
         )
+
+    def test_starts_outside_base_unbaselined_fails(self):
+        repo = self.make_repo(
+            "starts-unbaselined",
+            {
+                "web/x.py": "import subprocess\nsubprocess.run(['gh', 'api', 'x'])\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("web/x.py: starts gh 1 times outside the base, baseline allows 0 (lines 2)", combined)
+        self.assertIn("check_layers: starts outside the base: herdr 0, gh 1", combined)
+
+    def test_starts_outside_base_matching_baseline_passes(self):
+        repo = self.make_repo(
+            "starts-baselined-match",
+            {
+                "web/x.py": "import subprocess\nsubprocess.run(['gh', 'api', 'x'])\n",
+                "tools/layers_baseline/web/x.py.txt": "web/x.py -> run gh | 次数：1 | 清零：B11b | 测试放行\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: starts outside the base: herdr 0, gh 1", out)
+
+    def test_starts_outside_base_fewer_than_baseline_fails(self):
+        repo = self.make_repo(
+            "starts-baselined-fewer",
+            {
+                "web/x.py": "import subprocess\nsubprocess.run(['gh', 'api', 'x'])\n",
+                "tools/layers_baseline/web/x.py.txt": "web/x.py -> run gh | 次数：2 | 清零：B11b | 测试减数\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("change 次数 to 1", combined)
+
+    def test_starts_outside_base_zero_with_baseline_fails_with_delete_hint(self):
+        repo = self.make_repo(
+            "starts-baselined-zero",
+            {
+                "web/x.py": "VALUE = 1\n",
+                "tools/layers_baseline/web/x.py.txt": "web/x.py -> run gh | 次数：2 | 清零：B11b | 测试清零\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("web/x.py -> run gh: baseline says 2, now 0", combined)
+        self.assertIn("delete", combined)
+
+    def test_starts_baseline_missing_count_fails(self):
+        repo = self.make_repo(
+            "starts-missing-count",
+            {
+                "web/x.py": "import subprocess\nsubprocess.run(['gh', 'api', 'x'])\n",
+                "tools/layers_baseline/web/x.py.txt": "web/x.py -> run gh | 清零：B11b | 缺次数\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("次数：", out + err)
+
+    def test_herdr_allowed_in_orc_base_underscore_file(self):
+        repo = self.make_repo(
+            "orc-base-herdr-allowed",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/_impl.py": "CMD = ['herdr', 'pane', 'list']\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
+
+    def test_gh_in_orc_base_other_file_fails(self):
+        repo = self.make_repo(
+            "orc-base-other-gh-fails",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/_impl.py": "CMD = ['gh', 'api']\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("orc/base/_impl.py: starts gh 1 times outside the base", combined)
+
+    def test_gh_allowed_in_orc_base_github_py(self):
+        repo = self.make_repo(
+            "orc-base-github-allowed",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/github.py": "def run(*args):\n    return ['gh', *args]\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
+
+    def test_for_loop_comprehension_single_tuple_and_strings_not_counted(self):
+        repo = self.make_repo(
+            "non-starts-ignored",
+            {
+                "web/x.py": (
+                    "needles = ('gh',)\n"
+                    "for name in ('gh', 'git'):\n"
+                    "    pass\n"
+                    "items = [name for name in ('herdr', 'gh')]\n"
+                    "text = 'gh api and herdr pane list'\n"
+                    "concat = ['gh'] + items\n"
+                ),
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
+
+    def test_which_herdr_and_direct_which_gh_are_counted(self):
+        repo = self.make_repo(
+            "which-counted",
+            {
+                "web/x.py": "import shutil\nshutil.which('herdr')\n",
+                "web/y.py": "from shutil import which\nwhich('gh')\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("web/x.py: starts herdr 1 times outside the base", combined)
+        self.assertIn("web/y.py: starts gh 1 times outside the base", combined)
+        self.assertIn("check_layers: starts outside the base: herdr 1, gh 1", combined)
+
+    def test_lead_scripts_and_orcboard_starts_are_checked(self):
+        repo = self.make_repo(
+            "lead-and-orcboard-starts",
+            {
+                "skills/lead/scripts/demo.py": "CMD = ['herdr', 'tab', 'list']\n",
+                "orcboard": "CMD = ['herdr', 'tab', 'list']\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("skills/lead/scripts/demo.py: starts herdr 1 times outside the base", combined)
+        self.assertIn("orcboard: starts herdr 1 times outside the base", combined)
+        self.assertIn("check_layers: starts outside the base: herdr 2, gh 0", combined)
+
+    def test_eight_legacy_packages_underscore_files_scan_starts(self):
+        repo = self.make_repo(
+            "legacy-underscore-starts",
+            {
+                "domain/_helper.py": "CMD = ['gh', 'api']\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("domain/_helper.py: starts gh 1 times outside the base", combined)
+
+    def test_tests_tools_ui_docs_are_not_scanned_for_starts(self):
+        repo = self.make_repo(
+            "non-product-dirs-ignored",
+            {
+                "tests/test_x.py": "CMD = ['gh', 'api']\n",
+                "tools/x.py": "CMD = ['gh', 'api']\n",
+                "ui/x.py": "CMD = ['gh', 'api']\n",
+                "docs/x.py": "CMD = ['gh', 'api']\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
 
 
 class FastRunnerLayersNeededTest(unittest.TestCase):
@@ -394,6 +594,22 @@ class FastRunnerLayersNeededTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 1, out.getvalue() + err.getvalue())
         self.assertEqual(len(calls), 1)
         self.assertIn("check-fast: FAIL check_layers", err.getvalue())
+
+
+class CheckShLayersOrderTest(unittest.TestCase):
+    """第 7 条：tools/check.sh 在只改领队技能提前结束之前调用 tools/check_layers.py。"""
+
+    def test_check_layers_runs_before_lead_early_exit(self):
+        lines = (ROOT / "tools" / "check.sh").read_text(encoding="utf-8").splitlines()
+        layers_lines = [idx for idx, line in enumerate(lines, 1) if "tools/check_layers.py" in line]
+        lead_exit_lines = [idx for idx, line in enumerate(lines, 1) if "只改了领队技能" in line and "echo" in line]
+        self.assertTrue(layers_lines, "tools/check.sh 里找不到 tools/check_layers.py")
+        self.assertTrue(lead_exit_lines, "tools/check.sh 里找不到 只改了领队技能 的 echo 行")
+        self.assertLess(
+            layers_lines[0],
+            lead_exit_lines[0],
+            f"tools/check_layers.py（第 {layers_lines[0]} 行）必须排在 只改了领队技能 echo（第 {lead_exit_lines[0]} 行）之前",
+        )
 
 
 if __name__ == "__main__":
