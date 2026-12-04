@@ -253,9 +253,6 @@ class AuditCleanupCase(unittest.TestCase):
 
     # ------------------------------------------------------------------ 1. 盘点
 
-    # 等 #97：假 herdr 改对之前，没有 AI 的窗格带着 `agent` 键，盘点认不出它，`orc-x9` 那一行出不来。#97 合入后
-    # 这里会变成「意外通过」，整轮判红，那时去掉这个标记。
-    @unittest.expectedFailure
     def test_audit_prints_fixed_lines_for_fixed_world(self):
         self.world()
         expected = self.expected_audit(AUDIT_LINES)
@@ -320,9 +317,6 @@ class AuditCleanupCase(unittest.TestCase):
         self.assertEqual(len(x9), 1, lines)
         self.assertIn("foreground-process", x9[0])
 
-    # 等 #97：假 herdr 改对之前，没有 AI 的窗格带着 `agent` 键，盘点认不出它，`orc-x9` 那一行出不来。#97 合入后
-    # 这里会变成「意外通过」，整轮判红，那时去掉这个标记。
-    @unittest.expectedFailure
     def test_audit_reclaims_an_agentless_tab_with_only_a_shell(self):
         self.world(x9_foreground="shell")
 
