@@ -54,6 +54,8 @@ if _SCRIPT_DIR not in sys.path:
 import _product  # noqa: E402
 from orc.base.procs import SHELL_NAMES, WORKER_PROCESS_NAMES, is_worker_name, is_worker_process, worker_name  # noqa: E402,F401  转引用，B22 删
 from orc.base.projects import CHARTER_PREFIX_RE, charter_prefix, charter_prefixes, coord_dir_for, find_main_checkout, find_repo, split_worktree_path, workspace_repos  # noqa: E402,F401  转引用，B22 删
+from orc.base import github, terminal  # noqa: E402
+from orc.base.procs import process_info_dict  # noqa: E402
 import owed  # noqa: E402
 
 GH_TIMEOUT_SECONDS = 60
@@ -173,6 +175,7 @@ class Decision:
     issue_evidence: str | None = None
 
 
+# 收不带 "gh" 的参数列表与 cwd，返回 subprocess.CompletedProcess[str]。
 Gh = Callable[..., "subprocess.CompletedProcess[str]"]
 
 _lock = threading.Lock()
@@ -353,7 +356,7 @@ def _judge(
             return Verdict(False, "relay-pending", (), "relay")
 
     # Rule 2: without a relay file (or under --self exemption), the issue and its issue-<n> PRs decide.
-    issue_res = _call(run, ["gh", "issue", "view", issue, "--json", "state,url"], repo)
+    issue_res = _call(run, ["issue", "view", issue, "--json", "state,url"], repo)
     if issue_res is None:
         return Verdict(None, "issue-state-unavailable", (), "unknown")
     if issue_res.returncode != 0:
@@ -380,7 +383,7 @@ def _judge(
     if not prs and is_self and relay_data:
         pr_num = relay_data.get("pr")
         if pr_num and not isinstance(pr_num, bool):
-            pr_res = _call(run, ["gh", "pr", "view", str(pr_num), "--json", "state,mergedAt,headRefOid"], repo)
+            pr_res = _call(run, ["pr", "view", str(pr_num), "--json", "state,mergedAt,headRefOid"], repo)
             if pr_res is not None and pr_res.returncode == 0:
                 item = _json_object(pr_res.stdout)
                 if item:
@@ -400,7 +403,7 @@ def _judge(
 
 
 def _judge_pr_number(number: str, repo: Path, run: Gh) -> Verdict:
-    res = _call(run, ["gh", "pr", "view", number, "--json", "state,mergedAt,headRefOid"], repo)
+    res = _call(run, ["pr", "view", number, "--json", "state,mergedAt,headRefOid"], repo)
     if res is None:
         return Verdict(None, "pr-state-unavailable", (), "unknown")
     if res.returncode != 0:
@@ -431,7 +434,7 @@ def _relay_heads(issue: str, repo: Path, data: dict, run: Gh) -> list[str] | Non
             return heads
     pr = data.get("pr")
     if isinstance(pr, (int, str)) and not isinstance(pr, bool) and str(pr).isdigit():
-        res = _call(run, ["gh", "pr", "view", str(pr), "--json", "state,mergedAt,headRefOid"], repo)
+        res = _call(run, ["pr", "view", str(pr), "--json", "state,mergedAt,headRefOid"], repo)
         if res is not None and res.returncode == 0:
             item = _json_object(res.stdout)
             if item is not None and _is_merged(item):
@@ -447,7 +450,7 @@ def _relay_heads(issue: str, repo: Path, data: dict, run: Gh) -> list[str] | Non
 def _query_branch_prs(issue: str, repo: Path, run: Gh) -> list[dict] | None:
     res = _call(
         run,
-        ["gh", "pr", "list", "--head", f"issue-{issue}", "--state", "all", "--json", "state,mergedAt,headRefOid"],
+        ["pr", "list", "--head", f"issue-{issue}", "--state", "all", "--json", "state,mergedAt,headRefOid"],
         repo,
     )
     if res is None or res.returncode != 0:
@@ -518,19 +521,13 @@ def _pid_alive(pid: int) -> bool:
 def _call(run: Gh, argv: list[str], repo: Path) -> subprocess.CompletedProcess | None:
     try:
         return run(argv, cwd=repo)
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    except (OSError, subprocess.TimeoutExpired, ValueError, github.GitHubError):
         return None
 
 
 def _run_gh(argv: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        argv,
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        timeout=GH_TIMEOUT_SECONDS,
-        check=False,
-    )
+    res = github.call(argv, cwd=cwd, timeout=GH_TIMEOUT_SECONDS)
+    return subprocess.CompletedProcess(["gh"] + list(res.argv), res.returncode, res.stdout, res.stderr)
 
 
 def _resolved(path: Path) -> str:
@@ -1825,7 +1822,7 @@ def issue_comments(issue: str, repo: Path, gh: Gh | None = None) -> list[dict] |
 
 
 def _query_comments(issue: str, repo: Path, run: Gh) -> list[dict] | None:
-    res = _call(run, ["gh", "issue", "view", issue, "--json", "comments"], repo)
+    res = _call(run, ["issue", "view", issue, "--json", "comments"], repo)
     if res is None or res.returncode != 0:
         return None
     data = _json_object(res.stdout)
@@ -1863,7 +1860,7 @@ def pane_started_at(pane_id: str) -> datetime | None:
     every agent after a Herdr restart) starts later than its conclusion; rule 6a
     then goes by a reading a restart does not move (#2391, _steady_started_at).
     """
-    pinfo = _herdr_process_info(pane_id)
+    pinfo = pane_process_info(pane_id)
     if pinfo is None:
         return None
     pid = next((_pid(proc.get("pid")) for proc in non_shell_foreground(pinfo) if _pid(proc.get("pid")) is not None), None)
@@ -1874,30 +1871,15 @@ def pane_started_at(pane_id: str) -> datetime | None:
     return pid_started_at(pid)
 
 
-def _herdr_process_info(pane_id: str) -> dict | None:
-    return pane_round_memo(("info", pane_id), lambda: _read_herdr_process_info(pane_id))
+def pane_process_info(pane_id: str) -> dict | None:
+    return pane_round_memo(("info", pane_id), lambda: read_pane_process_info(pane_id))
 
 
-def _read_herdr_process_info(pane_id: str) -> dict | None:
+def read_pane_process_info(pane_id: str) -> dict | None:
     try:
-        res = subprocess.run(
-            ["herdr", "pane", "process-info", "--pane", pane_id],
-            capture_output=True,
-            text=True,
-            timeout=PANE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        return process_info_dict(terminal.processes(pane_id))
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    data = _json_object(res.stdout)
-    if data is None:
-        return None
-    result = data.get("result")
-    if isinstance(result, dict):
-        data = result.get("process_info", result)
-    return data if isinstance(data, dict) else None
 
 
 def _conclusion_delivered(
@@ -1991,29 +1973,7 @@ def _herdr_agent_session(agent_name: str) -> str | None:
 
 
 def _read_herdr_agent_session(agent_name: str) -> str | None:
-    try:
-        res = subprocess.run(
-            ["herdr", "agent", "get", agent_name],
-            capture_output=True,
-            text=True,
-            timeout=PANE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if res.returncode != 0:
-        return None
-    data = _json_object(res.stdout)
-    if data is None:
-        return None
-    result = data.get("result")
-    agent = (result if isinstance(result, dict) else data).get("agent")
-    if not isinstance(agent, dict):
-        return None
-    session = agent.get("agent_session")
-    if isinstance(session, dict):
-        session = session.get("value")
-    return str(session).strip() if isinstance(session, str) and session.strip() else None
+    return owed.herdr_agent_session(agent_name)
 
 
 def _dispatched_at(agent_name: str, issue: str, coord_dir: Path | None) -> datetime | None:

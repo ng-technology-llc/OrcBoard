@@ -29,7 +29,7 @@ from reclaim import (  # noqa: E402
     RUNNING_EVIDENCE,
     SHELL_NAMES,
     WORKER_SUFFIX,
-    pane_round_memo,
+    pane_process_info,
     pane_roots_round,
     Decision,
     ProcessGroup,
@@ -1692,22 +1692,7 @@ def get_herdr_panes(workspace_id: str | None = None) -> list[dict]:
 
 def get_pane_process_info(pane_id: str) -> dict | None:
     """One pane's process info; shared across the run's round (#1580)."""
-    return pane_round_memo(("info", pane_id), lambda: _read_pane_process_info(pane_id))
-
-
-def _read_pane_process_info(pane_id: str) -> dict | None:
-    res = run_cmd(["herdr", "pane", "process-info", "--pane", pane_id])
-    if res.returncode != 0:
-        return None
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("process_info", data["result"])
-        return data.get("process_info", data)
-    return None
+    return pane_process_info(pane_id)
 
 
 def get_tab_workspace(tab: dict) -> str:
