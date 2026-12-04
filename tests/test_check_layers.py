@@ -1,7 +1,7 @@
 """分层检查（tools/check_layers.py）与快检触发判定（tools/check_fast_runner.py）的测试（#119、#120）。
 
 覆盖：
-- 真检出通过并输出基线总数（42 条、31 个文件）与底座外 herdr/gh 总数；
+- 真检出通过并输出基线总数与底座外 herdr/gh 总数；
 - 新增越界、基线放行、过期基线报错；
 - 分文件基线的四种红（来源不符、源文件不存在、空基线文件、旧基线文件还在）与缺清零报错；
 - orc/ 登记为 orc.base（含 _ 开头文件与 __init__.py）、同层只放行 orc.base -> common、上层可用 orc.base、orc/ 下未登记文件报错；
@@ -15,6 +15,7 @@
 
 import importlib.util
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,11 @@ CHECK_LAYERS = ROOT / "tools" / "check_layers.py"
 CHECK_FAST_RUNNER = ROOT / "tools" / "check_fast_runner.py"
 TIMEOUT = 60
 
+# #120 合入时底座外起法总数上限；只往下调、不往上调，后面的改动不用跟着改它。
+# 测试只保证总数不超过它，不保证总数一路变小（单调变小由评审看基线文件的改动守着）。
+MAX_OUTSIDE_HERDR_STARTS = 90
+MAX_OUTSIDE_GH_STARTS = 93
+
 
 def load_check_fast_runner():
     """照 test_contract_sync_checks.py 用 spec_from_file_location 载入快检脚本。"""
@@ -39,7 +45,7 @@ def load_check_fast_runner():
 
 
 class RealCheckoutTest(unittest.TestCase):
-    """第一条：在真检出根下运行 tools/check_layers.py，确认现有代码与 42 条基线全部通过。"""
+    """第一条：在真检出根下运行 tools/check_layers.py，确认现有代码与基线全部通过。"""
 
     def test_real_checkout_passes_with_expected_baseline_summary(self):
         res = subprocess.run(
@@ -54,14 +60,40 @@ class RealCheckoutTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, f"真检出应当通过\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}")
         lines = res.stdout.splitlines()
-        self.assertEqual(
-            lines[-3:],
-            [
-                "check_layers: baseline 42 entries in 31 files",
-                "check_layers: starts outside the base: herdr 90, gh 93",
-                "check_layers: OK",
-            ],
+        self.assertGreaterEqual(
+            len(lines),
+            3,
             f"最后三行应当给出基线总数、底座外起法总数与 OK，实际：\n{res.stdout}",
+        )
+        baseline_line, starts_line, ok_line = lines[-3:]
+        self.assertIsNotNone(
+            re.fullmatch(r"check_layers: baseline \d+ entries in \d+ files", baseline_line),
+            f"第一行汇总应当匹配基线总数格式，实际：{baseline_line!r}\nstdout:\n{res.stdout}",
+        )
+        starts_match = re.fullmatch(
+            r"check_layers: starts outside the base: herdr (\d+), gh (\d+)",
+            starts_line,
+        )
+        self.assertIsNotNone(
+            starts_match,
+            f"第二行汇总应当匹配底座外起法总数格式，实际：{starts_line!r}\nstdout:\n{res.stdout}",
+        )
+        self.assertEqual(
+            ok_line,
+            "check_layers: OK",
+            f"最后一行应当为 check_layers: OK，实际：{ok_line!r}\nstdout:\n{res.stdout}",
+        )
+        herdr_starts = int(starts_match.group(1))
+        gh_starts = int(starts_match.group(2))
+        self.assertLessEqual(
+            herdr_starts,
+            MAX_OUTSIDE_HERDR_STARTS,
+            f"底座外起 herdr 总数 {herdr_starts} 超过上限 {MAX_OUTSIDE_HERDR_STARTS}",
+        )
+        self.assertLessEqual(
+            gh_starts,
+            MAX_OUTSIDE_GH_STARTS,
+            f"底座外起 gh 总数 {gh_starts} 超过上限 {MAX_OUTSIDE_GH_STARTS}",
         )
 
 
