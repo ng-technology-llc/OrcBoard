@@ -167,7 +167,7 @@ class TestDefectRelayTest(unittest.TestCase):
     """接力合入时（`finish_merged`，`relay.py:4087` 记交付统计的同一处）读这张单上工人交活留言里的
     `测试问题：` 行，逐行交给 `stats.py record-test-defect`，在统计里追加 `kind` 为 `test-defect` 的记录。
 
-    接力对象是真的 `relay.Relay`；它跑命令的 `run_cmd` 换成桩：`gh` 读留言时回桩出的留言，`stats.py`
+    接力对象是真的 `relay.Relay`；它跑命令的 `run_cmd` 和 `gh` 换成桩：`gh` 读留言时回桩出的留言，`stats.py`
     照真的跑（`LEAD_STATE_DIR` 指到临时目录），别的命令一律回成功。只断言统计文件里的记录和接力日志。
     """
 
@@ -215,6 +215,7 @@ class TestDefectRelayTest(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         runner.run_cmd = run_cmd
+        runner.gh = lambda args, **_kwargs: run_cmd(["gh", *args])
         return runner
 
     def merge(self, runner, pr):
