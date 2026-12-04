@@ -19,6 +19,8 @@ from typing import Any, Callable, Iterator
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import _product  # noqa: E402
+from orc.base.screen import STATUS_BAR_COUNTDOWN_PATTERN, STATUS_BAR_CTX_PATTERN, STATUS_BAR_RESET_PATTERN, screen_fingerprint  # noqa: E402,F401  转引用，B22 删
 import boardcontract  # noqa: E402
 import capacity  # noqa: E402
 import coordfile  # noqa: E402
@@ -55,12 +57,6 @@ AUTO_RESTART_LIMIT = 2
 AUTO_RESTART_WINDOW_SECONDS = 60 * 60
 TOOL_TIMEOUT_SECONDS = 300
 LOG_TAIL_CHARS = 120
-# Status-bar fields that tick without the conversation changing (issue #658).
-STATUS_BAR_COUNTDOWN_PATTERN = re.compile(
-    r"\bin \d+d \d+h\b|\bin \d+h \d+m\b|\bin \d+[dhms]\b"
-)
-STATUS_BAR_RESET_PATTERN = re.compile(r"\breset(?:s)? at [^()\n]*")
-STATUS_BAR_CTX_PATTERN = re.compile(r"\bctx\b[^\n%]*%")
 # Contract lines already printed by this process (contract-warn / contract-unavailable).
 _CONTRACT_LOG_SEEN: set[str] = set()
 # Quick scan (issue #1022): wakes, merges and red markers are read every quick interval while the
@@ -208,22 +204,6 @@ def extract_issue_num(prefix: str, name: str) -> int | None:
         except ValueError:
             return None
     return None
-
-
-def screen_fingerprint(text: str) -> str:
-    """sha256 of a pane's text with the status-bar countdown, reset and ctx values removed.
-
-    A screen whose only change is the status bar ticking keeps its fingerprint, so an
-    idle worker is not reported again each hour. Screens without those fields hash
-    exactly as the raw text does. watch.py and audit.py both use this one function.
-    """
-    normalized = []
-    for line in text.split("\n"):
-        line = STATUS_BAR_CTX_PATTERN.sub("ctx", line)
-        line = STATUS_BAR_COUNTDOWN_PATTERN.sub("", line)
-        line = STATUS_BAR_RESET_PATTERN.sub("", line)
-        normalized.append(line)
-    return hashlib.sha256("\n".join(normalized).encode("utf-8")).hexdigest()
 
 
 def load_watch_json(coord_dir: str) -> dict[str, Any]:

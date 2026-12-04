@@ -22,11 +22,19 @@ def _unused_port():
 
 
 def _copy_doctor(dest):
-    """只拷贝 `orcboard` 和 `tools/doctor.py` 到临时检出，不碰原检出。"""
+    """拷贝 `orcboard`、`tools/doctor.py` 及入口依赖的 `orc/`、`common/`、`readonly.py` 到临时检出。"""
     dest.mkdir(parents=True, exist_ok=True)
     orcboard_dst = dest / "orcboard"
     shutil.copy2(run.CHECKOUT / "orcboard", orcboard_dst)
     orcboard_dst.chmod(0o755)
+    for pkg in ("orc", "common"):
+        shutil.copytree(
+            run.CHECKOUT / pkg,
+            dest / pkg,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            dirs_exist_ok=True,
+        )
+    shutil.copy2(run.CHECKOUT / "readonly.py", dest / "readonly.py")
     tools_dir = dest / "tools"
     tools_dir.mkdir(exist_ok=True)
     shutil.copy2(run.CHECKOUT / "tools" / "doctor.py", tools_dir / "doctor.py")
@@ -43,7 +51,7 @@ def _init_repo(repo_dir):
     repo_dir.mkdir(parents=True, exist_ok=True)
     _git(repo_dir, "init")
     _copy_doctor(repo_dir)
-    _git(repo_dir, "add", "orcboard", "tools/doctor.py")
+    _git(repo_dir, "add", "orcboard", "tools/doctor.py", "orc", "common", "readonly.py")
     _git(repo_dir, "commit", "-m", "init")
 
 
