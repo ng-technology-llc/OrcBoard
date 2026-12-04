@@ -67,6 +67,11 @@ import time
 from typing import Any, Callable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import _product  # noqa: E402
+from orc.base import github  # noqa: E402
+
 SKILL_DIR = SCRIPT_DIR.parent
 ROLES_SCRIPT = SCRIPT_DIR / "roles.py"
 REQUESTS_SCRIPT = SCRIPT_DIR / "requests.py"
@@ -131,12 +136,11 @@ def load_dispatch(coord_dir: Path) -> dict[str, Any] | None:
 
 def read_issue_body(repo: str, issue: int) -> str | None:
     try:
-        res = subprocess.run(
-            ["gh", "issue", "view", str(issue), "--repo", repo, "--json", "body"],
-            capture_output=True,
-            text=True,
+        res = github.call(
+            ["issue", "view", str(issue), "--repo", repo, "--json", "body"],
+            timeout=None,
         )
-    except OSError:
+    except github.GitHubError:
         return None
     if res.returncode != 0:
         return None
@@ -517,12 +521,11 @@ def read_wait_repo(coord_dir: Path) -> str | None:
 
 def fetch_comments(repo: str, issue: int) -> list[Any] | None:
     try:
-        res = subprocess.run(
-            ["gh", "issue", "view", str(issue), "--repo", repo, "--json", "comments"],
-            capture_output=True,
-            text=True,
+        res = github.call(
+            ["issue", "view", str(issue), "--repo", repo, "--json", "comments"],
+            timeout=None,
         )
-    except OSError:
+    except github.GitHubError:
         return None
     if res.returncode != 0:
         return None
@@ -543,12 +546,11 @@ def issue_is_closed(repo: str | None, issue: int) -> bool:
     if repo is None:
         return False
     try:
-        res = subprocess.run(
-            ["gh", "api", f"repos/{repo}/issues/{issue}", "--jq", ".state"],
-            capture_output=True,
-            text=True,
+        res = github.call(
+            ["api", f"repos/{repo}/issues/{issue}", "--jq", ".state"],
+            timeout=None,
         )
-    except OSError:
+    except github.GitHubError:
         return False
     return res.returncode == 0 and res.stdout.strip() == "closed"
 
