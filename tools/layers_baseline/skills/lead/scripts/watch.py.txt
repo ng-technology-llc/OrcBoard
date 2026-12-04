@@ -1,0 +1,2 @@
+skills/lead/scripts/watch.py -> run herdr | 次数：2 | 清零：B17a | 巡看检查代理列表与读窗格起 herdr
+skills/lead/scripts/watch.py -> run gh | 次数：3 | 清零：B17a | 巡看查询议题与合并请求状态起 gh
