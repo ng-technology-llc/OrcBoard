@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/commands/term-list.schema.json",
+  "title": "orcboard term list",
+  "description": "orcboard term list --json 的标准输出格式。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "ok",
+    "terms"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "命令执行成功"
+    },
+    "terms": {
+      "type": "array",
+      "description": "终端状态快照列表",
+      "items": {
+        "$ref": "#/$defs/term"
+      }
+    }
+  },
+  "$defs": {
+    "term": {
+      "type": "object",
+      "required": [
+        "ref",
+        "name",
+        "project",
+        "cwd",
+        "pane_cwd",
+        "status",
+        "kind",
+        "session_id",
+        "completion_seq",
+        "focused",
+        "title",
+        "machine",
+        "group",
+        "group_name",
+        "group_size"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pane_cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "working",
+            "done",
+            "blocked",
+            "unknown"
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completion_seq": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "group_name": {
+          "type": "string"
+        },
+        "group_size": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}
