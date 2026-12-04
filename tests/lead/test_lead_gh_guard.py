@@ -517,6 +517,11 @@ SECRET_HEADER = "密钥扫描拦下"
 PRIVACY_HEADER = "隐私扫描拦下"
 # gitleaks 默认规则里认「键和值在一起」的那条，评审回执的那一行也是被它认成密钥的。
 GENERIC_RULE = "generic-api-key"
+# gitleaks 默认规则里认私钥块的那条：从块的头一行到尾一行整段对上才算，报在头一行。
+PRIVATE_KEY_RULE = "private-key"
+# 这一次要发的全部文字最多这么多字节（按 UTF-8）：固定版本的 gitleaks 一块最多读这么多，不超过的整份一块查；
+# 超过的直接拒发，叫人拆开发。
+TEXT_LIMIT = 100_000
 # 真 gitleaks 自己的输出里才有的字样：拒发的提示里一个都不许有（不原样转出它的输出）。
 GITLEAKS_OWN_WORDS = ("RuleID", "StartLine", "Fingerprint", "REDACTED", "leaks found")
 # 测试自己直接跑真 gitleaks 核对夹具时用的「有命中」退出码，和它自己出错时的 1、126 分开。
@@ -541,6 +546,7 @@ FIELD = "deploy_api_key"
 DISPATCHES = "repos/acme/storefront/dispatches"
 
 ALNUM = string.ascii_letters + string.digits
+BASE64 = ALNUM + "+/"
 
 
 def random_text(length, alphabet=ALNUM):
@@ -597,6 +603,33 @@ def receipt(token_line, leak=None, at=None):
     if leak is not None:
         rows.insert(at - 1, leak)
     return "\n".join(rows) + "\n"
+
+
+def ledger(size, first=1):
+    """一行一条的盘点流水，中间没有空行，按 UTF-8 正好 size 个字节（每行末尾的换行算在内）；最后一行用分隔线凑满。
+    批号从 first 数起。"""
+    rows, left, number = [], size, first
+    while True:
+        row = f"第 {number} 批：{NOTE_ROWS[1 + number % 4]}\n"
+        if left - len(row.encode("utf-8")) < 2:
+            return "".join(rows) + "-" * (left - 1) + "\n"
+        rows.append(row)
+        left -= len(row.encode("utf-8"))
+        number += 1
+
+
+def fake_key_block(kind):
+    """一段假私钥块的各行：头一行、格式规定的那行空行、六行随机的 base64、尾一行；里面没有真的密钥。
+    pgp 是 PGP 的私钥块，空行紧跟头一行；pem 是带口令的旧式 PEM 私钥，头一行后面先有两行说明再空一行。
+    块名和两头的短横分开写，文件里没有整行。"""
+    dashes = "-" * 5
+    if kind == "pgp":
+        name, notes, checksum = "PGP " + "PRIVATE KEY" + " BLOCK", [], ["=" + random_text(4, BASE64)]
+    else:
+        name, checksum = "RSA " + "PRIVATE KEY", []
+        notes = ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC," + secrets.token_hex(16).upper()]
+    return [f"{dashes}BEGIN {name}{dashes}", *notes, "", *(random_text(64, BASE64) for _ in range(6)), *checksum,
+            f"{dashes}END {name}{dashes}"]
 
 
 def line_of(text, row):
@@ -666,9 +699,12 @@ def real_gitleaks(test):
     test.skipTest(hint)
 
 
-def raw_gitleaks(binary, text, cwd=None, explicit_config=True, flags=("--ignore-gitleaks-allow",), env=None):
+def raw_gitleaks(binary, text, cwd=None, explicit_config=True, flags=("--ignore-gitleaks-allow",), env=None,
+                 whole=False):
     """测试自己直接跑一次真 gitleaks 的 stdin 用法，返回 [(规则名, 第几行)]。只用来核对夹具，被测程序不经过这里。
-    cwd 不给时在新建的空目录里跑，忽略文件也指向它；explicit_config=False 时不传 -c，让它自己去找规则。"""
+    cwd 不给时在新建的空目录里跑，忽略文件也指向它；explicit_config=False 时不传 -c，让它自己去找规则。
+    whole=True 时标准输入接一个普通文件：它一次读满一块，不超过 TEXT_LIMIT 的文字整份一起查，结果不随机器快慢变。
+    默认经管道给：超过 4096 字节的文字它头一次读到多少要看两个进程谁快，这样的文字核对夹具时用 whole=True。"""
     data = text if isinstance(text, bytes) else text.encode("utf-8")
     with tempfile.TemporaryDirectory(prefix="lead-guard-raw-") as scratch:
         argv = [str(binary), "stdin", "--no-banner", "--no-color", "--redact", "--exit-code", str(RAW_LEAKS_EXIT),
@@ -679,8 +715,15 @@ def raw_gitleaks(binary, text, cwd=None, explicit_config=True, flags=("--ignore-
             argv += ["-c", str(rules)]
         if cwd is None:
             argv += ["-i", scratch]
-        done = subprocess.run(argv, cwd=cwd or scratch, input=data, capture_output=True, timeout=TIMEOUT,
-                              env={"PATH": os.environ.get("PATH", os.defpath), "HOME": scratch, **(env or {})})
+        how = {"cwd": cwd or scratch, "capture_output": True, "timeout": TIMEOUT,
+               "env": {"PATH": os.environ.get("PATH", os.defpath), "HOME": scratch, **(env or {})}}
+        if whole:
+            with tempfile.TemporaryFile(dir=scratch) as feed:
+                feed.write(data)
+                feed.seek(0)
+                done = subprocess.run(argv, stdin=feed, **how)
+        else:
+            done = subprocess.run(argv, input=data, **how)
     if done.returncode not in (0, RAW_LEAKS_EXIT):
         raise AssertionError(f"夹具不对：核对夹具用的真 gitleaks 自己出错了（退出 {done.returncode}）")
     found = json.loads(done.stdout.decode("utf-8") or "null") or []
@@ -1030,9 +1073,35 @@ class RealGitleaksCase(SecretScanCase):
                 return value
         self.fail("夹具不对：拼了 50 串随机 40 位串，没有一串是「键和值在一起才认得出」的")
 
+    def key_block(self, kind="pgp"):
+        """（一段假私钥块的各行, 认它的规则名）。真 gitleaks 单看这一块正好在头一行报一处，从块里那行空行切成
+        两半、两半它都认不出，才用。"""
+        for _ in range(20):
+            rows = fake_key_block(kind)
+            gap = rows.index("") + 1
+            halves = ("\n".join(rows[:gap]) + "\n", "\n".join(rows[gap:]) + "\n")
+            if self.raw("\n".join(rows) + "\n") == [(PRIVATE_KEY_RULE, 1)] and \
+                    all(self.raw(half) == [] for half in halves):
+                for row in rows[gap:-1]:
+                    self.hide[row] = "<假私钥块里的一行>"
+                return rows, PRIVATE_KEY_RULE
+        self.fail(f"夹具不对：拼了 20 段 {kind} 样式的假私钥块，没有一段是「整段才认得出、从空行切开就认不出」的")
+
     def assert_clean_fixture(self, text, what):
         if self.raw(text) != []:
             self.fail(f"夹具不对：{what} 的文字本该是干净的，真 gitleaks 却报了命中")
+
+    def place(self, where, start, rest, name):
+        """start 打头、后面接 rest 的文字放到 where 这个位置上发。返回（参数, 标准输入, rest 所在的那一段报成
+        哪个选项, 那一段的全文）。放在标题时标题是 start，rest 是正文；放在文件里时文件名是 name。"""
+        text = start + "\n" + rest
+        if where == "标题":
+            return ["issue", "create", "--title", start, "--body", rest], b"", "--body", rest
+        if where == "正文":
+            return ["pr", "comment", "7", "--body", text], b"", "--body", text
+        if where == "标准输入":
+            return ["issue", "comment", "12", "--body-file", "-"], text.encode("utf-8"), "--body-file", text
+        return ["issue", "comment", "12", "--body-file", str(self.write(name, text))], b"", "--body-file", text
 
     def check_refusals(self, rows, exact=True):
         """rows：说明 →（参数, 标准输入, [(规则名, 来自哪里, 第几行)], 输出里不许出现的参数和文字）。
@@ -1502,9 +1571,11 @@ class RealGitleaksReportTest(RealGitleaksCase):
         gitlab, gitlab_rule = self.token("gitlab")
         padded = self.write("padded-body.md", note() + "\n\n\n")
         broken = self.write("vendor-log.txt", b"caf\xe9 \xff\xfe\n" + note(leak_line(github), at=3).encode("utf-8"))
-        long_rows = [f"第 {number} 批：{NOTE_ROWS[1 + number % 4]}" for number in range(1, 2001)]
-        long_rows[1989] = leak_line(gitlab)
+        long_rows = [f"第 {number} 批：{NOTE_ROWS[1 + number % 4]}" for number in range(1, 1001)]
+        long_rows[989] = leak_line(gitlab)
         long_body = "\n".join(long_rows) + "\n"
+        if not 64 * 1024 < len(long_body.encode("utf-8")) <= TEXT_LIMIT:
+            self.fail("夹具不对：那份长正文要比 64 KiB 长、又不超过一次能发的上限")
         issues = "repos/acme/storefront/issues"
         self.check_refusals({
             "标题一行、末尾没有换行，假令牌在正文第 4 行": (
@@ -1523,9 +1594,9 @@ class RealGitleaksReportTest(RealGitleaksCase):
             "文件里有不是 UTF-8 的字节，假令牌在第 4 行": (
                 ["issue", "comment", "12", "--body-file", str(broken)], b"",
                 [(github_rule, "--body-file", 4)], (*NOTE_ROWS, broken.name)),
-            "正文两千行，假令牌在第 1990 行": (
+            "正文一千行，假令牌在第 990 行": (
                 ["issue", "comment", "12", "--body-file", "-"], long_body.encode("utf-8"),
-                [(gitlab_rule, "--body-file", 1990)], NOTE_ROWS[1:]),
+                [(gitlab_rule, "--body-file", 990)], NOTE_ROWS[1:]),
         })
         self.check_refusals({
             "gh api 三个字段，假令牌在最后一个字段的第 4 行": (
@@ -1586,18 +1657,6 @@ class RealGitleaksBinaryLookingTextTest(RealGitleaksCase):
         """夹具：text 里有一串真 gitleaks 认得的假令牌，原样喂给它却一处都不报——它整份没查。"""
         if self.raw(text) != []:
             self.fail(f"夹具不对：{what}，原样喂给真 gitleaks 时它应当整份不查、认不出里面的假令牌")
-
-    def place(self, where, start, rest, name):
-        """start 打头、后面接 rest 的文字放到 where 这个位置上发。返回（参数, 标准输入, rest 所在的那一段报成
-        哪个选项, 那一段的全文）。放在标题时标题是 start，rest 是正文；放在文件里时文件名是 name。"""
-        text = start + "\n" + rest
-        if where == "标题":
-            return ["issue", "create", "--title", start, "--body", rest], b"", "--body", rest
-        if where == "正文":
-            return ["pr", "comment", "7", "--body", text], b"", "--body", text
-        if where == "标准输入":
-            return ["issue", "comment", "12", "--body-file", "-"], text.encode("utf-8"), "--body-file", text
-        return ["issue", "comment", "12", "--body-file", str(self.write(name, text))], b"", "--body-file", text
 
     def refusals(self, label, start, leak, rule, at, name, places):
         """start 打头、后面接一段发布记录（leak 插成记录的第 at 行），在 places 的每种位置上各发一次：
@@ -1662,6 +1721,114 @@ class RealGitleaksBinaryLookingTextTest(RealGitleaksCase):
                 if rule not in [name for name, _line in self.raw(fed + leak)]:
                     self.fail(f"{what}：放行之前 gitleaks 要真的读过这段文字。把外发拦截交给它的那一份接上一行"
                               "假令牌再喂给真 gitleaks，它却认不出：那一份它整份没查")
+
+
+# ═══ 用真 gitleaks：分块读的切口 ═══════════════════════════════════════
+
+# gitleaks 8.30.1 的 stdin 用法把送来的文字一块一块读，各块分开查，块和块不重叠：跨在切口上的密钥两边都认不出。
+# 读到的一块不是以空行收尾时，它接着读到下一处空行为止；连着这么多个字节没有空行就在那里硬切。
+HARD_CUT = 25_000
+# 一份文字的四种发法 → TEXT_PLACES 里的哪一种位置。标题加正文时文字的头一行当标题、其余当正文。
+WAYS_TO_SEND = {"--body": "正文", "--body-file 文件": "--body-file 指的文件", "标准输入": "标准输入", "标题加正文": "标题"}
+
+
+class RealGitleaksChunkCutTest(RealGitleaksCase):
+    """同一份文字原样整份喂给固定版本的 gitleaks 查得出的假密钥，经外发拦截也要拒发，不因为垫字、拼接或 gitleaks
+    分块读而漏。每份文字先核对夹具：整份一块喂给真 gitleaks 正好报这一处；从要卡的那个切口切开，两半它都认不出。
+    每条用例的头一份文字四种发法都发，第二份只发一种。四种发法送去查的是同一份文字。"""
+
+    def refusals(self, label, text, hit_row, rule, name, ways, also=()):
+        """text 照 ways 里的每种发法各发一次：都要拒发，报对 hit_row 那一行来自哪里、第几行。"""
+        if self.raw(text, whole=True) != [(rule, line_of(text, hit_row))]:
+            self.fail(f"夹具不对：{label}，整份一块喂给真 gitleaks 时它应当正好在那一行报一处 {rule}")
+        first, rest = text.split("\n", 1)
+        rows = {}
+        for way in ways:
+            argv, stdin, option, segment = self.place(WAYS_TO_SEND[way], first, rest, name)
+            rows[f"{label}，{way}"] = (argv, stdin, [(rule, option, line_of(segment, hit_row))],
+                                      (first, name, *NOTE_ROWS[1:], *also))
+        self.check_refusals(rows)
+
+    def test_private_key_block_whose_blank_line_is_the_first_in_the_text_is_refused(self):
+        """私钥块里的空行是全文第一处空行：前面的文字没有空行，gitleaks 往后找空行正好停在块里，把块切成两半。
+        格式里自带空行的两种私钥块各一份。"""
+        opening = ("备份机上的那一把导出来了，原样贴在下面。", NOTE_ROWS[2])
+        closing = "导出的时间是周五下午，导完没有再改过。"
+        blocks = {
+            "PGP 私钥块": ("pgp", tuple(WAYS_TO_SEND)),
+            "带口令的旧式 PEM 私钥": ("pem", ("标准输入",)),
+        }
+        for label, (kind, ways) in blocks.items():
+            with self.subTest(私钥块=label):
+                block, rule = self.key_block(kind)
+                text = "\n".join((*opening, *block, closing)) + "\n"
+                if text.split("\n").index("") != len(opening) + block.index(""):
+                    self.fail(f"夹具不对：{label} 里的那行空行应当是全文第一处空行")
+                self.refusals(f"{label}里的空行是全文第一处空行", text, block[0], rule, f"exported-{kind}.md", ways,
+                              (block[0], block[-1]))
+
+    def test_private_key_block_after_the_first_blank_line_and_past_4096_bytes_is_refused(self):
+        """私钥块在全文第一处空行之后、离开头超过 4096 字节：第一处空行很靠前，后面是几千字节没有空行的流水，
+        再往后才是私钥块。gitleaks 从第一处空行接着读，下一次停下来找空行又停在块里。"""
+        opening = ("这几批的流水和备份机上的那一把一起导出来了。", NOTE_ROWS[2], "")
+        closing = "导出的时间是周五下午，导完没有再改过。"
+        blocks = {
+            "第一处空行往后 6000 字节是 PGP 私钥块": ("pgp", 6_000, tuple(WAYS_TO_SEND)),
+            "第一处空行往后 9000 字节是带口令的旧式 PEM 私钥": ("pem", 9_000, ("--body-file 文件",)),
+        }
+        for label, (kind, filler, ways) in blocks.items():
+            with self.subTest(私钥块=label):
+                block, rule = self.key_block(kind)
+                text = "\n".join(opening) + "\n" + ledger(filler) + "\n".join((*block, closing)) + "\n"
+                rows = text.split("\n")
+                if rows.index("") != len(opening) - 1 or rows[:rows.index(block[0])].count("") != 1 \
+                        or text.encode("utf-8").index(block[0].encode("utf-8")) <= 4096:
+                    self.fail(f"夹具不对：{label}，块前面应当只有靠前的那一处空行，块离开头应当超过 4096 字节")
+                self.refusals(label, text, block[0], rule, f"ledger-with-{kind}.md", ways, (block[0], block[-1]))
+
+    def test_fake_token_across_byte_25000_of_a_long_text_without_blank_lines_is_refused(self):
+        """没有空行的长文字里假令牌压在第 25,000 个字节上：三万字节的流水，从头到尾没有空行，gitleaks 找不到空行
+        就在第 25,000 个字节处硬切，令牌一半在前一块、一半在后一块。"""
+        size = 30_000
+        first = "预发环境的盘点流水（节选）"
+        cases = {
+            "假令牌从第 24,980 个字节起": ("github", 24_980, tuple(WAYS_TO_SEND)),
+            "另一种假令牌从第 24,990 个字节起": ("gitlab", 24_990, ("标题加正文",)),
+        }
+        for label, (kind, at, ways) in cases.items():
+            with self.subTest(位置=label):
+                token, rule = self.token(kind)
+                leak = leak_line(token)
+                head = first + "\n"
+                before = at - len(leak.split(token)[0].encode("utf-8")) - len(head.encode("utf-8"))
+                text = head + ledger(before) + leak + "\n"
+                text += ledger(size - len(text.encode("utf-8")), first=501)
+                data = text.encode("utf-8")
+                if data.index(token.encode("utf-8")) != at or len(data) != size or "\n\n" in text:
+                    self.fail(f"夹具不对：{label}，文字应当正好 {size} 字节、没有空行，假令牌从第 {at} 个字节起")
+                if any(self.raw(half, whole=True) != [] for half in (data[:HARD_CUT], data[HARD_CUT:])):
+                    self.fail(f"夹具不对：{label}，从第 {HARD_CUT} 个字节切开，两半真 gitleaks 都应当认不出")
+                self.refusals(f"三万字节没有空行的流水，{label}", text, leak, rule, f"ledger-{at}.md", ways)
+
+    def test_every_private_key_block_in_a_text_right_at_the_limit_is_reported(self):
+        """正好到上限的一份文字，里面每一处空行都在私钥块里：gitleaks 不管在这份文字的哪里停下来找空行，找到的
+        都在某个块里，那一块就漏。八块都要报，各报在自己的头一行。不超过上限的文字要整份一块查，说的就是这个。"""
+        blocks = [self.key_block(kind)[0] for kind in ("pgp", "pem")]
+        parts = ["备份机上各把钥匙的导出记录，连同这几批的流水。\n"]
+        for index in range(8):
+            parts.append(ledger(11_000, first=1 + 200 * index))
+            parts.append("\n".join(blocks[index % 2]) + "\n")
+        parts.append(ledger(TEXT_LIMIT - sum(len(part.encode("utf-8")) for part in parts), first=2001))
+        text = "".join(parts)
+        heads = [number for number, row in enumerate(text.split("\n"), 1) if row in (blocks[0][0], blocks[1][0])]
+        if len(text.encode("utf-8")) != TEXT_LIMIT or len(heads) != 8 \
+                or self.raw(text, whole=True) != [(PRIVATE_KEY_RULE, number) for number in heads]:
+            self.fail(f"夹具不对：这份文字应当正好 {TEXT_LIMIT} 字节，整份一块喂给真 gitleaks 时八个私钥块各报一处")
+        body = self.write("exported-keys.md", text)
+        self.check_refusals({"正好到上限的文字里有八个私钥块": (
+            ["issue", "comment", "12", "--body-file", str(body)], b"",
+            [(PRIVATE_KEY_RULE, "--body-file", number) for number in heads],
+            (body.name, *NOTE_ROWS[1:], *(block[edge] for block in blocks for edge in (0, -1))))})
 
 
 # ═══ 用替身 gitleaks：找工具 ═══════════════════════════════════════
@@ -1866,6 +2033,37 @@ class GitleaksRunTest(SecretScanCase):
                 sent = self.send(argv, gitleaks=stub)
                 self.assert_tool_refusal(sent, f"gitleaks 退出 0、报告空表，日志{label}", (*NOTE_ROWS, "scanned"))
                 self.assert_scanned_once(log, f"gitleaks 退出 0、报告空表，日志{label}")
+
+    def test_text_over_the_limit_is_refused_and_gh_is_never_called(self):
+        """这一次要发的全部文字超过能整份一块查的上限（TEXT_LIMIT 字节）：干净的也拒发，退出 3，真的 gh 一次都不调，
+        提示里叫人拆成几条分开发，不带出文字和文件名。多一个字节就算超过；标题和正文各自不到上限、合起来超过的
+        一样。对照行正好到上限：照常交给 gitleaks 查一遍，照原样放行。"""
+        title = "预发环境的盘点流水（全量）"
+        with self.subTest(文字="正好到上限（对照）"):
+            stub, log = self.gitleaks_stub()
+            argv = ["issue", "comment", "12", "--body-file", str(self.write("ledger-full.md", ledger(TEXT_LIMIT)))]
+            sent = self.send(argv, gitleaks=stub)
+            self.assert_forwarded(sent, argv, b"", "正好到上限的干净文字")
+            self.assert_scanned_once(log, "正好到上限的干净文字")
+        over = ledger(TEXT_LIMIT + 1)
+        too_long = self.write("ledger-too-long.md", over)
+        rows = {
+            "--body 多一个字节": (["pr", "comment", "7", "--body", over], b""),
+            "--body-file 指的文件多一个字节": (["issue", "comment", "12", "--body-file", str(too_long)], b""),
+            "标准输入多一个字节": (["issue", "comment", "12", "--body-file", "-"], over.encode("utf-8")),
+            "标题和正文各自不到上限，合起来超过": (
+                ["issue", "create", "--title", title, "--body", ledger(TEXT_LIMIT + 1 - len(title.encode("utf-8")))],
+                b""),
+        }
+        for label, (argv, stdin) in rows.items():
+            with self.subTest(文字=label):
+                stub, _log = self.gitleaks_stub()
+                sent = self.send(argv, stdin=stdin, gitleaks=stub)
+                if PRIVACY_HEADER in sent.printed:
+                    self.fail(f"夹具不对：{label} 的文字被隐私扫描拦下了，测不到上限")
+                self.assert_refused(sent, f"干净的文字，{label}")
+                self.assertIn("拆", sent.printed, f"{label}：提示里要叫人拆成几条分开发")
+                self.assert_prints_nothing_private(sent, label, (*NOTE_ROWS[1:], title, too_long.name))
 
     def test_whitespace_only_text_does_not_start_gitleaks(self):
         """验收：只有空白的文字：不起 gitleaks，放行（现有行为：空文字不扫）。对照行的文字不是空白，要起一次。"""
