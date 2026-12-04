@@ -7,12 +7,18 @@ import fcntl
 import json
 import math
 import os
-import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base import github, terminal  # noqa: E402
 
 # Roles that never wait for capacity or quota. Their workers still count while they run.
 EXEMPT_ROLES = frozenset(("plan", "plan-review", "research", "prod-evidence"))
@@ -49,22 +55,14 @@ def project_of(name: str) -> str:
 
 
 def read_agents() -> list[dict[str, Any]] | None:
-    """Agents from `herdr agent list`. None means herdr could not be read, which is not "no workers"."""
+    """Agents from `terminal.snapshot()`. None means herdr could not be read, which is not "no workers"."""
     try:
-        res = subprocess.run(
-            ["herdr", "agent", "list"],
-            capture_output=True,
-            text=True,
-            timeout=HERDR_TIMEOUT_SECONDS,
-        )
-        if res.returncode != 0:
-            return None
-        data = json.loads(res.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+        snap = terminal.snapshot(timeout=HERDR_TIMEOUT_SECONDS)
+    except terminal.TerminalError:
         return None
-    if isinstance(data, dict):
-        result = data.get("result") if isinstance(data.get("result"), dict) else data
-        data = result.get("agents", [])
+    if not isinstance(snap, dict):
+        return None
+    data = snap.get("agents")
     if not isinstance(data, list):
         return None
     return [item for item in data if isinstance(item, dict)]
@@ -177,29 +175,15 @@ def read_github_quota() -> tuple[dict[str, float] | None, str]:
     dispatch sees the quota as it is now.
     """
     try:
-        res = subprocess.run(
-            ["gh", "api", "rate_limit"],
-            capture_output=True,
-            text=True,
-            timeout=GITHUB_QUOTA_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        return None, f"gh: {error}"
-    if res.returncode != 0:
-        return None, f"gh exit {res.returncode}"
-    values: dict[str, float] = {}
-    try:
-        graphql = json.loads(res.stdout)["resources"]["graphql"]
-        for key in ("remaining", "limit", "used", "reset"):
-            value = graphql[key]
-            if not _is_number(value) or value < 0:
-                return None, "rate_limit output has no usable graphql " + key
-            values[key] = float(value)
-    except (KeyError, TypeError, ValueError):
-        return None, "rate_limit output is not the expected shape"
-    if values["limit"] <= 0:
-        return None, "rate_limit graphql limit is zero"
-    return values, ""
+        info = github.quota("graphql", timeout=GITHUB_QUOTA_TIMEOUT_SECONDS)
+    except github.GitHubError as error:
+        return None, str(error)
+    return {
+        "remaining": float(info.remaining),
+        "limit": float(info.limit),
+        "used": float(info.used),
+        "reset": float(info.reset),
+    }, ""
 
 
 def quota_budget(
