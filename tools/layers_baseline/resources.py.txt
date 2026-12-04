@@ -1,2 +1,1 @@
-resources.py -> run herdr | 次数：5 | 清零：B11b | 资源回收查询与关闭窗格标签页起 herdr
-resources.py -> run gh | 次数：1 | 清零：B11b | 查询已合入合并请求起 gh
+resources.py -> run herdr | 次数：1 | 清零：B11b4 | 关空闲终端只关窗格，等底座有只关这一个窗格的写法
