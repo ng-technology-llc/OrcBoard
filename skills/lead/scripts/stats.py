@@ -7,11 +7,16 @@ import json
 import os
 import re
 import statistics
-import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base import github  # noqa: E402
 
 
 def get_state_dir() -> Path:
@@ -1252,20 +1257,18 @@ def fetch_merged_prs(args: argparse.Namespace, now: datetime) -> list[Any] | str
     if args.base:
         search += f" base:{args.base}"
     cmd = [
-        "gh", "pr", "list", "--state", "merged", "--search", search,
+        "pr", "list", "--state", "merged", "--search", search,
         "--json", "number,createdAt,mergedAt,comments", "--limit", str(ROUNDS_LIMIT),
     ]
     if args.repo:
         cmd += ["--repo", args.repo]
     try:
-        res = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=False
-        )
-    except FileNotFoundError:
-        return "找不到 gh"
-    except subprocess.TimeoutExpired:
-        return f"gh 超过 {GH_TIMEOUT_SECONDS} 秒未返回"
-    except OSError as exc:
+        res = github.call(cmd, timeout=GH_TIMEOUT_SECONDS)
+    except github.GitHubError as exc:
+        if exc.kind == "missing":
+            return "找不到 gh"
+        if exc.kind == "timeout":
+            return f"gh 超过 {GH_TIMEOUT_SECONDS} 秒未返回"
         return f"无法运行 gh：{exc}"
     if res.returncode != 0:
         detail = (res.stderr or res.stdout).strip() or f"退出码 {res.returncode}"

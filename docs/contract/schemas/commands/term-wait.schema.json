@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/commands/term-wait.schema.json",
+  "title": "orcboard term wait",
+  "description": "orcboard term wait --json 成功时的标准输出格式。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "ok",
+    "status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "命令执行成功"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "working",
+        "done",
+        "blocked",
+        "unknown"
+      ],
+      "description": "等待到的终端 AI 状态"
+    }
+  }
+}
