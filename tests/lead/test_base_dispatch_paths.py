@@ -74,6 +74,11 @@ CODEX_HOOKS_SCREEN = (
 CODEX_INPUT_SCREEN = "\n› Ask Codex to do anything\n"
 
 
+# 三个等框的上限（roles.py 里按真实时钟算截止时间，默认 2、10、5 秒）压到 1 秒，放宽时跟着 clock.SCALE 变大、
+# 不低于 1 秒：用例断言按键的次数和先后，上限不能短到慢机器上框还没换就超时。
+DIALOG_WAIT = str(max(1.0, 1.0 * clock.SCALE))
+
+
 def first_line_starting(text, prefix):
     """`text` 里第一行以 `prefix` 开头的行，没有时是 None。"""
     return next((line for line in text.splitlines() if line.startswith(prefix)), None)
@@ -96,9 +101,9 @@ class _PathsBase(unittest.TestCase):
         codex_home.mkdir()
         self.env = {
             **base_env(self.tmp),
-            "LEAD_STARTUP_DIALOG_POLL_SECONDS": str(clock.POLL),
-            "LEAD_CODEX_HOOKS_OPENING_SECONDS": str(clock.POLL),
-            "LEAD_CODEX_HOOKS_CLOSE_SECONDS": str(clock.POLL),
+            "LEAD_STARTUP_DIALOG_POLL_SECONDS": DIALOG_WAIT,
+            "LEAD_CODEX_HOOKS_OPENING_SECONDS": DIALOG_WAIT,
+            "LEAD_CODEX_HOOKS_CLOSE_SECONDS": DIALOG_WAIT,
             "CODEX_HOME": str(codex_home),
         }
 
