@@ -46,7 +46,8 @@ import resources_text
 import common.beats as beats
 
 from common.names import relay_letters
-from orc.base.procs import SHELL_NAMES
+from orc.base import github, terminal
+from orc.base.procs import SHELL_NAMES, process_info_dict
 
 LOG = logging.getLogger(__name__)
 AUDIT_SCRIPT = Path("~/.claude/skills/lead/scripts/audit.py").expanduser()
@@ -2484,7 +2485,7 @@ class Resources:
                   if item.get("object") == "terminal" and item.get("cleanable") != "no"]
         if not wanted:
             return
-        panes, _why = self._herdr_json(["pane", "list"], "panes")
+        panes, _why = self._snapshot_list("panes")
         if not isinstance(panes, list):
             return
         focused = {p.get("pane_id") for p in panes if isinstance(p, dict) and p.get("focused") is True}
@@ -2614,7 +2615,7 @@ class Resources:
 
     def _load_agents(self):
         """Herdr's agents for this check. A failure leaves the list unknown and does not fail the check."""
-        agents, _msg = self._herdr_json(["agent", "list"], "agents")
+        agents, _msg = self._snapshot_list("agents")
         self._agents = agents if isinstance(agents, list) else None
 
     def _apply_pane(self, item, path):
@@ -3296,7 +3297,7 @@ class Resources:
         does not say. Anything unreadable counts as focused."""
         focused = agent.get("focused")
         if not isinstance(focused, bool):
-            panes, why = self._herdr_json(["pane", "list"], "panes")
+            panes, why = self._snapshot_list("panes")
             if not isinstance(panes, list):
                 return f"核对失败：{why or '无法读取窗格列表'}"
             found = next((p for p in panes if isinstance(p, dict) and p.get("pane_id") == pane), None)
@@ -3398,10 +3399,13 @@ class Resources:
         why = self._unconfirmed_choose(item, previous)
         if why:
             return why
-        agents, msg = self._herdr_json(["agent", "list"], "agents")
+        agents, msg = self._snapshot_list("agents")
         if agents is None:
             return f"核对失败：{msg}"
-        if any(_inside(a.get("cwd"), path) or _inside(a.get("foreground_cwd"), path) for a in agents):
+        if any(
+            isinstance(a, dict) and (_inside(a.get("cwd"), path) or _inside(a.get("foreground_cwd"), path))
+            for a in agents
+        ):
             return "有 agent 正在使用这个目录，不清理"
         if self._process_inside(path):
             return "有进程的当前目录在这个目录中，不清理"
@@ -3473,7 +3477,7 @@ class Resources:
         why = self._background_child(info)
         if why:
             return why
-        panes, why = self._herdr_json(["pane", "list"], "panes")
+        panes, why = self._snapshot_list("panes")
         if not isinstance(panes, list):
             return f"核对失败：{why or '无法读取窗格列表'}"
         found = next((p for p in panes if isinstance(p, dict) and p.get("pane_id") == pane), None)
@@ -3515,24 +3519,12 @@ class Resources:
         return ""
 
     def _process_info(self, pane):
-        """(process_info, "") of a pane from herdr pane process-info, or (None, why)."""
+        """(process_info, "") of a pane from terminal.processes, or (None, why)."""
         try:
-            proc = self._run(["herdr", "pane", "process-info", "--pane", pane], cwd=None, timeout=COMMAND_TIMEOUT)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            return None, infer.redact(f"herdr 失败：{e}")[:200]
-        if proc.returncode != 0:
-            return None, infer.redact(first_line(proc.stderr) or f"herdr 退出码 {proc.returncode}")[:200]
-        try:
-            data = json.loads(proc.stdout)
-        except ValueError:
-            return None, "无法解析 herdr 返回的内容"
-        if isinstance(data, dict) and isinstance(data.get("result"), dict):
-            data = data["result"]
-        if isinstance(data, dict) and isinstance(data.get("process_info"), dict):
-            data = data["process_info"]
-        if not isinstance(data, dict):
-            return None, "无法解析 herdr 返回的内容"
-        return data, ""
+            info = terminal.processes(pane)
+        except terminal.TerminalError as e:
+            return None, infer.redact(str(e))[:200]
+        return process_info_dict(info), ""
 
     def _container_labels(self, name):
         """(labels, "") of a container, read now with docker container inspect, or (None, why)."""
@@ -3668,15 +3660,20 @@ class Resources:
         only origin/HEAD counts as merged work (#2022). One `gh pr list` for the whole repository. A
         per-branch `--head` lookup is not used.
         """
-        ok, out = self._call([
-            "gh", "pr", "list", "--state", "merged",
-            "--json", "number,headRefName,headRefOid,baseRefName",
-            "--limit", str(PR_LIST_LIMIT),
-        ], cwd=path)
-        if not ok:
+        with self._gh_lock:
+            self._gh_calls += 1
+        try:
+            res = github.call([
+                "pr", "list", "--state", "merged",
+                "--json", "number,headRefName,headRefOid,baseRefName",
+                "--limit", str(PR_LIST_LIMIT),
+            ], cwd=path, timeout=COMMAND_TIMEOUT)
+        except github.GitHubError:
+            return None
+        if not res.ok:
             return None
         try:
-            prs = json.loads(out)
+            prs = json.loads(res.stdout)
         except ValueError:
             return None
         if not isinstance(prs, list):
@@ -3698,26 +3695,28 @@ class Resources:
             })
         return by_branch
 
-    def _herdr_json(self, args, key):
-        """One herdr command that answers JSON. Returns (result[key], "") or (None, why)."""
+    def _snapshot_list(self, key):
+        """Return (snap[key], "") from terminal.snapshot(), or (None, why)."""
         try:
-            proc = self._run(["herdr", *args], cwd=None, timeout=COMMAND_TIMEOUT)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            return None, infer.redact(f"herdr 失败：{e}")[:200]
-        if proc.returncode != 0:
-            if AGENT_GONE in (proc.stderr or ""):
-                return None, AGENT_GONE
-            return None, infer.redact(first_line(proc.stderr) or f"herdr 退出码 {proc.returncode}")[:200]
-        try:
-            return json.loads(proc.stdout)["result"][key], ""
-        except (ValueError, KeyError, TypeError):
+            snap = terminal.snapshot()
+        except terminal.TerminalError as e:
+            return None, infer.redact(str(e))[:200]
+        items = snap.get(key) if isinstance(snap, dict) else None
+        if not isinstance(items, list):
             return None, "无法解析 herdr 返回的内容"
+        return items, ""
 
     def _agent_get(self, pane):
         """(agent, "") for a live worker; (None, AGENT_GONE) when herdr no longer has it; (None, why) otherwise."""
         if not pane:
             return None, "没有窗格信息"
-        return self._herdr_json(["agent", "get", pane], "agent")
+        agents, why = self._snapshot_list("agents")
+        if agents is None:
+            return None, why
+        found = next((a for a in agents if isinstance(a, dict) and a.get("pane_id") == pane), None)
+        if found is None:
+            return None, AGENT_GONE
+        return found, ""
 
     def _act(self, record):
         """The one place anything is closed, removed or stopped. The keep guard comes first; a kind
@@ -3762,17 +3761,40 @@ class Resources:
 
     def _close_worker(self, tab, pane):
         """Close the worker's tab only when it is the tab's one pane; otherwise close just its pane."""
-        tab_info, why = self._herdr_json(["tab", "get", tab], "tab")
+        try:
+            snap = terminal.snapshot()
+        except terminal.TerminalError as e:
+            return False, f"读不出 tab 里的窗格数：{infer.redact(str(e))[:200]}"
+        tabs = snap.get("tabs") if isinstance(snap, dict) else None
+        if not isinstance(tabs, list):
+            return False, "读不出 tab 里的窗格数：无法解析 herdr 返回的内容"
+        tab_info = next((t for t in tabs if isinstance(t, dict) and t.get("tab_id") == tab), None)
         count = tab_info.get("pane_count") if isinstance(tab_info, dict) else None
-        if not isinstance(count, int) or count < 1:
-            return False, f"读不出 tab 里的窗格数：{why or 'herdr 未给出窗格数'}"
-        if count == 1:
-            ok, out = self._call(["herdr", "tab", "close", tab])
-            return (ok, "已关闭这个工人的标签页") if ok else (False, out)
-        if not pane:
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return False, "读不出 tab 里的窗格数：herdr 未给出窗格数"
+        target_pane = pane
+        if count == 1 and not target_pane:
+            panes = snap.get("panes") if isinstance(snap, dict) else None
+            matches = [
+                p.get("pane_id")
+                for p in (panes if isinstance(panes, list) else ())
+                if isinstance(p, dict) and p.get("tab_id") == tab and isinstance(p.get("pane_id"), str) and p.get("pane_id")
+            ]
+            if not matches:
+                return False, "herdr 里已找不到这个工人的窗格"
+            if len(matches) == 1:
+                target_pane = matches[0]
+        if not target_pane:
             return False, "tab 里还有别的窗格，且缺少这个工人的 pane 信息"
-        ok, out = self._call(["herdr", "pane", "close", pane])
-        return (ok, f"tab 里还有其他窗格，只关闭了这个工人的窗格 {pane}") if ok else (False, out)
+        try:
+            closed = terminal.close(target_pane, whole_group=(count == 1))
+        except terminal.TerminalError as e:
+            return False, infer.redact(str(e))[:200]
+        if not closed:
+            return False, "herdr 里已找不到这个工人的窗格"
+        if count == 1:
+            return True, "已关闭这个工人的标签页"
+        return True, f"tab 里还有其他窗格，只关闭了这个工人的窗格 {target_pane}"
 
     def _close_terminal(self, pane):
         """Close this one pane. Never the tab: another pane of the same tab stays (AUDIT.md section 8)."""

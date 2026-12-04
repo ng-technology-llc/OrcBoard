@@ -326,5 +326,238 @@ class BoardTerminalTest(unittest.TestCase):
             socket.create_connection(("127.0.0.1", board.port), timeout=clock.COMMAND_TIMEOUT).close()
 
 
+class ResourcesBaseCleanupTest(unittest.TestCase):
+    """#166 补充安全网：覆盖多窗格关工人、空闲终端进程信息与已合入目录查 GitHub。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="orcboard-res-base-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr")
+        fake_herdr.install_fake_herdr(self.herdr)
+        self.gh = fake_github.new_world(self.tmp / "gh" / "state.json")
+        fake_github.install_fake_gh(self.gh)
+        _canned_command(self.tmp, "ps")
+        _canned_command(self.tmp, "lsof")
+        _canned_command(self.tmp, "docker", exit_code=1)
+        self.project = self.tmp / "ws" / "demo"
+        self.project.mkdir(parents=True)
+        (self.tmp / "keep.json").write_text(json.dumps({"names": [], "paths": []}), encoding="utf-8")
+
+    def _git(self, repo, *args):
+        done = run.run(
+            ["git", "-c", "user.name=orcboard-test", "-c", "user.email=orcboard-test.invalid", *args],
+            cwd=repo,
+        )
+        self.assertEqual(done.code, 0, done.err)
+        return done.out.strip()
+
+    def _init_repo_with_origin(self):
+        bare = self.tmp / "origin.git"
+        done = run.run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], cwd=self.tmp)
+        self.assertEqual(done.code, 0, done.err)
+        (self.project / "README.md").write_text("demo\n", encoding="utf-8")
+        self._git(self.project, "init", "-q", "-b", "main")
+        self._git(self.project, "add", "-A")
+        self._git(self.project, "commit", "-q", "-m", "init")
+        self._git(self.project, "remote", "add", "origin", str(bare))
+        self._git(self.project, "push", "-q", "-u", "origin", "main")
+        self._git(self.project, "remote", "set-head", "origin", "main")
+
+    def _write_coord(self, *relays):
+        coord = self.project / ".scratch" / "coord"
+        coord.mkdir(parents=True)
+        (coord / "lead.md").write_text("Worker prefix: orc\n", encoding="utf-8")
+        (coord / "seat.json").write_text(json.dumps({"pane_id": LEAD_PANE}), encoding="utf-8")
+        for issue_no, payload in relays:
+            (coord / f"relay-{issue_no}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def _start(self):
+        holder = []
+        self.addCleanup(lambda: holder and self.assertTrue(holder[0].exited(), "用例结束后看板子进程还在"))
+        board = start_board(self, tmp=self.tmp, audit_cwd=self.project)
+        holder.append(board)
+        return board
+
+    def _wait_check_done(self, fetch):
+        deadline = time.monotonic() + clock.COMMAND_TIMEOUT
+        while True:
+            snap = fetch()
+            if snap.get("state") == "done":
+                return snap
+            if snap.get("state") == "error":
+                self.fail(f"盘点失败：{snap.get('error')}")
+            if time.monotonic() > deadline:
+                self.fail(f"{clock.COMMAND_TIMEOUT} 秒内没等到盘点完成：{snap}")
+            time.sleep(clock.POLL)
+
+    def test_clean_closes_only_the_workers_pane_in_a_multi_pane_tab(self):
+        """多窗格标签页里的做完工人：清理只关这个工人的窗格，不关整组标签页和同页窗格。"""
+        (self.project / "README.md").write_text("demo\n", encoding="utf-8")
+        self._git(self.project, "init", "-q", "-b", "main")
+        self._git(self.project, "add", "-A")
+        self._git(self.project, "commit", "-q", "-m", "init")
+        self._write_coord((7, {"merged_sha": "a" * 40, "head": "b" * 40}))
+
+        fake_herdr.add_workspace(self.herdr, "w1", label="demo", cwd=self.project)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label=LEAD)
+        fake_herdr.add_pane(self.herdr, LEAD_PANE, tab="w1:t1", cwd=self.project)
+        fake_herdr.add_agent(self.herdr, LEAD_PANE, name=LEAD, status="idle")
+        fake_herdr.add_tab(self.herdr, "w1:t2", ws="w1", label=WORKER)
+        fake_herdr.add_pane(self.herdr, "w1:p2", tab="w1:t2", cwd=self.project)
+        fake_herdr.add_agent(self.herdr, "w1:p2", name=WORKER, status="done")
+        fake_herdr.add_pane(self.herdr, "w1:p4", tab="w1:t2", cwd=self.project)
+        fake_herdr.add_agent(self.herdr, "w1:p4", name="orc-x8", status="working")
+
+        board = self._start()
+        code, payload = board.post("/api/resources/check", {})
+        self.assertEqual(code, 200, payload)
+        snap = self._wait_check_done(lambda: board.get("/api/resources")[1])
+        ids = [item["id"] for item in snap["items"] if item.get("name") == WORKER]
+        self.assertEqual(len(ids), 1, snap["items"])
+
+        code, payload = board.post("/api/resources/clean", {"ids": ids})
+        self.assertEqual(code, 200, payload)
+
+        closed = fake_herdr.closed(self.herdr)
+        self.assertEqual([r["pane"] for r in closed if r["what"] == "pane"], ["w1:p2"])
+        self.assertEqual([r["tab"] for r in closed if r["what"] == "tab"], [])
+
+    def test_check_and_clean_merged_worktree_reads_github_via_base(self):
+        """已合入分支的工作目录：经底座查已合并合并请求、记入 gh 次数，并放行清理目录。"""
+        self._init_repo_with_origin()
+        self._write_coord()
+        wt = self.tmp / "ws" / "demo-wt" / "orc-x9"
+        wt.parent.mkdir(parents=True)
+        self._git(self.project, "worktree", "add", "-q", "-b", "issue-9", str(wt), "main")
+        (wt / "feature.txt").write_text("done\n", encoding="utf-8")
+        self._git(wt, "add", "-A")
+        self._git(wt, "commit", "-q", "-m", "work on 9")
+        head_sha = self._git(wt, "rev-parse", "HEAD")
+        past = time.time() - 3 * 3600
+        for root, dirs, files in os.walk(wt):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            for name in [*dirs, *(f for f in files if f != ".git")]:
+                os.utime(Path(root) / name, (past, past))
+        os.utime(wt, (past, past))
+
+        fake_github.add_issue(self.gh, 9, title="收尾单", state="CLOSED")
+        fake_github.add_pr(
+            self.gh,
+            1,
+            title="合入 9",
+            head_ref="issue-9",
+            head_sha=head_sha,
+            base="main",
+            state="MERGED",
+            closes=[9],
+        )
+        fake_herdr.add_workspace(self.herdr, "w1", label="demo", cwd=self.project)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label=LEAD)
+        fake_herdr.add_pane(self.herdr, LEAD_PANE, tab="w1:t1", cwd=self.project)
+        fake_herdr.add_agent(self.herdr, LEAD_PANE, name=LEAD, status="idle")
+
+        board = self._start()
+        code, payload = board.post("/api/resources/check", {})
+        self.assertEqual(code, 200, payload)
+        snap = self._wait_check_done(lambda: board.get("/api/resources")[1])
+
+        wt_id = f"worktree:{wt}"
+        wt_items = [item for item in snap["items"] if item.get("id") == wt_id]
+        self.assertEqual(len(wt_items), 1, snap["items"])
+        self.assertEqual(wt_items[0]["cleanable"], "auto", wt_items[0])
+
+        pr_calls = [c for c in fake_github.calls(self.gh) if c["argv"][:4] == ["pr", "list", "--state", "merged"]]
+        self.assertEqual(len(pr_calls), 1, fake_github.calls(self.gh))
+
+        err_text = board.err_tail(lines=50)
+        # audit.py 的 issue view、pr list --head 各 1 次，加上看板 _fetch_merged_prs 的 1 次，共 3 次。
+        self.assertEqual(len(fake_github.calls(self.gh)), 3, fake_github.calls(self.gh))
+        self.assertIn(" gh=3", err_text, err_text)
+
+        code, payload = board.post("/api/resources/clean", {"ids": [wt_id]})
+        self.assertEqual(code, 200, payload)
+        self.assertFalse(wt.exists(), board.err_tail(lines=50))
+
+    def test_terminal_process_info_and_worktree_agent_guard_via_base(self):
+        """终端进程信息读取、TerminalError 退路，以及工作目录占用与快照失败拦截。"""
+        import contextlib
+        import io
+        from unittest import mock
+
+        import resources
+
+        self._init_repo_with_origin()
+        wt = self.tmp / "ws" / "demo-wt" / "orc-x10"
+        wt2 = self.tmp / "ws" / "demo-wt" / "orc-x11"
+        wt.parent.mkdir(parents=True)
+        self._git(self.project, "worktree", "add", "-q", "-b", "issue-10", str(wt), "main")
+        self._git(self.project, "worktree", "add", "-q", "-b", "issue-11", str(wt2), "main")
+
+        fake_herdr.add_workspace(self.herdr, "w1", label="demo", cwd=self.project)
+        fake_herdr.add_tab(self.herdr, "w1:t4", ws="w1", label="idle-term")
+        fake_herdr.add_pane(
+            self.herdr, "w1:p4", tab="w1:t4", cwd=self.project, shell_pid=4194401, foreground=[(4194401, "zsh", ["zsh"])]
+        )
+        fake_herdr.add_tab(self.herdr, "w1:t5", ws="w1", label="orc-x10")
+        fake_herdr.add_pane(self.herdr, "w1:p5", tab="w1:t5", cwd=wt)
+        fake_herdr.add_agent(self.herdr, "w1:p5", name="orc-x10", status="working")
+
+        audit_script = self.tmp / "stub_audit.py"
+        audit_script.write_text(
+            "print('reclaim: object=terminal w1:p4 name=idle-term tab=w1:t4 workspace=w1 "
+            "workspace_name=demo project=demo prefix=- registered=no fg=none bg=0 last_cmd=ended "
+            "idle=10m idle_s=600 tab_panes=1 evidence=empty-shell')\n"
+            f"print('reclaim: object=worktree {wt} project=demo evidence=merged')\n"
+            f"print('reclaim: object=worktree {wt2} project=demo evidence=merged')\n",
+            encoding="utf-8",
+        )
+
+        with mock.patch.dict(os.environ, run.fake_env()):
+            res = resources.Resources(
+                audit=audit_script,
+                audit_cwd=self.project,
+                keep_path=self.tmp / "keep.json",
+                seen_path=self.tmp / "seen.json",
+                clean_log_path=self.tmp / "clean.jsonl",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                res.check()
+                snap = self._wait_check_done(res.snapshot)
+
+            items = {item["id"]: item for item in snap["items"]}
+            self.assertEqual(items["terminal:w1:p4"]["cwd"], str(self.project))
+            self.assertEqual(items[f"worktree:{wt}"]["cleanable"], "no")
+            self.assertEqual(items[f"worktree:{wt}"]["reason"], "有 agent 正在使用这个目录，不清理")
+            self.assertEqual(items[f"worktree:{wt2}"]["cleanable"], "auto")
+
+            fake_herdr.add_failure(
+                self.herdr, command="pane process-info", who="w1:p4", nth=2, exit=1, stderr="process-info failed\n", times=1
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                out = res.clean(["terminal:w1:p4"])
+            self.assertFalse(out["results"][0]["ok"], out)
+            self.assertIn("无法读取这个终端的前台进程", out["results"][0]["message"])
+            self.assertEqual(fake_herdr.closed(self.herdr), [])
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                out = res.clean(["terminal:w1:p4"])
+            self.assertTrue(out["results"][0]["ok"], out)
+            self.assertEqual([r["pane"] for r in fake_herdr.closed(self.herdr) if r["what"] == "pane"], ["w1:p4"])
+
+            # 无 agent 占用时，若核对前 snapshot 失败，仍应拦截删除 worktree。
+            fake_herdr.add_failure(self.herdr, command="api snapshot", exit=1, stderr="snapshot boom\n", times=3)
+            with contextlib.redirect_stdout(io.StringIO()):
+                out = res.clean([f"worktree:{wt2}"])
+            self.assertFalse(out["results"][0]["ok"], out)
+            self.assertIn("核对失败", out["results"][0]["message"])
+            self.assertTrue(wt2.exists())
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                out = res.clean([f"worktree:{wt2}"])
+            self.assertTrue(out["results"][0]["ok"], out)
+            self.assertFalse(wt2.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
