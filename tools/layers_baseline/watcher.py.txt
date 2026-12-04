@@ -1,3 +1,1 @@
 watcher.py -> infer | 清零：R8 | _agy_display_name
-watcher.py -> run herdr | 次数：1 | 清零：B11b | 轮询读取窗格进程信息起 herdr
-watcher.py -> run gh | 次数：7 | 清零：B11b | 轮询仓库议题与合并请求起 gh
