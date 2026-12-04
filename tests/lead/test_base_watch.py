@@ -136,7 +136,7 @@ class WatchWorkerCase(BaseCase):
         self.age_workers(11)
 
     def test_1_reports_the_idle_worker_of_this_workspace_once(self):
-        """`watch.py:1244-1249` 按工作区筛，`:1324-1374` 判卡住，`:1366-1372` 那句；已报过的不重报。"""
+        """`watch.py:1244-1249` 按工作区筛，`:1330-1374` 判卡住，`:1366-1372` 那句；已报过的不重报。"""
         self.two_workers()
         self.first_round_then_age()
 
@@ -162,7 +162,7 @@ class WatchWorkerCase(BaseCase):
         self.assertEqual(self.stuck_lines(done), [])
 
     def test_3_working_workers_are_not_stuck(self):
-        """`watch.py:1324`：只有 `idle`、`done`、`blocked` 的工人才判卡住。"""
+        """`watch.py:1330`：只有 `idle`、`done`、`blocked` 的工人才判卡住。"""
         self.two_workers(status="working")
         self.first_round_then_age()
 
@@ -199,7 +199,7 @@ class WakeWatchLineCase(BaseCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         errors = [line for line in done.out.splitlines() if line.startswith("error: watch herdr ")]
         self.assertEqual(len(errors), 1, done.out)
-        # herdr 退出非零时报它自己的错，不是「没吐 JSON」那句（`wake.py:154`、`:160` 是另一种情况）。
+        # herdr 退出非零时报它自己的错，不是「没吐 JSON」那句（`wake.py:155`、`:161` 是另一种情况）。
         self.assertNotEqual(errors[0], HERDR_NOT_JSON)
 
 
