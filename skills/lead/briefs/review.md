@@ -95,16 +95,27 @@ the candidate did not edit, skip, filter, or weaken specification tests and
 did not bypass checks with ignores, configuration changes, or swallowed
 errors.
 
-Tests belong to the test-writer. List the test files (`tests/**`, `**/*.test.*`,
-`**/*.e2e.*`) changed in `origin/<TARGET>...HEAD` (the PR's own diff; changes that
-only came in by merging `TARGET` do not count) and compare them between the head
-at the test-writer's `DONE` and the head under review. A test file added or
-changed after the test-writer's `DONE`, which neither the issue, a lead comment,
-nor a relay handoff note on the issue (`接力将只差测试文件的修复交给测试写手 <工人名>，准许修改测试文件：<路径>…`)
+On high-risk issues (where `test-writer` wrote tests first), tests belong to
+the test-writer. List the test files (`tests/**`, `**/*.test.*`, `**/*.e2e.*`)
+changed in `origin/<TARGET>...HEAD` (the PR's own diff; changes that only came in
+by merging `TARGET` do not count) and compare them between the head at the
+test-writer's `DONE` and the head under review. A test file added or changed
+after the test-writer's `DONE`, which neither the issue, a lead comment, nor a
+relay handoff note on the issue (`接力将只差测试文件的修复交给测试写手 <工人名>，准许修改测试文件：<路径>…`)
 permits, is `REVIEW FAIL`. It does not count when the implementer or fixer ran
 as Opus under a lead `--pin` (`--pin implement=opus` or `--pin fixer=opus`) and
 the lead's comment says so, or when the relay handed the repair to the ticket's
-Opus test-writer via that issue note for those named test files (测试写手交活以后新增或改了测试文件、单子、领队评论或接力在 issue 上按 `接力将只差测试文件的修复交给测试写手` 留的说明没有准许的，`REVIEW FAIL`；领队 pin 的 Opus 实现者或修复者，以及接力按该说明交给测试写手修改那几个指定测试文件的不算).
+Opus test-writer via that issue note for those named test files (高风险单测试写手交活以后新增或改了测试文件、单子、领队评论或接力在 issue 上按 `接力将只差测试文件的修复交给测试写手` 留的说明没有准许的，`REVIEW FAIL`；领队 pin 的 Opus 实现者或修复者，以及接力按该说明交给测试写手修改那几个指定测试文件的不算).
+
+On low- or normal-risk issues, the implementer and fixer write and update tests
+together with the code; do not fail a PR simply because they changed test files,
+but verify they did not weaken, skip, or delete existing tests. For every low- or
+normal-risk issue that changes behavior, inject 1–2 faults into the changed
+implementation itself (for example, flip a condition, alter a constant, or drop a
+side effect, following rule 8 of `skills/lead/TEST-RULES.md`), run the relevant
+tests, and restore the files afterward: if no test fails, the verdict is
+`REVIEW FAIL` under Category 6 (`类别 6：测试没卡到`). State in the review
+comment which 1–2 faults you injected and which test(s) turned red (低、普通风险且改了行为的单，把这次改的实现改坏一两处——例如条件反过来、常量改掉、删一步副作用，按 `TEST-RULES.md` 第 8 条——跑测试并复原；没有测试变红就判 `REVIEW FAIL`，归类别 6「测试没卡到」，并在评审留言里写明改坏了哪一两处、哪条测试变红).
 
 Merge the current `TARGET` into the worktree with a normal local merge and no
 rebase. If it conflicts, abort that local merge.
@@ -191,7 +202,8 @@ merge commit. This first line is parsed by relay; do not translate or reformat
 it (由 relay 机器解析，不得翻译、不得改格式). If the review cannot start, use
 `BLOCKED <reason>` instead. Then give every acceptance
 and full-check command with its actual result line (or when check results were adopted, the `完整检查：采信实现者 <head sha> 的结果` line along with diff-related test commands and result lines), in the first round the `逐条对照` section, each failure classified as
-new, pre-existing, or not exempted under `main-red`, any adversarial probe and
+new, pre-existing, or not exempted under `main-red`, any fault-injection check
+(which 1–2 spots were broken and which test failed) or adversarial probe and
 result, and every finding leading to FAIL starting with `类别 N：` at the beginning of the line (where N is 1–6), with its category cited from the six allowed categories, quoted original text, `file:line`, impact, and required repair (每条导致 FAIL 的发现以 `类别 N：` 开头写在行首，N 为 1–6，并引用原文、`file:line`、影响与要求修复内容). Any finding that cannot cite one of the six categories must be written under a `不挡合并：` section (`file:line`, impact, recommendation); only non-blocking findings still results in `REVIEW PASS <reviewed head sha>`. Do not
 post another comment or perform another action after this comment until the next
 review round begins, except for the narrow supplemental-PASS case below.

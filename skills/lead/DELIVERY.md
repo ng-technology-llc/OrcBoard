@@ -29,7 +29,7 @@ The charter's `Phase: development | production` selects the delivery path
 (default `development`). In `development`, choose by risk:
 
 - **Light path:** normal or low risk. Before dispatch, the approach check in PLAN.md step 6 applies; other tickets skip
-  it. The test-writer writes failing tests only for acceptance and invariants (section 3). Use one
+  it. The implementer writes tests together with the code following `TEST-RULES.md` (section 3). Use one
   independent review round following `briefs/review.md`.
 - **Full path:** high risk, and every issue while the phase is `production`.
   The rest of this lifecycle applies unchanged, with adversarial tests and a
@@ -44,39 +44,41 @@ worktree that belongs to another live issue.
 
 ## 3. Failing tests
 
-Every issue that changes behavior starts with failing tests, at every risk
-level. All tests are written test-first, and always by Opus, the strongest model,
-because the tests decide what the implementation has to satisfy.
-`roles.py dispatch --relay` therefore starts the relay at the `test-writer`
-(with the `test-writer` brief) for every issue, queued or not; the relay starts
-the implementer only after the red tests are on the branch.
+Only high-risk issues start with failing tests written first by Opus, the
+strongest model (`test-writer`), because on high-risk issues the tests decide
+what the implementation has to satisfy. `roles.py dispatch --relay` therefore
+starts the relay at the `test-writer` (with the `test-writer` brief) only when
+`--risk high`, queued or not; the relay starts the implementer only after the
+red tests are on the branch.
 
-On the light path (normal or low risk), the test-writer writes only acceptance and invariants. On the full path
-(high risk), each judgment sentence in the issue gets a test, and each hit
-under "same rule elsewhere" gets one too. Use at least two realistic fixture
-rows and at least one real code path. The new tests must fail on the branch for
-the named missing behavior twice in a row. When unsure, write the test.
+On the light path (normal or low risk), `roles.py dispatch --relay` dispatches
+the implementer directly (checking the machine-wide cap and queuing if full),
+and the implementer writes tests together with the code following
+`skills/lead/TEST-RULES.md`. On the full path (high risk), each judgment
+sentence in the issue gets a test, and each hit under "same rule elsewhere" gets
+one too. Use at least two realistic fixture rows and at least one real code
+path. The new tests must fail on the branch for the named missing behavior twice
+in a row. When unsure on a high-risk issue, write the test.
 
-Only an issue that changes no behavior (documentation only, wording only,
-comments only) may skip this step: dispatch it with
-`--no-tests-first "<reason>"` (`go.py start` passes it on). The reason is
-appended to `decisions.md` and kept in `dispatch-<n>.json`, never in relay
-state. A high-risk issue refuses the flag. The relay starts the implementer
-after the test-writer as `high`, so a normal-risk implementer runs on the
-high-risk model row; this is accepted.
+`--no-tests-first "<reason>"` is redundant on low- or normal-risk issues (it is
+accepted with a `note:` line and is no longer written to `decisions.md`). A
+high-risk issue refuses the flag.
 
-Test files (`tests/**`, `**/*.test.*`, `**/*.e2e.*`) belong to the test-writer.
-An implementer or fixer found a test that has to change replies `BLOCKED`, and
-the lead dispatches the Opus test-writer. The only other workers who may edit
-test files are an implementer or fixer the lead dispatched with
-`--pin implement=opus` or `--pin fixer=opus`; a fix that only changes test
-timing after a flaky CI run goes to such an Opus fixer.
+On high-risk issues, test files (`tests/**`, `**/*.test.*`, `**/*.e2e.*`)
+belong to the `test-writer`. An implementer or fixer who finds a test that has
+to change replies `BLOCKED`, and the lead dispatches the Opus `test-writer`.
+The only other workers who may edit test files on a high-risk issue are an
+implementer or fixer the lead dispatched with `--pin implement=opus` or
+`--pin fixer=opus`; a fix that only changes test timing after a flaky CI run
+goes to such an Opus fixer. On low- or normal-risk issues, the implementer and
+fixer write and edit tests alongside code following `skills/lead/TEST-RULES.md`.
 
 ## 4. Candidates
 
 Dispatch exactly one candidate per issue. A candidate works only in its own
-worktree and branch, leaves the failing tests unchanged, runs the project's
-acceptance commands, commits, and reports the exact result.
+worktree and branch, leaves the failing tests unchanged on high-risk issues (and
+writes tests together with code on low- or normal-risk issues), runs the
+project's acceptance commands, commits, and reports the exact result.
 
 ## 5. Open the pull request
 
@@ -94,10 +96,13 @@ When the PR carries check results in the fixed format (`CHECK <exit code> <head 
 
 On the light path, review follows `briefs/review.md`: first round conducts item-by-item verification, subsequent review rounds lock scope to previous FAIL items and new changes, FAIL is judged strictly by the six allowed categories, and non-blocking findings are recorded under 「不挡合并：」 without blocking merge (the lead decides whether to open a separate issue).
 
-For a high-risk issue, the reviewer also writes adversarial tests for the
-issue invariants and breaks each new rule once to see a test fail. A failure is
+For every issue that changes behavior, the reviewer breaks 1–2 spots in the
+changed implementation to confirm a test turns red; for a high-risk issue, the
+reviewer also writes adversarial tests for the issue invariants and breaks each
+new rule once to see a test fail. A failure (including no test failing when the
+implementation is broken) is
 `REVIEW FAIL`. A non-memory conflict with the target branch is `REVIEW CONFLICT`
-(does not count as a FAIL round, does not count towards `--max-rounds`, and is returned to the implementer to merge target). On the first REVIEW FAIL for a low- or normal-risk issue, the original implementer's tab is closed and repair escalates to a fixer dispatched at high strength in the original worktree; subsequent repairs stay with that fixer. High-risk issues remain with the original implementer. The fixer changes code, never the failing tests, ignored rules, or skips. Then run a fresh review.
+(does not count as a FAIL round, does not count towards `--max-rounds`, and is returned to the implementer to merge target). On the first REVIEW FAIL for a low- or normal-risk issue, the original implementer's tab is closed and repair escalates to a fixer dispatched at high strength in the original worktree; subsequent repairs stay with that fixer. High-risk issues remain with the original implementer. On high-risk issues, the fixer changes code only unless authorized for test files; on low- or normal-risk issues, the fixer may update tests alongside code without loosening, skipping, or deleting tests (`TEST-RULES.md` rule 6). Then run a fresh review.
 
 The default stop count is two review rounds. A second failed round returns the
 findings to the lead (`wake: review-failed`) to split or clarify tickets.
