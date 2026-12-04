@@ -259,34 +259,40 @@ def _record_private_base_violations(
             )
 
 
+def _summary_line(entry_count: int, file_count: int) -> str:
+    return f"check_layers: baseline {entry_count} entries in {file_count} files"
+
+
 def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
     modules, unregistered_roots, unregistered_pkgs = find_all_product_modules(root_dir)
 
     violations: list[str] = []
     output_lines: list[str] = []
 
+    baseline_entries, entry_count, file_count, baseline_errors = parse_baseline(root_dir, baseline_path)
+
+    def fail() -> tuple[int, list[str]]:
+        output_lines.append(_summary_line(entry_count, file_count))
+        output_lines.append("check_layers: FAILED")
+        return 1, output_lines
+
     if unregistered_roots or unregistered_pkgs:
         for r in unregistered_roots:
             output_lines.append(f"check_layers: unregistered root file '{r}' — must be assigned to a layer")
         for pkg_file in unregistered_pkgs:
             output_lines.append(f"check_layers: unregistered package file '{pkg_file}' — must be assigned to a layer")
-        return 1, output_lines
+        return fail()
 
-    baseline_entries, entry_count, file_count, baseline_errors = parse_baseline(root_dir, baseline_path)
     if baseline_errors:
         output_lines.extend(baseline_errors)
-        output_lines.append(f"check_layers: baseline {entry_count} entries in {file_count} files")
-        output_lines.append("check_layers: FAILED")
-        return 1, output_lines
+        return fail()
 
     used_baseline: set[str] = set()
 
     for _entry_key, entry_line in baseline_entries.items():
         if "清零：" not in entry_line:
             output_lines.append(f"check_layers: baseline entry missing '清零：': {entry_line}")
-            output_lines.append(f"check_layers: baseline {entry_count} entries in {file_count} files")
-            output_lines.append("check_layers: FAILED")
-            return 1, output_lines
+            return fail()
 
     # Inspect each module
     all_files = {m.file_path: m for m in modules.values()}
@@ -296,7 +302,7 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
             tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
         except (OSError, SyntaxError) as e:
             output_lines.append(f"check_layers: syntax error in {pm.rel_path}: {e}")
-            return 1, output_lines
+            return fail()
 
         # 1. Check domain layer forbidden calls & imports
         if pm.pkg == "domain":
@@ -443,9 +449,7 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
             tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
         except (OSError, SyntaxError) as e:
             output_lines.append(f"check_layers: syntax error in {rel_path}: {e}")
-            output_lines.append(f"check_layers: baseline {entry_count} entries in {file_count} files")
-            output_lines.append("check_layers: FAILED")
-            return 1, output_lines
+            return fail()
 
         _record_private_base_violations(
             tree, rel_path, baseline_entries, used_baseline, violations
@@ -463,7 +467,7 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
         for s in stale_baseline:
             output_lines.append(f"  {s}：已修好，请删掉这一行")
 
-    output_lines.append(f"check_layers: baseline {entry_count} entries in {file_count} files")
+    output_lines.append(_summary_line(entry_count, file_count))
 
     if violations or stale_baseline:
         output_lines.append("check_layers: FAILED")

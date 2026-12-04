@@ -526,6 +526,14 @@ def main() -> None:
             print(f"check-fast: FAIL {name}", file=sys.stderr)
             failed = True
 
+    # 改了分层检查覆盖的文件或规则本身时跑分层检查。
+    # 放在 is_doc_only 之前：基线文件是 .txt，只改基线也要查。
+    if layers_check_needed(files):
+        print("check-fast: 跑分层检查...")
+        if not run_check_layers(python):
+            print("check-fast: FAIL check_layers", file=sys.stderr)
+            failed = True
+
     # 只改了文档 → 跑完两项比对，其余检查与测试跳过
     if is_doc_only(files):
         if failed:
@@ -549,13 +557,6 @@ def main() -> None:
     if not run_check_ruff(python, files):
         print("check-fast: FAIL check_ruff", file=sys.stderr)
         failed = True
-
-    # 改了分层检查覆盖的文件或规则本身时跑分层检查
-    if layers_check_needed(files):
-        print("check-fast: 跑分层检查...")
-        if not run_check_layers(python):
-            print("check-fast: FAIL check_layers", file=sys.stderr)
-            failed = True
 
     # 改了 tools/move_allow/ 或 --files 列的文件时跑搬家核对
     move_targets = get_move_allow_targets()

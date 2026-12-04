@@ -7,16 +7,19 @@
 - orc/ 登记为 orc.base（含 _ 开头文件与 __init__.py）、同层只放行 orc.base -> common、上层可用 orc.base、orc/ 下未登记文件报错；
 - 八个旧包保持跳过 _ 开头文件；
 - orc.base._* 私有模块在 orc/base/ 外导入报错（含领队脚本、orcboard、web/），领队脚本与 orcboard 不查层号；
-- check_fast_runner.layers_check_needed 覆盖新旧触发路径。
+- check_fast_runner.layers_check_needed 覆盖新旧触发路径，且只改基线文件时快检真的跑分层检查。
 """
 
 import importlib.util
+import io
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECK_LAYERS = ROOT / "tools" / "check_layers.py"
@@ -263,6 +266,10 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         combined = out + err
         self.assertEqual(rc, 1, combined)
         self.assertIn("unregistered package file 'orc/entry/cli.py'", combined)
+        self.assertEqual(
+            err.splitlines()[-2:],
+            ["check_layers: baseline 0 entries in 0 files", "check_layers: FAILED"],
+        )
 
     def test_eight_legacy_packages_still_skip_underscore_files(self):
         repo = self.make_repo(
@@ -370,6 +377,23 @@ class FastRunnerLayersNeededTest(unittest.TestCase):
         for path in expected_false:
             with self.subTest(expected=False, path=path):
                 self.assertFalse(runner.layers_check_needed([path]), f"{path} 不应当触发分层检查")
+
+    def test_baseline_only_change_still_runs_layers_check(self):
+        """基线文件是 .txt：整个提交只改基线时，不能被「只改了文档」提前放走。"""
+        runner = load_check_fast_runner()
+        calls = []
+        runner.changed_files = lambda commit_range: ["tools/layers_baseline/domain/asks.py.txt"]
+        runner.run_contract_manifest = lambda python: True
+        runner.run_lead_contract_copy = lambda python: True
+        runner.run_check_layers = lambda python: calls.append(python) or False
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["check_fast_runner.py"]):
+            with redirect_stdout(out), redirect_stderr(err):
+                with self.assertRaises(SystemExit) as raised:
+                    runner.main()
+        self.assertEqual(raised.exception.code, 1, out.getvalue() + err.getvalue())
+        self.assertEqual(len(calls), 1)
+        self.assertIn("check-fast: FAIL check_layers", err.getvalue())
 
 
 if __name__ == "__main__":
