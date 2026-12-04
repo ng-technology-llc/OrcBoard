@@ -17,6 +17,8 @@
 
 座位检查顺带报冷读过还没发的答复（#42）：`seat.py mine` 在 `mine` 或 `lost:` 那一行之后打 `owed:` 行，
 第一行和退出码都不变。这一组的夹具和注入方式见 `tests/lead/test_lead_owed.py` 的文件头。
+
+收旧领队窗格（#147）：`RetireViaBaseTest` 验证 `seat.py retire` 拒绝传入 AI 名字、识别全路径前台进程以及忽略输入框灰色建议字。
 """
 
 import json
@@ -338,6 +340,61 @@ class MineOwedTest(kit.OwedCase):
             self.assertNotIn("Traceback", nothing.stderr, self.shown(nothing))
             self.assertEqual((nothing.returncode, nothing.stdout.splitlines()),
                              (1, ["lost: none", kit.owed_line(kit.BORROW_NAME, 5)]), self.shown(nothing))
+
+
+class RetireViaBaseTest(SuccessorWorld):
+    """`seat.py retire` 改调底座终端口子后的边界行为（#147）。"""
+
+    OLD_PANE = "w1:p2"
+    OLD_NAME = "lead-storefront-old"
+    OLD_PID = fh.PID_MAX + 102
+    SEP = "─" * 40
+    IDLE_VISIBLE = f"编的上一段输出\n{SEP}\n❯ \n{SEP}\n  ? for shortcuts\n"
+    RECENT_HANDED_OFF = "编的接班话 MK1\nHANDED-OFF\n"
+
+    def add_old_lead(self, *, argv=("claude",), screen=IDLE_VISIBLE, ansi=None):
+        fh.add_tab(self.state, "w1:t2", ws="w1", label=self.OLD_NAME)
+        fh.add_pane(
+            self.state,
+            self.OLD_PANE,
+            tab="w1:t2",
+            cwd=self.project,
+            screen=screen,
+            screens={"recent-unwrapped": self.RECENT_HANDED_OFF},
+            ansi=ansi,
+            foreground=[(self.OLD_PID, "claude", list(argv))],
+        )
+        fh.add_agent(self.state, self.OLD_PANE, name=self.OLD_NAME, status="idle")
+
+    def closed_panes(self):
+        return [r["pane"] for r in fh.closed(self.state) if r.get("what") == "pane"]
+
+    def test_retire_rejects_agent_name_and_closes_nothing(self):
+        """传 AI 名字而非窗格编号时，`cmd_retire` 按 `kept: <名> unknown` 退出 1 且不关窗口。"""
+        self.add_old_lead()
+        done = self.seat("retire", self.OLD_NAME, "--marker", "MK1")
+        self.assertEqual(done.code, 1, shown(done))
+        self.assertEqual(done.out.splitlines(), [f"kept: {self.OLD_NAME} unknown"])
+        self.assertIn(self.OLD_PANE, self.panes())
+        self.assertEqual(fh.closed(self.state), [])
+
+    def test_retire_closes_when_foreground_argv0_is_full_path(self):
+        """前台进程 `argv[0]` 为全路径时仍认得出 `claude` 并按条件关闭旧领队窗格。"""
+        self.add_old_lead(argv=("/usr/local/bin/claude",))
+        done = self.seat("retire", self.OLD_PANE, "--marker", "MK1")
+        self.assertEqual(done.code, 0, shown(done))
+        self.assertEqual(done.out.splitlines(), [f"closed: {self.OLD_PANE}"])
+        self.assertEqual(self.closed_panes(), [self.OLD_PANE])
+
+    def test_retire_closes_when_input_box_only_has_gray_suggestion(self):
+        """输入框只有灰色建议字（纯文本有字、ANSI 带灰色序列）时按空输入框处理并关闭。"""
+        plain = f"编的上一段输出\n{self.SEP}\n❯ 编的建议字\n{self.SEP}\n  ? for shortcuts\n"
+        ansi = f"编的上一段输出\n{self.SEP}\n❯ \x1b[90m编的建议字\x1b[39m\n{self.SEP}\n  ? for shortcuts\n"
+        self.add_old_lead(screen=plain, ansi=ansi)
+        done = self.seat("retire", self.OLD_PANE, "--marker", "MK1")
+        self.assertEqual(done.code, 0, shown(done))
+        self.assertEqual(done.out.splitlines(), [f"closed: {self.OLD_PANE}"])
+        self.assertEqual(self.closed_panes(), [self.OLD_PANE])
 
 
 if __name__ == "__main__":

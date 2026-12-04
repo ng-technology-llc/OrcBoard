@@ -869,6 +869,9 @@ def cmd_retire(pane: str, marker: str) -> int:
         if not name.startswith("lead-"):
             print(f"kept: {pane} not-a-lead")
             return 1
+        if agent_data.get("pane_id") != pane:
+            print(f"kept: {pane} unknown")
+            return 1
     else:
         # Can't even look up the agent → unknown
         print(f"kept: {pane} unknown")
