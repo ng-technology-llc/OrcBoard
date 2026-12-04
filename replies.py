@@ -13,7 +13,8 @@ import time
 from datetime import datetime
 
 import common.beats as beats
-import herdr
+from orc.base import terminal
+from orc.base.terminal import TerminalError
 import infer
 import perf
 from common.models import model_display_name
@@ -209,8 +210,8 @@ class ReplySummarizer(threading.Thread):
                 screen = ""
                 try:
                     # 只读 visible、不带 --lines，理由见 web/handler.py 的 /api/peek（#1397）
-                    screen = herdr.read(pane, "visible")
-                except herdr.HerdrError:
+                    screen = terminal.read(pane, source="visible")
+                except TerminalError:
                     screen = ""
                 cleaned = denoise(screen)
                 if cleaned.strip():
@@ -380,8 +381,8 @@ def get_reply_summary(poller, pane: str) -> dict:
         screen = ""
         try:
             # 只读 visible、不带 --lines，理由见 web/handler.py 的 /api/peek（#1397）
-            screen = herdr.read(pane, "visible")
-        except herdr.HerdrError:
+            screen = terminal.read(pane, source="visible")
+        except TerminalError:
             screen = ""
         cleaned = denoise(screen)
         if cleaned.strip():

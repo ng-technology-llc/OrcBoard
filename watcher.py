@@ -17,7 +17,8 @@ from datetime import datetime
 from pathlib import Path
 
 from domain.workers import NO_TOOL_SECONDS
-import herdr
+from orc.base import terminal
+from orc.base.terminal import TerminalError
 import infer
 import readonly
 import common.beats as beats
@@ -322,8 +323,8 @@ def read_agent_model(agent):
 
 def _detection_screen(pane):
     try:
-        return herdr.read(pane, "detection")
-    except herdr.HerdrError:
+        return terminal.read(pane, source="detection")
+    except TerminalError:
         return ""
 
 

@@ -100,3 +100,43 @@
 - `--json` 的 schema：`docs/contract/schemas/commands/term-read.schema.json`（失败时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
 - 会用到的退出码：0、1（`gone`）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。
 - 会写哪些文件：无（只读）。
+
+### `orcboard term send`
+
+- 命令：`orcboard term send <target> <text> [--confirm] [--timeout <秒>] [--json]`
+- 做什么（一句）：向终端 AI 发送文本（去掉首尾空白），可选等待其进入 `working` 状态；经看板发的话会进发话记录，经这个命令发的不进（今天领队直接敲 herdr 也不进，这一点不变；本命令不限长度、不记发话记录、不遮密钥）。
+- 参数：`<target>`（终端编号、AI 名字，或未带 `--confirm` 时的 `<machine>/<pane>`，必填）、`<text>`（要发送的文字，必填；以 `-` 开头的话会被当成选项，需先写 `--` 再写话，例如 `orcboard term send <target> -- "- 先做 A"`）、`--confirm`（发送后等待进入 `working` 状态，仅限本机目标）、`--timeout <秒>`（默认 60，只在带 `--confirm` 时用于等待）、`--json`（输出 JSON 对象）。
+- 文字输出的行首词：`sent:`（`sent: <target>`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/term-ack.schema.json`（失败时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
+- 会用到的退出码：0、1（`gone`）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。同一个 `timeout:` 词，`wait` 等到超时退出 1、`send` 退出 5：`send` 退出 5 且词为 `timeout` 时话可能已经发出去了（带 `--confirm` 等不到 `working` 时话已进了对方窗口；发话子进程超时时是否发出不确定），这时不要直接重发，先用 `orcboard term read` 查看屏幕确认。失败信息里不带发出去的话（会替换为 `<text>`）。
+- 会写哪些文件：无（不写发话记录；经看板发的话才进发话记录，经这个命令发的不进）。
+
+### `orcboard term keys`
+
+- 命令：`orcboard term keys <target> <key> [<key>…] [--json]`
+- 做什么（一句）：在单次调用中向终端依次发送一个或多个按键。
+- 参数：`<target>`（终端编号、AI 名字或 `<machine>/<pane>`，必填）、`<key>`（至少一个按键名，不含空白，可写多个）、`--json`（输出 JSON 对象）。
+- 文字输出的行首词：`pressed:`（`pressed: <target> <空格连起来的键>`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/term-ack.schema.json`（失败时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
+- 会用到的退出码：0、1（`gone`）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。
+- 会写哪些文件：无（只向终端发送按键）。
+
+### `orcboard term wait`
+
+- 命令：`orcboard term wait <target> --timeout <秒> [--until <状态>]… [--json]`
+- 做什么（一句）：等待本机终端 AI 达到指定状态之一，在时限内到达输出状态，超时退出 1。
+- 参数：`<target>`（本机终端编号或 AI 名字，必填）、`--timeout <秒>`（必填，非负超时秒数）、`--until <状态>`（期望状态，可写多次，可选 `idle`、`working`、`done`、`blocked`、`unknown`；不写时默认为 `idle`、`done`、`blocked`）、`--json`（输出 JSON 对象）。
+- 文字输出的行首词：`status:`（到达状态时输出 `status: <状态>`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/term-wait.schema.json`（失败或等到超时时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
+- 会用到的退出码：0、1（`timeout`：等到超时仍未到达目标状态，查过了、结果是没到；或 `gone`；注意同一个 `timeout:` 词，`wait` 等到超时退出 1、`send` 退出 5）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、外部命令卡死超时 `timeout`、`error`）。
+- 会写哪些文件：无（只读等待）。
+
+### `orcboard term close`
+
+- 命令：`orcboard term close <target> [--whole-group] [--json]`
+- 做什么（一句）：关闭本机终端窗格或其所在整组标签页。
+- 参数：`<target>`（本机终端编号或 AI 名字，必填）、`--whole-group`（关闭目标所在的整个标签页；标签页里只有一个窗格时默认也会整页关闭）、`--json`（输出 JSON 对象）。
+- 文字输出的行首词：`closed:`（`closed: <target>`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/term-ack.schema.json`（失败时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
+- 会用到的退出码：0、1（`gone`：没有这个终端）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。
+- 会写哪些文件：无（只关闭目标终端窗格或标签页）。
