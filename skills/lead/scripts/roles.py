@@ -23,6 +23,8 @@ from typing import Any, Callable, Optional
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base.screen import TRUST_FOLDER_CHOICE, TRUST_FOLDER_PROMPT, find_trust_folder_dialog  # noqa: E402,F401  转引用，B22 删
 import capacity  # noqa: E402
 import coordfile  # noqa: E402
 
@@ -2838,14 +2840,6 @@ def close_created_tab(tab_id: str) -> None:
         pass
 
 
-TRUST_FOLDER_PROMPT = re.compile(
-    r"\b(?:trust this folder|trust the contents of this project)\b",
-    re.IGNORECASE,
-)
-TRUST_FOLDER_CHOICE = re.compile(
-    r"\btrust and continue\b|\byes, i trust this folder\b",
-    re.IGNORECASE,
-)
 TRUST_FOLDER_DECLINE = re.compile(
     r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?No,\s*exit\s*$",
     re.IGNORECASE,
@@ -2854,13 +2848,6 @@ TRUST_FOLDER_ACCEPT = re.compile(
     r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?Yes,\s*I\s+trust\s+this\s+folder\s*$",
     re.IGNORECASE,
 )
-
-
-def find_trust_folder_dialog(pane_text: str) -> bool:
-    return bool(
-        TRUST_FOLDER_PROMPT.search(pane_text)
-        and TRUST_FOLDER_CHOICE.search(pane_text)
-    )
 
 
 # Claude Code 2.1.326 asks separately about every --add-dir directory it has not

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/commands/term-error.schema.json",
+  "title": "orcboard term error",
+  "description": "orcboard term 命令失败时 --json 的标准输出格式。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "ok",
+    "error"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": false,
+      "description": "命令执行失败"
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "invalid",
+            "unsupported",
+            "gone",
+            "readonly",
+            "missing",
+            "not_running",
+            "timeout",
+            "error"
+          ],
+          "description": "对应 TerminalError.kind 的错误分类词"
+        },
+        "message": {
+          "type": "string",
+          "description": "人看得懂的错误原因"
+        }
+      }
+    }
+  }
+}
