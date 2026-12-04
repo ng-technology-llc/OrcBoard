@@ -369,5 +369,166 @@ class AuditCleanupCase(unittest.TestCase):
         self.assertCountEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
 
 
+class CleanupSnapshotPathsCase(unittest.TestCase):
+    """补充覆盖改调底座后既有安全网未触及的路径（#158）。"""
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-cleanup-extra-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.runs = 0
+        self.w = build_world(self.tmp)
+
+    def _add_ps_rows(self, *rows):
+        table_path = self.w.stand_ins / "table.json"
+        table = json.loads(table_path.read_text(encoding="utf-8"))
+        table.extend(rows)
+        table_path.write_text(json.dumps(table), encoding="utf-8")
+
+    def _run_cleanup(self, *extra):
+        self.runs += 1
+        log = self.tmp / f"fake-bin-{self.runs}.log"
+        log.write_text("", encoding="utf-8")
+        done = lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.w.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.w.coord), *extra,
+            cwd=self.w.project,
+            env={
+                "HERDR_WORKSPACE_ID": "w1",
+                "ORCBOARD_FAKE_BIN_LOG": str(log),
+            },
+            path_first=[self.w.stand_ins],
+        )
+        self.assertEqual(log.read_text(encoding="utf-8"), "", "起了 tools/fake-bin 里不许起的程序")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        return done.out.splitlines()
+
+    def _write_finished(self, names):
+        entries = [{"name": name, "finished_at": "2026-01-01T00:00:00+00:00"} for name in names]
+        (self.w.coord / "finished.json").write_text(
+            json.dumps({"version": 1, "entries": entries}) + "\n",
+            encoding="utf-8",
+        )
+
+    def _finished_names(self):
+        data = json.loads((self.w.coord / "finished.json").read_text(encoding="utf-8"))
+        return [entry["name"] for entry in data["entries"]]
+
+    def _closed_tabs(self):
+        return [r["tab"] for r in fh.closed(self.w.herdr) if r["what"] == "tab"]
+
+    def _tab_ids(self):
+        return [t["tab_id"] for t in fh.tabs(self.w.herdr)]
+
+    def test_cleanup_closes_tab_identified_only_by_agent_name(self):
+        """标签页名字不带前缀和单号时，靠快照 `agents` 里的 AI 名字仍认得出做完的工人并关掉。"""
+        fh.add_tab(self.w.herdr, "w1:t5", ws="w1", label="misc-worker")
+        fh.add_pane(self.w.herdr, "w1:p5", tab="w1:t5", cwd=self.w.project, shell_pid=4194420)
+        fh.add_agent(self.w.herdr, "w1:p5", name="orc-x7b", status="done")
+        self._add_ps_rows(_ps_row(4194420, HERDR_SERVER, 4194420, "-zsh"))
+
+        lines = self._run_cleanup()
+
+        self.assertIn("w1:t5", self._closed_tabs())
+        self.assertIn("closed: w1:t5 misc-worker", lines)
+        self.assertNotIn("w1:t5", self._tab_ids())
+
+    def test_cleanup_prunes_finished_json_using_tabs_and_agents(self):
+        """`prune_finished_entries` 从单次快照读 `tabs` 和 `agents`，只清掉确认已不存在的条目。"""
+        fh.add_tab(self.w.herdr, "w1:t5", ws="w1", label="orc-xtab")
+        fh.add_pane(
+            self.w.herdr,
+            "w1:p5",
+            tab="w1:t5",
+            cwd=self.w.project,
+            shell_pid=4194420,
+            foreground=[(4194421, "node", ["node", "app.js"])],
+        )
+        fh.add_tab(self.w.herdr, "w1:t6", ws="w1", label="other-label")
+        fh.add_pane(self.w.herdr, "w1:p6", tab="w1:t6", cwd=self.w.project, shell_pid=4194422)
+        fh.add_agent(self.w.herdr, "w1:p6", name="orc-xagent", status="working")
+        self._add_ps_rows(
+            _ps_row(4194420, HERDR_SERVER, 4194420, "-zsh"),
+            _ps_row(4194421, 4194420, 4194421, "node app.js"),
+            _ps_row(4194422, HERDR_SERVER, 4194422, "-zsh"),
+        )
+        self._write_finished(["orc-xgone", "orc-xtab", "orc-xagent"])
+
+        self._run_cleanup()
+
+        self.assertEqual(self._finished_names(), ["orc-xtab", "orc-xagent"])
+
+    def test_cleanup_keeps_finished_json_when_herdr_is_down(self):
+        """herdr 读不到时，`prune_finished_entries` 直接返回，不动 `finished.json`。"""
+        self._write_finished(["orc-xgone"])
+        fh.set_down(self.w.herdr)
+
+        self._run_cleanup()
+
+        self.assertEqual(self._finished_names(), ["orc-xgone"])
+
+    def test_cleanup_reports_close_failed_when_tab_close_errors(self):
+        """`terminal.close` 抛 `TerminalError` 时，`close_herdr_tab` 接住并返回假。"""
+        fh.add_failure(self.w.herdr, command="tab close", who="w1:t2", code="internal")
+
+        lines = self._run_cleanup()
+
+        self.assertEqual(self._closed_tabs(), [])
+        self.assertIn("kept: w1:t2 orc-x7 close-failed", lines)
+        self.assertIn("w1:t2", self._tab_ids())
+
+    def test_cleanup_closes_multipane_tab_as_whole_group(self):
+        """多窗格标签页经 `whole_group=True` 整组关掉标签页，不只是关掉单个窗格。"""
+        fh.add_pane(
+            self.w.herdr,
+            "w1:p2b",
+            tab="w1:t2",
+            cwd=self.w.project,
+            shell_pid=4194420,
+            foreground=[(4194420, "zsh", ["-zsh"])],
+        )
+        fh.add_agent(self.w.herdr, "w1:p2b", name="orc-x7b", status="done")
+        self._add_ps_rows(_ps_row(4194420, HERDR_SERVER, 4194420, "-zsh"))
+
+        lines = self._run_cleanup()
+
+        self.assertEqual(self._closed_tabs(), ["w1:t2"])
+        self.assertIn("closed: w1:t2 orc-x7", lines)
+        self.assertNotIn("w1:t2", self._tab_ids())
+
+    def test_get_herdr_panes_filters_by_workspace_id(self):
+        """`get_herdr_panes` 传入 `workspace_id` 时只返回该工作区的窗格。"""
+        other = self.tmp / "ws" / "other"
+        other.mkdir()
+        fh.add_workspace(self.w.herdr, "w2", label="other", cwd=other)
+        fh.add_tab(self.w.herdr, "w2:t1", ws="w2", label="other")
+        fh.add_pane(self.w.herdr, "w2:p1", tab="w2:t1", cwd=other, shell_pid=4194420)
+
+        self.runs += 1
+        log = self.tmp / f"fake-bin-{self.runs}.log"
+        log.write_text("", encoding="utf-8")
+        code = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import cleanup\n"
+            "print(json.dumps({\n"
+            "    'all': [p['pane_id'] for p in cleanup.get_herdr_panes()],\n"
+            "    'w1': [p['pane_id'] for p in cleanup.get_herdr_panes('w1')],\n"
+            "    'w2': [p['pane_id'] for p in cleanup.get_herdr_panes('w2')],\n"
+            "}))\n"
+        )
+        done = run(
+            [sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parents[2] / "skills" / "lead" / "scripts")],
+            cwd=self.w.project,
+            env={"ORCBOARD_FAKE_BIN_LOG": str(log)},
+        )
+        self.assertEqual(log.read_text(encoding="utf-8"), "", "起了 tools/fake-bin 里不许起的程序")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        payload = json.loads(done.out)
+        self.assertCountEqual(payload["all"], ["w1:p1", "w1:p2", "w1:p3", "w1:p4", "w2:p1"])
+        self.assertCountEqual(payload["w1"], ["w1:p1", "w1:p2", "w1:p3", "w1:p4"])
+        self.assertEqual(payload["w2"], ["w2:p1"])
+
+
 if __name__ == "__main__":
     unittest.main()
