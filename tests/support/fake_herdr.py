@@ -1248,12 +1248,14 @@ def load(path):
 
 
 def _records(path, action, who, machine=None):
-    """`who` 这个对象的记录，依次。`who` 先解析成窗格：窗格编号是它自己，名字是叫这个名字的窗格（现在叫的，和记录里
-    当时叫的）。所以起名、改名之前按编号发的也在内，关掉以后照样查得到。两台机器上都对得上时不猜，要给 `machine=`。"""
+    """`who` 这个对象的记录，依次。`who` 先解析成窗格：窗格编号是它自己，名字是现在叫这个名字的窗格。所以起名、改名
+    之前按编号发的也在内；名字换给了别的窗格，原来那个窗格的记录就不算它的。现在指不到（关掉了、名字改走了）才回头
+    按记录里当时记下的名字和编号找。两台机器上都对得上时不猜，要给 `machine=`。"""
     with _locked(path, write=False) as state:
         records = [r for r in state["records"] if machine is None or r["machine"] == machine]
         panes = set(_where(state, who, machine))
-        panes.update((r["machine"], r["pane"]) for r in records if r["pane"] and who in (r["pane"], r["agent"]))
+        if not panes:
+            panes.update((r["machine"], r["pane"]) for r in records if r["pane"] and who in (r["pane"], r["agent"]))
         if len({m for m, _ in panes}) > 1:
             raise ValueError(f"{who} 在几台机器上都有，给 machine=")
         return [r for r in records if r["action"] == action and (r["machine"], r["pane"]) in panes]

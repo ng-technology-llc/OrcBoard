@@ -351,6 +351,27 @@ class FakeHerdrTest(unittest.TestCase):
         asked_every_way()
         self.assertEqual(fh.received(self.state, "orc-x7"), [])
 
+    def test_a_name_handed_to_another_pane_means_its_current_holder(self):
+        self.build_world()
+        fh.add_agent(self.state, "w1:p2", name="orc-next")
+        self.ok("agent", "prompt", "orc-lead", "old-before")
+        self.ok("agent", "rename", "w1:p1", "orc-lead-old")
+        self.ok("agent", "rename", "w1:p2", "orc-lead")
+        self.ok("agent", "prompt", "orc-lead", "to-new")
+        self.ok("agent", "prompt", "orc-lead-old", "to-old-only")
+        # orc-lead 现在是 w1:p2：名字离开 w1:p1 以后发给 w1:p1 的话不算它的。
+        self.assertEqual(fh.received(self.state, "orc-lead"), ["to-new"])
+        self.assertEqual(fh.received(self.state, "w1:p2"), ["to-new"])
+        self.assertEqual(fh.received(self.state, "orc-lead-old"), ["old-before", "to-old-only"])
+        self.assertEqual(fh.received(self.state, "w1:p1"), ["old-before", "to-old-only"])
+
+    def test_a_name_given_later_still_finds_what_its_pane_ran_before(self):
+        self.build_world()
+        self.ok("pane", "run", "w1:p2", "export X=1")
+        self.ok("agent", "start", "orc-x8", "--pane", "w1:p2", "--kind", "claude")
+        # 跑命令时窗格上还没有 AI，记录里没有这个名字：只有按现在叫 orc-x8 的窗格去找才查得到。
+        self.assertEqual(fh.commands_run(self.state, "orc-x8"), ["export X=1"])
+
     def test_blocked_agent_refuses_prompt(self):
         self.build_world()
         fh.set_status(self.state, "orc-x7", "blocked")
