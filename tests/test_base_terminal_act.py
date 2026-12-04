@@ -9,7 +9,8 @@
 - 假 herdr（tests/support/fake_herdr.py）：结果一律事后从它的状态里读（窗口的环境、收到的话、按过的键、跑过的
   命令行、关掉的标签页、聚焦的窗格）；
 - 一次性的小脚本：前两个词对上就照 herdr 的样子报错，把收到的参数原样写进报错；对不上就原样转给假 herdr。
-  假 herdr 自己做不出「报错里带着参数」，所以要它。
+  假 herdr 自己做不出「报错里带着参数」，所以要它。同一个架子还有两种对上以后的做法：一直不应答；用不是 JSON
+  的一行字报错，参数按某种转义写法带在里面。
 
 假 herdr 的状态里没有两样东西：每次调用带的 `--timeout`，和「一次也没被调用」。这两样读它写在状态文件旁边的
 调用记录（每答完一次记一行参数）。
@@ -22,6 +23,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -79,6 +81,66 @@ def one_off_herdr(words, fake_dir, code):
         "os.execv(FAKE, [FAKE, *args])",
         "",
     ])
+
+
+def one_off_herdr_doing(words, fake_dir, when_matched):
+    """一次性 herdr 小脚本的正文：`words` 两个词对上就跑 `when_matched` 这几行（`args` 是收到的全部参数），否则转给假 herdr。"""
+    return "\n".join([
+        f"#!{sys.executable}",
+        "import json",
+        "import os",
+        "import shlex",
+        "import sys",
+        "import time",
+        "",
+        f"WORDS = {list(words)!r}",
+        f"FAKE = {os.path.join(str(fake_dir), 'herdr')!r}",
+        "",
+        "args = sys.argv[1:]",
+        "if args[:2] == WORDS:",
+        *[f"    {line}" for line in when_matched],
+        "os.execv(FAKE, [FAKE, *args])",
+        "",
+    ])
+
+
+# 不应答：一直睡，比口子给任何一条命令的时限都长得多。口子的时限一到它就被结束，睡不到头；真睡到了头，说明
+# 口子没给这条命令设时限，这时以 3 退出，用例会因为没等到 timeout 而失败。
+NOT_ANSWERING = [
+    "time.sleep(120)",
+    'sys.stderr.write("one-off herdr: nobody stopped the command that does not answer\\n")',
+    "sys.exit(3)",
+]
+# 「不应答」的那条命令，用例只等这么多秒（见 ActCase.herdr_not_answering）。
+PATIENCE = 0.2
+
+# herdr 把收到的参数带回报错里的几种转义写法。JSON 那种汉字照原样写，不写成 \uXXXX。
+WRITTEN_BACK = {
+    "repr": "repr(args)",
+    "json": "json.dumps(args, ensure_ascii=False)",
+    "shell": "shlex.join(args)",
+}
+
+
+def failing_while_a_tab_is_named(label):
+    """小脚本对上以后的做法：本机有名字是 `label` 的标签页就照 herdr 的样子报 internal_error，没有就照旧转给假 herdr。"""
+    return [
+        'with open(os.environ["ORCBOARD_FAKE_HERDR_STATE"], encoding="utf-8") as handle:',
+        '    tabs = json.load(handle)["machines"][""]["tabs"]',
+        f"if any(tab['label'] == {label!r} for tab in tabs.values()):",
+        '    sys.stderr.write(json.dumps({"error": {"code": "internal_error", "message": "snapshot failed"}}) + "\\n")',
+        "    sys.exit(1)",
+    ]
+
+
+# 一段任务书那样的文字：三行，带双引号、单引号和反斜杠。
+BRIEF = '第一行机密甲 "带双引号"\n第二行机密乙 it\'s C:\\HUSHDIR\\x\n第三行机密丙'
+# 每一行里不带引号、反斜杠的几个字：不管按哪种转义写法带回来，没遮住的话它们都原样读得到。
+BRIEF_PIECES = ("第一行机密甲", "带双引号", "第二行机密乙", "HUSHDIR", "第三行机密丙")
+
+# 三个不好遮的环境值：带换行的、同时带单双引号的、带反斜杠的。
+HUSH_ENV = {"LEAD_NOTE": "甲行机密\n乙行机密", "QUOTED": "it's \"丙段机密\"", "WINDIR": "C:\\丁段机密\\bin"}
+HUSH_PIECES = ("甲行机密", "乙行机密", "丙段机密", "丁段机密")
 
 
 def option(words, name):
@@ -181,6 +243,42 @@ class ActCase(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": str(directory) + os.pathsep + os.environ["PATH"]}):
             yield
 
+    @contextlib.contextmanager
+    def herdr_doing(self, group, verb, when_matched):
+        """`with` 里 `herdr <group> <verb> …` 由一次性小脚本照 `when_matched` 那几行办；别的命令照旧到假 herdr。"""
+        directory = Path(tempfile.mkdtemp(prefix="base-terminal-act-herdr-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        program = directory / "herdr"
+        program.write_text(one_off_herdr_doing((group, verb), self.fake_dir, when_matched), encoding="utf-8")
+        program.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(directory) + os.pathsep + os.environ["PATH"]}):
+            yield
+
+    @contextlib.contextmanager
+    def herdr_not_answering(self, group, verb):
+        """`with` 里 `herdr <group> <verb> …` 起得来、但一直不应答；别的命令照旧到假 herdr。
+
+        口子给这条命令的时限是十几二十秒，这里不真等：只把这一条命令的时限缩到 PATIENCE 秒，超时还是标准库对着
+        真起的进程报出来的。它本来就等不到应答，时限长短不改结论，机器快慢也不改；别的命令的时限原样。口子没给
+        时限的话这里不替它加。
+        """
+        real_run = subprocess.run
+
+        def impatient(*popenargs, **kwargs):
+            command = popenargs[0] if popenargs else kwargs.get("args")
+            words = [str(word) for word in command] if isinstance(command, (list, tuple)) else []
+            if words[1:3] == [group, verb] and kwargs.get("timeout") is not None:
+                kwargs["timeout"] = min(kwargs["timeout"], PATIENCE)
+            return real_run(*popenargs, **kwargs)
+
+        with self.herdr_doing(group, verb, NOT_ANSWERING), mock.patch.object(subprocess, "run", impatient):
+            yield
+
+    def herdr_writing_back(self, group, verb, style):
+        """`with` 里 `herdr <group> <verb> …` 以 1 退出，标准错误是一行不是 JSON 的字，全部参数按 `style` 的写法带在里面。"""
+        report = f'sys.stderr.write("herdr: refused: " + {WRITTEN_BACK[style]} + "\\n")'
+        return self.herdr_doing(group, verb, [report, "sys.exit(1)"])
+
     def add_far_agent(self):
         """在 m1 的那个窗格上放一个 AI：发到那边的话和键有处可收。"""
         fh.add_agent(self.state, FAR_PANE, name="far-a1", kind="claude", machine="m1")
@@ -265,6 +363,22 @@ class ActCase(unittest.TestCase):
         """假 herdr 收到的每次 `<group> <verb>` 带的 `--timeout`，依次。"""
         return [option(argv, "--timeout") for argv in self.calls() if argv[:2] == [group, verb]]
 
+    def answers(self):
+        """假 herdr 到现在答过的每次调用：(前两个词, 退出码)，依次。"""
+        log = self.state.parent / "calls.jsonl"
+        entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [(" ".join(entry["argv"][:2]), entry["exit"]) for entry in entries]
+
+    def answers_before_the_failed_snapshot(self):
+        """报错的那次 `api snapshot` 之前，假 herdr 答过的调用。
+
+        失败规则按「第几次读快照」点名，用例要的是「开完之后读回的那一次」。口子读快照的次数变了，规则就会点到
+        别的一次上：把报错之前答过的交给用例核对，让它当场说出来，不能照样通过却测着别的事。
+        """
+        answers = self.answers()
+        self.assertIn(("api snapshot", 1), answers, "失败规则没有点到任何一次读快照")
+        return answers[:answers.index(("api snapshot", 1))]
+
     def calls_so_far(self):
         """先确认调用记录记得到东西，再返回现在的记录：之后拿它比「一次也没多调」。"""
         terminal.get(CLAUDE)
@@ -342,6 +456,51 @@ class NoLeakTest(ActCase):
         self.assertIn("agent prompt", text)
         self.assertEqual((error.code, error.remote), ("prompt_refused", None))
         self.assertEqual(self.received("orc-r7"), [])
+
+    def test_send_error_holds_none_of_the_text_when_herdr_does_not_answer(self):
+        with self.herdr_not_answering("agent", "prompt"):
+            error = self.error("timeout", self.t.send, "orc-r7", BRIEF)
+        text = str(error)
+        for piece in BRIEF_PIECES:
+            self.assertNotIn(piece, text)
+        # 不应答就没有回话。报错里有 <text>，只能是口子自己把发出去的文字拼进了报错、再靠遮罩去挡；遮罩只认
+        # 列得出来的几种转义写法，这条路上不许指望它。
+        self.assertNotIn("<text>", text)
+
+    def test_launch_error_holds_no_env_value_when_herdr_does_not_answer(self):
+        with self.herdr_not_answering("tab", "create"):
+            error = self.error("timeout", self.t.launch, self.spec("ab-cd", env=HUSH_ENV))
+        text = str(error)
+        for piece in HUSH_PIECES:
+            self.assertNotIn(piece, text)
+        # 同上：没有回话，报错里就不该有要遮的东西。
+        self.assertNotIn("<env>", text)
+
+    def test_send_error_hides_the_text_however_herdr_writes_it_back(self):
+        # herdr 的报错不是 JSON 时整段进报错，里面的参数是转义过的：换行成了两个字，引号前多了反斜杠，或者整段
+        # 加了 shell 引号。照原样去找那段文字找不到，一行一行却都读得出来。
+        for style in WRITTEN_BACK:
+            with self.subTest(style=style), self.herdr_writing_back("agent", "prompt", style):
+                error = self.error("error", self.t.send, "orc-r7", BRIEF)
+                text = str(error)
+                for piece in BRIEF_PIECES:
+                    self.assertNotIn(piece, text)
+                self.assertIn("<text>", text)
+                # 别的参数没被换掉。
+                self.assertIn("orc-r7", text)
+
+    def test_launch_error_hides_env_values_however_herdr_writes_them_back(self):
+        # shell 引号那种写法不在这里：herdr 给整个 K=V 加引号时，带单引号的值遮不遮得住还没有定。
+        for style in ("repr", "json"):
+            with self.subTest(style=style), self.herdr_writing_back("tab", "create", style):
+                error = self.error("error", self.t.launch, self.spec("ab-cd", env=HUSH_ENV))
+                text = str(error)
+                for piece in HUSH_PIECES:
+                    self.assertNotIn(piece, text)
+                for key in HUSH_ENV:
+                    self.assertIn(f"{key}=<env>", text)
+                # 别的参数没被换掉。
+                self.assertIn("ab-cd", text)
 
 
 # ---------------------------------------------------------------------------------------- 开窗口：开在哪
@@ -444,6 +603,15 @@ class LaunchChecksTest(ActCase):
         for why, spec in bad.items():
             with self.subTest(why=why):
                 self.error("invalid", self.t.launch, spec)
+                self.assertEqual(self.calls(), before)
+        self.assert_untouched()
+
+    def test_launch_refuses_a_blank_prelude_before_it_starts_herdr(self):
+        # 先跑的一行是空的，跑不了：要在开窗口之前就拒，不能开出来再关掉。
+        before = self.calls_so_far()
+        for prelude in ("   ", "", "\t\n"):
+            with self.subTest(prelude=prelude):
+                self.error("invalid", self.t.launch, self.spec("ab-c1", kind="claude", argv=[], prelude=prelude))
                 self.assertEqual(self.calls(), before)
         self.assert_untouched()
 
@@ -569,6 +737,37 @@ class LaunchFailureTest(ActCase):
         fh.add_reaction(self.state, on="run", who=None, then=[{"exec": closer}])
         self.error("gone", self.t.launch, self.spec("ab-r7", argv=["sleep", "60"]))
         self.first_world()
+
+    def test_launch_takes_the_shell_back_when_reading_it_back_fails(self):
+        # 假 herdr 的第 2 次读快照报错：第 1 次是查重名，第 2 次是开完读回。
+        fh.add_failure(self.state, command="api snapshot", nth=2, code="internal_error")
+        error = self.error("error", self.t.launch, self.spec("ab-c1"))
+        self.assertEqual(error.code, "internal_error")
+        self.assertIn(("tab create", 0), self.answers_before_the_failed_snapshot(), "报错的不是开完之后的读回")
+        self.assert_taken_back()
+
+    def test_launch_takes_the_ai_back_when_reading_it_back_fails(self):
+        # 第 3 次：第 1 次是查重名，第 2 次是起 AI 自己读回，第 3 次是开完读回。这时 AI 已经在新窗口里跑着了。
+        fh.add_failure(self.state, command="api snapshot", nth=3, code="internal_error")
+        error = self.error("error", self.t.launch, self.spec("ab-c1", kind="claude", argv=["--model", "x"]))
+        self.assertEqual(error.code, "internal_error")
+        before = self.answers_before_the_failed_snapshot()
+        self.assertIn(("agent start", 0), before, "报错的不是起完 AI 之后的读回")
+        self.assertIn(("api snapshot", 0), before[before.index(("agent start", 0)):], "报错的是起 AI 自己的那次读回")
+        self.assert_taken_back()
+
+    def test_launch_takes_the_shell_back_when_no_read_works_once_it_is_open(self):
+        # 新标签页一开出来，读快照就一直报错：读回读不到；收走时也查不到它在哪个标签页，只能按开窗口时拿到的编号关。
+        with self.herdr_doing("api", "snapshot", failing_while_a_tab_is_named("ab-c1")):
+            error = self.error("error", self.t.launch, self.spec("ab-c1"))
+        self.assertEqual(error.code, "internal_error")
+        self.assert_taken_back()
+
+    def test_launch_takes_the_ai_back_when_no_read_works_once_it_is_open(self):
+        with self.herdr_doing("api", "snapshot", failing_while_a_tab_is_named("ab-c1")):
+            error = self.error("error", self.t.launch, self.spec("ab-c1", kind="claude", argv=["--model", "x"]))
+        self.assertEqual(error.code, "internal_error")
+        self.assert_taken_back()
 
 
 # ---------------------------------------------------------------------------------------- 在已有窗口里起 AI、跑一行
