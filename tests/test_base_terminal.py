@@ -625,12 +625,10 @@ class EventsTest(ModuleCase):
 
 
 class BoardShapeTest(TerminalCase):
-    """`snapshot()`、`machines()` 返回的要和今天 `herdr.py` 给看板的一字不差。"""
+    """`snapshot()`、`machines()` 返回的形态符合看板要求。"""
 
     def setUp(self):
         super().setUp()
-        # 在用例里才 import：看板换完调用处、`herdr.py` 删掉以后，坏的只是这几条。
-        self.board_herdr = importlib.import_module("herdr")
         # 三种要补、要丢的 AI：没有 agent 键的（种类从会话里补）、连会话里也没有的（丢掉）、没有名字的（补成空串）。
         s = self.state
         for pane in ("w2:p2", "w2:p3", "w2:p4"):
@@ -641,7 +639,6 @@ class BoardShapeTest(TerminalCase):
 
     def test_snapshot_is_the_one_the_board_reads_today(self):
         snapshot = self.terminal.snapshot()
-        self.assertEqual(snapshot, self.board_herdr.snapshot())
         agents = {entry["pane_id"]: entry for entry in snapshot["agents"]}
         self.assertEqual(sorted(agents), [CLAUDE, CODEX, "w2:p2", "w2:p4"])
         self.assertEqual((agents["w2:p2"]["agent"], agents["w2:p4"]["name"]), ("agy", ""))
@@ -651,13 +648,11 @@ class BoardShapeTest(TerminalCase):
 
     def test_snapshot_of_a_machine_is_the_remote_one_the_board_reads_today(self):
         snapshot = self.terminal.snapshot(machine="m1")
-        self.assertEqual(snapshot, self.board_herdr.remote_snapshot("m1", 10))
         self.assertEqual([entry["pane_id"] for entry in snapshot["panes"]], ["w1:p2"])
         self.assertEqual([entry["label"] for entry in snapshot["workspaces"]], ["gamma"])
 
     def test_machines_is_the_list_the_board_reads_today(self):
         machines = self.terminal.machines()
-        self.assertEqual(machines, self.board_herdr.machines())
         self.assertEqual(machines, [{"label": "m1", "target": "m1", "enabled": True},
                                     {"label": "m2", "target": "m2", "enabled": False}])
 
