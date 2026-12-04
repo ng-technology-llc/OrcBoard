@@ -92,24 +92,10 @@ def is_under_repo(agent_cwd_str: str, repo_paths: list[Path]) -> bool:
 
 def list_herdr_agents() -> list[dict] | None:
     try:
-        res = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True)
-    except OSError:
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            agents = data["result"].get("agents", [])
-        else:
-            agents = data.get("agents", [])
-    elif isinstance(data, list):
-        agents = data
-    else:
-        return None
+    agents = snap.get("agents") if isinstance(snap, dict) else None
     if not isinstance(agents, list):
         return None
     return [agent for agent in agents if isinstance(agent, dict)]
@@ -120,23 +106,17 @@ def get_herdr_agents() -> list[dict]:
 
 
 def get_herdr_agent(target: str) -> dict | None:
-    try:
-        res = subprocess.run(
-            ["herdr", "agent", "get", target], capture_output=True, text=True
-        )
-    except OSError:
+    if not target:
         return None
-    if res.returncode != 0:
+    agents = list_herdr_agents()
+    if not agents:
         return None
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("agent")
-        return data.get("agent")
-    return None
+    matches = [
+        agent
+        for agent in agents
+        if agent.get("pane_id") == target or agent.get("name") == target
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def extract_session_value(agent_data: dict | None) -> str | None:
@@ -265,29 +245,12 @@ def lead_name_from_label(label: str | None) -> str | None:
     return ("lead-" + slug)[:32]
 
 
-def run_rename(command: list[str]) -> tuple[bool, str]:
-    try:
-        res = subprocess.run(command, capture_output=True, text=True)
-    except OSError as exc:
-        return False, str(exc)
-    if res.returncode == 0:
-        return True, ""
-    err = (res.stderr or res.stdout).strip()
-    try:
-        data = json.loads(err)
-        if isinstance(data, dict):
-            err_obj = data.get("error")
-            if isinstance(err_obj, dict):
-                err = err_obj.get("message") or err_obj.get("code") or err
-            elif isinstance(err_obj, str):
-                err = err_obj
-    except Exception:
-        pass
-    return False, err
-
-
 def rename_agent(pane: str, name: str) -> tuple[bool, str]:
-    return run_rename(["herdr", "agent", "rename", pane, name])
+    try:
+        terminal.set_alias(pane, name)
+    except terminal.TerminalError as err:
+        return False, str(err)
+    return True, ""
 
 
 def restore_lead_name(caller_pane: str, caller_agent: dict | None) -> None:
@@ -369,35 +332,21 @@ def cmd_mine() -> int:
 
 
 def read_visible_pane(pane: str, output_format: str | None = None) -> list[str] | None:
-    cmd = ["herdr", "pane", "read", pane, "--source", "visible"]
-    if output_format:
-        cmd.extend(["--format", output_format])
     try:
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
+        text = terminal.read(pane, source="visible", fmt=output_format or None)
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    return res.stdout.splitlines()
+    return text.splitlines()
 
 
 def read_pane_output(
     pane: str, source: str, *, lines: int | None = None
 ) -> list[str] | None:
-    cmd = ["herdr", "pane", "read", pane, "--source", source]
-    if lines is not None:
-        cmd.extend(["--lines", str(lines)])
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True)
-    except OSError:
+        text = terminal.read(pane, source=source, lines=lines)
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    return res.stdout.splitlines()
+    return text.splitlines()
 
 
 def display_line(line: str) -> str:
@@ -598,7 +547,25 @@ def cmd_successor() -> int:
     return 1
 
 
+def _foreground_host_proc(
+    foreground: tuple[terminal.Proc, ...],
+) -> tuple[str | None, int | None]:
+    for proc in foreground:
+        argv0 = os.path.basename(proc.argv[0]) if proc.argv else ""
+        if argv0 in {"claude", "codex"}:
+            pid = (
+                proc.pid
+                if isinstance(proc.pid, int) and not isinstance(proc.pid, bool) and proc.pid > 0
+                else None
+            )
+            return argv0, pid
+    return None, None
+
+
 def foreground_agent_host(process_info: object) -> str | None:
+    if isinstance(process_info, terminal.ProcInfo):
+        host, _ = _foreground_host_proc(process_info.foreground)
+        return host
     if not isinstance(process_info, dict):
         return None
     fg_procs = process_info.get("foreground_processes", [])
@@ -637,69 +604,39 @@ def is_benign_background_child(host: str, command: str) -> bool:
 def background_failure(pane: str, visible_lines: list[str]) -> str | None:
     """Return ``background`` unless no background task can be confirmed."""
     try:
-        res_pinfo = subprocess.run(
-            ["herdr", "pane", "process-info", "--pane", pane],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        res_pinfo = None
+        pinfo = terminal.processes(pane)
+    except terminal.TerminalError:
+        pinfo = None
 
     bg_process_check_ok = False
-    if res_pinfo is not None and res_pinfo.returncode == 0:
-        try:
-            pinfo = json.loads(res_pinfo.stdout)
-            fg_procs = (
-                pinfo.get("result", {})
-                .get("process_info", {})
-                .get("foreground_processes", [])
-            )
-            host_pid = None
-            host = None
-            for proc in fg_procs:
-                if not isinstance(proc, dict):
-                    continue
-                argv0 = proc.get("argv0") or ""
-                if not argv0:
-                    argv = proc.get("argv") or []
-                    if argv:
-                        argv0 = os.path.basename(argv[0])
-                argv0 = os.path.basename(str(argv0))
-                if argv0 in {"claude", "codex"}:
-                    pid = proc.get("pid")
-                    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
-                        host_pid = pid
-                        host = argv0
-                    break
-
-            if host_pid is not None and host is not None:
-                try:
-                    ps_res = subprocess.run(
-                        ["ps", "-ax", "-o", "pid=,ppid=,comm="],
-                        capture_output=True,
-                        text=True,
-                    )
-                except OSError:
-                    ps_res = None
-                if ps_res is not None and ps_res.returncode == 0:
-                    has_bg_child = False
-                    for ps_line in ps_res.stdout.splitlines():
-                        parts = ps_line.strip().split(None, 2)
-                        if len(parts) >= 3:
-                            try:
-                                ppid = int(parts[1])
-                            except ValueError:
-                                continue
-                            if ppid == host_pid:
-                                command = parts[2].strip()
-                                if not is_benign_background_child(host, command):
-                                    has_bg_child = True
-                                    break
-                    if has_bg_child:
-                        return "background"
-                    bg_process_check_ok = True
-        except (AttributeError, json.JSONDecodeError, KeyError, TypeError):
-            pass
+    if pinfo is not None:
+        host, host_pid = _foreground_host_proc(pinfo.foreground)
+        if host_pid is not None and host is not None:
+            try:
+                ps_res = subprocess.run(
+                    ["ps", "-ax", "-o", "pid=,ppid=,comm="],
+                    capture_output=True,
+                    text=True,
+                )
+            except OSError:
+                ps_res = None
+            if ps_res is not None and ps_res.returncode == 0:
+                has_bg_child = False
+                for ps_line in ps_res.stdout.splitlines():
+                    parts = ps_line.strip().split(None, 2)
+                    if len(parts) >= 3:
+                        try:
+                            ppid = int(parts[1])
+                        except ValueError:
+                            continue
+                        if ppid == host_pid:
+                            command = parts[2].strip()
+                            if not is_benign_background_child(host, command):
+                                has_bg_child = True
+                                break
+                if has_bg_child:
+                    return "background"
+                bg_process_check_ok = True
 
     if not bg_process_check_ok:
         return "background"
@@ -791,15 +728,8 @@ def input_failure(pane: str, plain_visible_lines: list[str]) -> str | None:
         host = agent["agent"]
     if host not in {"claude", "codex"}:
         try:
-            res = subprocess.run(
-                ["herdr", "pane", "process-info", "--pane", pane],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode == 0:
-                info = json.loads(res.stdout).get("result", {})
-                host = foreground_agent_host(info.get("process_info"))
-        except (OSError, AttributeError, json.JSONDecodeError):
+            host = foreground_agent_host(terminal.processes(pane))
+        except terminal.TerminalError:
             host = None
     if host == "codex":
         plain_visible_lines = [strip_ansi(line) for line in plain_visible_lines]
@@ -839,78 +769,26 @@ def input_failure(pane: str, plain_visible_lines: list[str]) -> str | None:
 
 def close_pane(pane: str) -> bool:
     try:
-        close_res = subprocess.run(
-            ["herdr", "pane", "close", pane],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
+        return terminal.close(pane)
+    except terminal.TerminalError:
         return False
-    return close_res.returncode == 0
 
 
 def get_workspace_label(workspace_id: str) -> str | None:
     if not workspace_id:
         return None
     try:
-        res = subprocess.run(
-            ["herdr", "workspace", "get", workspace_id],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
+        return terminal.place_name(workspace_id)
+    except terminal.TerminalError:
         return None
-    if res.returncode == 0:
-        try:
-            data = json.loads(res.stdout)
-            if isinstance(data, dict):
-                ws = data.get("result", {}).get("workspace")
-                if isinstance(ws, dict):
-                    lbl = ws.get("label")
-                    if isinstance(lbl, str):
-                        return lbl
-                for key in ("workspace", "result"):
-                    nested = data.get(key)
-                    if isinstance(nested, dict):
-                        lbl = nested.get("label")
-                        if isinstance(lbl, str):
-                            return lbl
-                lbl = data.get("label")
-                if isinstance(lbl, str):
-                    return lbl
-        except json.JSONDecodeError:
-            pass
-
-    # Fallback to herdr workspace list
-    try:
-        res_list = subprocess.run(
-            ["herdr", "workspace", "list"],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        return None
-    if res_list.returncode != 0:
-        return None
-    try:
-        data = json.loads(res_list.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        workspaces = data.get("result", {}).get("workspaces")
-        if not isinstance(workspaces, list):
-            workspaces = data.get("workspaces")
-        if isinstance(workspaces, list):
-            for ws in workspaces:
-                if isinstance(ws, dict) and ws.get("workspace_id") == workspace_id:
-                    lbl = ws.get("label")
-                    if isinstance(lbl, str):
-                        return lbl
-    return None
 
 
 def rename_workspace(workspace_id: str, label: str) -> tuple[bool, str]:
-    return run_rename(["herdr", "workspace", "rename", workspace_id, label])
+    try:
+        terminal.rename_place(workspace_id, label)
+    except terminal.TerminalError as err:
+        return False, str(err)
+    return True, ""
 
 
 def restore_workspace_label_if_changed(
@@ -998,24 +876,8 @@ def cmd_retire(pane: str, marker: str) -> int:
 
     # Read recent-unwrapped for criterion (a)
     try:
-        res_recent = subprocess.run(
-            [
-                "herdr",
-                "pane",
-                "read",
-                pane,
-                "--source",
-                "recent-unwrapped",
-                "--lines",
-                "200",
-            ],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        print(f"kept: {pane} unknown")
-        return 1
-    if res_recent.returncode != 0:
+        recent_output = terminal.read(pane, source="recent-unwrapped", lines=200)
+    except terminal.TerminalError:
         print(f"kept: {pane} unknown")
         return 1
 
@@ -1025,7 +887,7 @@ def cmd_retire(pane: str, marker: str) -> int:
         print(f"kept: {pane} unknown")
         return 1
 
-    recent_lines = res_recent.stdout.splitlines()
+    recent_lines = recent_output.splitlines()
 
     failures: list[str] = []
 
