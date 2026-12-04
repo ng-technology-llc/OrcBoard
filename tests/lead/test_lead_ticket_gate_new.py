@@ -316,10 +316,10 @@ class GateCase(unittest.TestCase):
 
     # ---------- 跑被测程序 ----------
 
-    def child_env(self, terms: str | None) -> dict[str, str]:
+    def child_env(self, terms: str | None, *, path: str | None = None) -> dict[str, str]:
         """子进程的环境从头搭：不带调用者的 HERDR_*，也不带钩子里 git 设的 GIT_*；HOME 是空的临时目录，假的 gh 排在最前。"""
         env = {
-            "PATH": os.pathsep.join([str(self.bin), *path_without_shims()]),
+            "PATH": os.pathsep.join([str(self.bin), *path_without_shims()]) if path is None else path,
             "HOME": str(self.home),
             "ORCBOARD_HOME": str(REPO_ROOT),
             "PYTHONIOENCODING": "utf-8",
@@ -334,10 +334,12 @@ class GateCase(unittest.TestCase):
             env["PRIVACY_TERMS"] = terms
         return env
 
-    def gate(self, *args: str, terms: str | None = TERMS_JSON, limit: int = TIMEOUT) -> subprocess.CompletedProcess:
+    def gate(
+        self, *args: str, terms: str | None = TERMS_JSON, limit: int = TIMEOUT, path: str | None = None
+    ) -> subprocess.CompletedProcess:
         command = [sys.executable, str(self.gate_script), *args, "--repo", REPO, "--coord-dir", str(self.coord)]
         try:
-            return subprocess.run(command, cwd=str(self.work), env=self.child_env(terms), capture_output=True,
+            return subprocess.run(command, cwd=str(self.work), env=self.child_env(terms, path=path), capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=limit)
         except subprocess.TimeoutExpired as late:
             out = late.stdout.decode("utf-8", "replace") if isinstance(late.stdout, bytes) else (late.stdout or "")
@@ -353,8 +355,8 @@ class GateCase(unittest.TestCase):
         self.assert_only_lists_issues()
         return res
 
-    def main_path(self, terms: str | None = TERMS_JSON) -> subprocess.CompletedProcess:
-        return self.gate("--prefix", "zz", terms=terms)
+    def main_path(self, terms: str | None = TERMS_JSON, *, path: str | None = None) -> subprocess.CompletedProcess:
+        return self.gate("--prefix", "zz", terms=terms, path=path)
 
     def real_scan_classes(self, issue: dict) -> list[str]:
         """真的扫描程序对这张工单的标题和正文打印的类别名，按出现的先后，各一次。"""
@@ -787,6 +789,52 @@ class MainPathTests(GateCase):
         self.assertEqual(lines_of(res.stdout), ["startable: #41", "startable: #42"], shown(res))
         self.assertEqual(res.returncode, 0, shown(res))
         self.assertEqual(self.scan_calls(), [])
+
+    def test_main_path_stops_with_exit_2_when_gh_cannot_start(self):
+        clean, dirty = self.tickets()
+        self.set_issues(clean, dirty)
+        herdr_only = self.tmp / "herdr-only"
+        herdr_only.mkdir()
+        self.write_executable(herdr_only / "herdr", "\n".join([
+            "#!/bin/sh",
+            """echo '{"result": {"snapshot": {"tabs": [], "agents": []}}}'""",
+            "",
+        ]))
+
+        res = self.main_path(path=str(herdr_only))
+        self.assertEqual(res.returncode, 2, shown(res))
+        self.assertEqual(res.stdout, "", shown(res))
+        self.assertNotIn("startable:", res.stdout, shown(res))
+        err_lines = lines_of(res.stderr)
+        self.assertEqual(len(err_lines), 1, shown(res))
+        self.assertTrue(err_lines[0].startswith("error: gh issue list: "), shown(res))
+        self.assertFalse((self.coord / "gate-last.json").exists(), shown(res))
+
+    def test_main_path_ignores_unreadable_herdr_and_still_reports_startable(self):
+        clean, dirty = self.tickets()
+        self.set_issues(clean, dirty)
+        self.write_executable(self.bin / "herdr", "\n".join([
+            "#!/bin/sh",
+            """echo '{"result": {"snapshot": {"tabs": [{"label": "zz-x41"}], "agents": []}}}'""",
+            "",
+        ]))
+
+        running = self.main_path()
+        self.assertEqual(running.returncode, 0, shown(running))
+        self.assertEqual(lines_of(running.stdout), ["startable: #42"], shown(running))
+        self.assertEqual(running.stderr, "", shown(running))
+
+        self.write_executable(self.bin / "herdr", "\n".join([
+            "#!/bin/sh",
+            """echo '{"error": {"code": "server_not_running", "message": "down"}}' >&2""",
+            "exit 1",
+            "",
+        ]))
+
+        down = self.main_path()
+        self.assertEqual(down.returncode, 0, shown(down))
+        self.assertEqual(lines_of(down.stdout), ["startable: #41", "startable: #42"], shown(down))
+        self.assertEqual(down.stderr, "", shown(down))
 
 
 class WakeTests(unittest.TestCase):
