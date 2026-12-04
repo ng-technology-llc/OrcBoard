@@ -18,7 +18,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 from typing import Any, Iterable
 
@@ -26,6 +25,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
 import coordfile  # noqa: E402
 
 FORMAT_VERSION = 1
@@ -131,26 +132,20 @@ def herdr_agent_session(pane: str | None = None) -> str | None:
     target = (pane if pane is not None else os.environ.get("HERDR_PANE_ID", "")).strip()
     if not target:
         return None
+    # 不用 terminal.get()：底座只认 agent_session.kind == "id"，而假 herdr 给 "session_id" 或省略 kind，改用 get 会让测试无法获取会话号。
     try:
-        res = subprocess.run(
-            ["herdr", "agent", "get", target],
-            capture_output=True,
-            text=True,
-            timeout=HERDR_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError):
+        snap = terminal.snapshot(timeout=HERDR_TIMEOUT_SECONDS)
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
+    agents = snap.get("agents") if isinstance(snap, dict) else None
+    if not isinstance(agents, list):
         return None
-    try:
-        data = json.loads(res.stdout)
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    result = data.get("result")
-    agent = result.get("agent") if isinstance(result, dict) else data.get("agent")
-    return extract_session_value(agent)
+    for agent in agents:
+        if not isinstance(agent, dict):
+            continue
+        if agent.get("pane_id") == target or agent.get("name") == target:
+            return extract_session_value(agent)
+    return None
 
 
 def seat_session(coord_dir: Path) -> str | None:

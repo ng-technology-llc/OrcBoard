@@ -5470,7 +5470,11 @@ class Relay:
         return worktrees
 
     def _worktree_has_unpushed_changes(self, worktree: Path) -> tuple[bool, str]:
-        """Return (True, reason) if *worktree* has uncommitted changes or unpushed commits."""
+        """Return (True, reason) if *worktree* has uncommitted changes or unpushed commits.
+
+        Merge commits on a detached HEAD do not count as unpushed changes,
+        because reviewers create a trial merge of the target branch there.
+        """
         status_res = self.run_cmd(["git", "-C", str(worktree), "status", "--porcelain"])
         if status_res.returncode != 0:
             return True, "git status check failed"
@@ -5500,7 +5504,9 @@ class Relay:
                 == 0
             ]
             if existing_refs:
-                cnt_res = self.run_cmd(["git", "-C", str(worktree), "rev-list", "--count", "HEAD", "--not", *existing_refs])
+                cnt_res = self.run_cmd(
+                    ["git", "-C", str(worktree), "rev-list", "--count", "--no-merges", "HEAD", "--not", *existing_refs]
+                )
                 if cnt_res.returncode != 0 or int(cnt_res.stdout.strip() or "0") > 0:
                     return True, "unpushed commits"
                 return False, ""
