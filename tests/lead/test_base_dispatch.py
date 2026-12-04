@@ -4,6 +4,9 @@
 把行为钉住：只经命令进（`tests.support.run`），断言只看退出码、标准输出的整行、假 herdr 的问行为函数、假 GitHub
 的调用记录和协作目录里的文件。唯一的例外：第 1 条读 `load()` 里这个 AI 那一条，核对起的 AI 种类和参数。
 
+失败信息会进公开的检查日志：比 `PATH`、新窗格环境、检出里的目录的断言一律先算成真假或个数再断言，配固定的说明文字，
+不用会把被比较的值原样打出来的写法（`assertEqual(值, 值)`、`assertIn`、`assertNotIn`）。
+
 下面的模块级函数是派工这一组安全网共用的夹具，#75（接力的标签页）照名字 `from tests.lead.test_base_dispatch
 import …` 复用。前缀、单号、任务书、模型名都是编的。
 """
@@ -252,6 +255,8 @@ class DispatchCase(_DispatchBase):
 
         self.assertEqual(done.code, 4, done.out + done.err)
         self.assertEqual(done.out.splitlines()[-1:], ["failed: not working"])
+        # 首次发话一遍，等不到 `working` 后重发一遍：少哪一遍都不对。
+        self.assertEqual(fh.received(self.herdr, WORKER), [BRIEF, BRIEF])
 
 
 class PrivacyEnvCase(_DispatchBase):
@@ -267,7 +272,7 @@ class PrivacyEnvCase(_DispatchBase):
         env = fh.env_of(self.herdr, WORKER)
         self.assertEqual(env.get("LEAD_PRIVACY"), "required")
         path = env.get("PATH", "").split(os.pathsep)
-        self.assertEqual(path[0], str(SHIM))
+        self.assertTrue(path[0] == str(SHIM), "新窗格 PATH 的第一项不是检出里的外壳目录")
         self.assertEqual(path.count(str(SHIM)), 1)
         for name in ("gh", "git"):
             self.assertTrue((SHIM / name).is_file() and os.access(SHIM / name, os.X_OK), name)
@@ -275,9 +280,9 @@ class PrivacyEnvCase(_DispatchBase):
     def assert_no_guard(self, done):
         self.assertEqual(done.code, 0, done.out + done.err)
         env = fh.env_of(self.herdr, WORKER)
-        self.assertNotIn("LEAD_PRIVACY", env)
+        self.assertFalse("LEAD_PRIVACY" in env, "不带拦截时新窗格的环境里有 LEAD_PRIVACY")
         shims = [entry for entry in env.get("PATH", "").split(os.pathsep) if entry.endswith("/shim")]
-        self.assertEqual(shims, [])
+        self.assertEqual(len(shims), 0, "不带拦截时新窗格的 PATH 里有名字以 /shim 结尾的目录")
 
     def test_off_adds_no_guard(self):
         (self.coord / "dispatch.json").write_text('{"privacy": "off"}\n', encoding="utf-8")
@@ -312,10 +317,10 @@ class PrivacyRefusedCase(_DispatchBase):
             fh.env_of(self.herdr, WORKER)  # 没有叫这个名字的 AI，也没有这个窗格
         self.assertEqual(fg.calls(self.github), [])
         both = done.out + done.err
-        self.assertNotIn(run.fake_env()["PATH"], both)
+        self.assertFalse(run.fake_env()["PATH"] in both, "标准输出或标准错误里带了子进程 PATH 的整串")
         self.assertEqual(len(self.fake_dirs), 2)
         for fake_dir in self.fake_dirs:
-            self.assertNotIn(fake_dir, both)
+            self.assertFalse(fake_dir in both, "标准输出或标准错误里带了测试装的假程序目录")
 
     def require_privacy(self):
         (self.coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
