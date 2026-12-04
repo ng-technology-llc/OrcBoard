@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from common.names import is_lead_name
-import herdr
+from orc.base import terminal
+from orc.base.terminal import TerminalError
 import infer
 import lead_health
 import lead_questions
@@ -218,8 +219,8 @@ class LeadReads:
             if path and self.inferrer.reader.pending_tool(path, agent.get("agent")):
                 continue
             try:
-                text = herdr.read(agent["pane_id"], "visible")
-            except herdr.HerdrError:
+                text = terminal.read(agent["pane_id"], source="visible")
+            except TerminalError:
                 continue
             dialog = screen_dialog.parse(text)
             if dialog:
