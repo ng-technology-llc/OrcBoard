@@ -740,5 +740,188 @@ class CheckShLayersOrderTest(unittest.TestCase):
         )
 
 
+class SendExitRulesTest(unittest.TestCase):
+    """#142：验证 orc.base.terminal.send/press 与 act.sendlog.prompt/send_keys 的出口限制。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="check-layers-send-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _run_repo(self, name: str, files: dict[str, str]) -> tuple[int, str, str]:
+        repo = self.tmp / name
+        repo.mkdir(parents=True, exist_ok=True)
+        for rel, content in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(CHECK_LAYERS),
+                "--root",
+                str(repo),
+                "--baseline",
+                str(repo / "tools" / "layers_baseline"),
+            ],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TIMEOUT,
+        )
+        return res.returncode, res.stdout, res.stderr
+
+    def test_allowed_send_exits_and_other_apis_pass(self):
+        rc, out, err = self._run_repo(
+            "allowed-send-exits",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/terminal.py": "def send(t, x): pass\ndef press(t, *k): pass\ndef read(t, **kw): pass\n",
+                "orc/base/_herdr.py": "from . import terminal\nX = terminal.read\n",
+                "orc/base/cli.py": "from orc.base import terminal\nterminal.send('w1:p1', 'hi')\nterminal.press('w1:p1', '1')\n",
+                "orc/entry/__init__.py": "",
+                "act/sendlog.py": "from orc.base import terminal\nterminal.send('w1:p1', 'hi')\nterminal.press('w1:p1', 'esc')\n",
+                "act/send.py": "from act import sendlog\nsendlog.prompt('w1:p1', 'hi')\nsendlog.send_keys('w1:p1', '1')\n",
+                "auto_notify.py": "from act import sendlog\nX = sendlog.sending_from\n",
+                "web/handler.py": "import act.sendlog\nfrom orc.base import terminal\nX = act.sendlog.MAX_PROMPT\nY = terminal.read\n",
+            },
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: OK", out)
+
+    def test_forbidden_terminal_send_and_press_outside_allowed_files(self):
+        base = {
+            "orc/__init__.py": "",
+            "orc/base/__init__.py": "",
+            "orc/base/terminal.py": "def send(t, x): pass\ndef press(t, *k): pass\n",
+            "orc/entry/__init__.py": "",
+        }
+        cases = (
+            (
+                "web-attr-send",
+                {"web/handler.py": "from orc.base import terminal\nterminal.send('w1:p1', 'x')\n"},
+                "web/handler.py:2: forbidden reference to 'terminal.send' outside act",
+            ),
+            (
+                "web-alias-press",
+                {"web/handler.py": "from orc.base import terminal as term\nterm.press('w1:p1', '1')\n"},
+                "web/handler.py:2: forbidden reference to 'terminal.press' outside act",
+            ),
+            (
+                "web-dotted-import-send",
+                {"web/handler.py": "import orc.base.terminal\norc.base.terminal.send('w1:p1', 'x')\n"},
+                "web/handler.py:2: forbidden reference to 'terminal.send' outside act",
+            ),
+            (
+                "web-from-import-send",
+                {"web/handler.py": "from orc.base.terminal import send\n"},
+                "web/handler.py:1: forbidden reference to 'terminal.send' outside act",
+            ),
+            (
+                "web-from-import-press",
+                {"web/handler.py": "from orc.base.terminal import press as p\n"},
+                "web/handler.py:1: forbidden reference to 'terminal.press' outside act",
+            ),
+            (
+                "act-send-calling-terminal-send",
+                {"act/send.py": "from orc.base import terminal\nterminal.send('w1:p1', 'x')\n"},
+                "act/send.py:2: forbidden reference to 'terminal.send' outside act",
+            ),
+            (
+                "other-cli-calling-terminal-press",
+                {"orc/dispatch/cli.py": "from orc.base import terminal\nterminal.press('w1:p1', '1')\n"},
+                "orc/dispatch/cli.py:2: forbidden reference to 'terminal.press' outside act",
+            ),
+            (
+                "orc-base-impl-calling-terminal-send",
+                {"orc/base/_herdr.py": "from . import terminal\nterminal.send('w1:p1', 'x')\n"},
+                "orc/base/_herdr.py:2: forbidden reference to 'terminal.send' outside act",
+            ),
+        )
+        for label, extra, expected in cases:
+            with self.subTest(label):
+                rc, out, err = self._run_repo(label, {**base, **extra})
+                combined = out + err
+                self.assertEqual(rc, 1, combined)
+                self.assertIn(expected, combined)
+
+    def test_forbidden_sendlog_prompt_and_send_keys_outside_act_send(self):
+        base = {
+            "orc/__init__.py": "",
+            "orc/base/__init__.py": "",
+            "orc/base/terminal.py": "def send(t, x): pass\ndef press(t, *k): pass\n",
+            "act/sendlog.py": "def prompt(p, t): pass\ndef send_keys(p, k): pass\n",
+        }
+        cases = (
+            (
+                "outbox-attr-prompt",
+                {"act/outbox.py": "from act import sendlog\nsendlog.prompt('w1:p1', 'x')\n"},
+                "act/outbox.py:2: forbidden reference to 'sendlog.prompt' outside act",
+            ),
+            (
+                "outbox-rel-send-keys",
+                {"act/outbox.py": "from . import sendlog\nsendlog.send_keys('w1:p1', '1')\n"},
+                "act/outbox.py:2: forbidden reference to 'sendlog.send_keys' outside act",
+            ),
+            (
+                "web-import-act-sendlog-prompt",
+                {"web/handler.py": "import act.sendlog\nact.sendlog.prompt('w1:p1', 'x')\n"},
+                "web/handler.py:2: forbidden reference to 'sendlog.prompt' outside act",
+            ),
+            (
+                "web-alias-sendlog-send-keys",
+                {"web/handler.py": "from act import sendlog as sl\nsl.send_keys('w1:p1', '1')\n"},
+                "web/handler.py:2: forbidden reference to 'sendlog.send_keys' outside act",
+            ),
+            (
+                "web-from-import-prompt",
+                {"web/handler.py": "from act.sendlog import prompt\n"},
+                "web/handler.py:1: forbidden reference to 'sendlog.prompt' outside act",
+            ),
+            (
+                "sendlog-from-import-self",
+                {"act/sendlog.py": "from act.sendlog import send_keys\n"},
+                "act/sendlog.py:1: forbidden reference to 'sendlog.send_keys' outside act",
+            ),
+            (
+                "cli-calling-sendlog-prompt",
+                {"orc/base/cli.py": "sendlog.prompt('w1:p1', 'x')\n"},
+                "orc/base/cli.py:1: forbidden reference to 'sendlog.prompt' outside act",
+            ),
+        )
+        for label, extra, expected in cases:
+            with self.subTest(label):
+                rc, out, err = self._run_repo(label, {**base, **extra})
+                combined = out + err
+                self.assertEqual(rc, 1, combined)
+                self.assertIn(expected, combined)
+
+    def test_restricted_send_reference_baseline_and_stale(self):
+        base = {
+            "orc/__init__.py": "",
+            "orc/base/__init__.py": "",
+            "orc/base/terminal.py": "def send(t, x): pass\n",
+            "tools/layers_baseline/web/handler.py.txt": "web/handler.py -> terminal.send | 清零：R1 | 过渡放行\n",
+        }
+        rc, out, err = self._run_repo(
+            "send-baselined",
+            {**base, "web/handler.py": "from orc.base import terminal\nterminal.send('w1:p1', 'x')\n"},
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check_layers: OK", out)
+
+        rc, out, err = self._run_repo(
+            "send-stale",
+            {**base, "web/handler.py": "from orc.base import terminal\n"},
+        )
+        combined = out + err
+        self.assertEqual(rc, 1, combined)
+        self.assertIn("web/handler.py -> terminal.send：已修好，请删掉这一行", combined)
+
+
 if __name__ == "__main__":
     unittest.main()

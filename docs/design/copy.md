@@ -26,7 +26,7 @@
 
 ### 1.1 管什么
 
-看板页面上所有固定文字：标题、栏目名、按钮、链接、状态词、标签、提示、空状态、错误、悬停提示、读屏标签（`aria-label`、`title`）。来源包括 `ui/index.html` 与 `ui/src` 里的页面代码（`*.ts`、`*.tsx`、`*.css` 里的 `content`），以及后端生成后直接显示在页面上的话——根目录的 `board.py`、`resources.py`、`resources_text.py`、`lead_health.py`、`lead_requests.py`、`lead_questions.py`、`ci_queue.py`、`roles_view.py`、`herdr.py`、`asks_ledger.py`、`redaction.py`（`server.py` 入口已委托给 `web/`），以及 `domain/`、`web/`、`act/`、`jobs/` 等子包（子包里的文字也会上页面）。
+看板页面上所有固定文字：标题、栏目名、按钮、链接、状态词、标签、提示、空状态、错误、悬停提示、读屏标签（`aria-label`、`title`）。来源包括 `ui/index.html` 与 `ui/src` 里的页面代码（`*.ts`、`*.tsx`、`*.css` 里的 `content`），以及后端生成后直接显示在页面上的话——根目录的 `board.py`、`resources.py`、`resources_text.py`、`lead_health.py`、`lead_requests.py`、`lead_questions.py`、`ci_queue.py`、`roles_view.py`、`asks_ledger.py`、`redaction.py`（`server.py` 入口已委托给 `web/`），`act/sendlog.py`、`orc/base/_herdr.py`，以及 `domain/`、`web/`、`act/`、`jobs/` 等子包（子包里的文字也会上页面）。
 
 模型生成的话（工单标题、摘要、简报、概括、完成情况）通过提示词遵守同一规范，见 1.15。
 

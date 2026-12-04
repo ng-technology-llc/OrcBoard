@@ -1,6 +1,6 @@
 """How a pane or workspace on a remote Herdr machine is written (#2612): `<machine label>/<remote id>`.
 
-The one place this spelling is defined. herdr.py, act/ and domain/ all import it from here, so a remote id is
+The one place this spelling is defined. orc/base/_herdr.py, act/ and domain/ all import it from here, so a remote id is
 built, split and recognised the same way everywhere, e.g. `host-a/w1:p2` or `host-b/w3`."""
 
 import re
