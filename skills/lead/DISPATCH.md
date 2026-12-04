@@ -162,8 +162,9 @@ custom launch commands or manage account locks manually.
 
 ### 4.1 Routine implement tickets: `go.py`
 
-For a routine implement ticket (any risk level; the relay starts at the
-test-writer unless `--no-tests-first` is given, DELIVERY.md section 3), start it and wait
+For a routine implement ticket (high-risk issues start at `test-writer`; low- and
+normal-risk issues start straight at the implementer, DELIVERY.md section 3),
+start it and wait
 for it with `go.py` instead of typing the full `roles.py dispatch` command:
 
 `<skill-dir>/scripts/go.py start --prefix <prefix> --issue <N> [--skip-gate "<理由>"] [--request <R>] [--no-tests-first "<理由>"] [--fixes-main-red] [--pin <role>=<agent>] [--pick <role>=<agent>] [--coord-dir <dir>]`
@@ -354,15 +355,16 @@ EOF
 - 排队按项目轮转：排队工人所在项目里当前在干活的工人少的先放，同一项目内先到先得。
   一个项目一次派很多单时，别的项目不会一直排在后面。
 - 豁免角色 `plan`、`plan-review`、`research`、`prod-evidence` 从不排队，但它们在跑时算进总数。
-- 默认每张单先写红测试，`--relay` 起 `--start test-writer`，不查上限，
-  实现者由 relay 在测试就位后派出。只有带 `--no-tests-first "<理由>"`（不改行为的单，高风险拒绝）
-  的 `--relay` 才起实现者并查上限：用 `--new-tab` 的，第一个实现者也排队，超限时
-  `roles.py dispatch` 不开标签、不起工人，输出 `queued: capacity …`（即上面那行去掉
+- 只有高风险单先写红测试，其 `--relay` 起 `--start test-writer`，不查上限，
+  实现者由 relay 在测试就位后派出；高风险单拒绝 `--no-tests-first`，不带
+  `--new-tab` 的 `--name`/`--pane` 形式直接拒绝，提示改用 `--new-tab`。
+  低、普通风险的 `--relay` 直接起实现者并查上限（带 `--no-tests-first` 也照此走，
+  仅打一行 `note:`，不再写 `decisions.md`）：用 `--new-tab` 的，第一个实现者也排队，
+  超限时 `roles.py dispatch` 不开标签、不起工人，输出 `queued: capacity …`（即上面那行去掉
   `busy: `），退出码 0，并起 relay（见第 5 节「全机已满」）。relay 等到有空位后再开
-  `<prefix>-x<N>` 标签派出实现者。带 `--no-tests-first` 的 `--name`/`--pane` 形式的 `--relay`
+  `<prefix>-x<N>` 标签派出实现者。低、普通风险用 `--name`/`--pane` 形式的 `--relay`
   超限时只计数不排队：照常起实现者和 relay，退出码 0，stderr 有
-  `capacity: over limit, --relay with --name/--pane counted, not queued`。不带
-  `--no-tests-first` 的 `--name`/`--pane` 形式的 `--relay` 直接拒绝，提示改用 `--new-tab`。
+  `capacity: over limit, --relay with --name/--pane counted, not queued`。
 - 读不到 herdr，或排队记录读写出错，一律放行，stderr 有 `capacity: unknown (...)`。
 - `roles.py capacity` 只读：第一行是上限和来源（`default` 或 `local`），第二行是
   `working=<在干活数> admitted=<已放行数> waiting=<排队数>`，之后每行一个排队的工人，
@@ -470,18 +472,17 @@ last line as `relay: <pane>`. The launch arguments come from the worker's
 syntax such as `&&`, `|`, and `;` as one argument; relay runs it with
 `/bin/sh -c`. Omit it when the project does not define the post-merge check.
 
-It needs a new worker tab (`--new-tab`); an existing `--name`/`--pane` works
-only with `--no-tests-first`. Manual startup with `roles.py tab`
-and `herdr pane run` remains available when needed; keep the
-`relay.py --start test-writer` form for a manual start of any ticket without
-`--no-tests-first` (the default) and pass
+High-risk tests-first dispatch needs a new worker tab (`--new-tab`); an existing
+`--name`/`--pane` works for low or normal risk (and cannot be used at high risk).
+Manual startup with `roles.py tab`
+and `herdr pane run` remains available when needed; use the
+`relay.py --start test-writer` form for a manual high-risk start and pass
 `--impl-agent`, `--impl-account`, and `--impl-model` from `started:`. 有 pin 时 `--impl-*` 由 pin 解析，relay 启动参数带 `--pin`。 When a manual start with `roles.py tab` and `herdr pane run` is needed, the command template and the double-quote limit are in MANUAL-RELAY.md.
 
 - **Risk level:** Pass the tier the issue names. When the issue writes
   「风险：低」, use `low`; 「风险：普通」 uses `normal`; 「风险：高」 uses
   `high`.
-- **Machine full:** with `--relay`, `--new-tab` and `--no-tests-first` (the
-  issue changes no behavior), low or normal risk, when the cap is reached (see 全机上限), the command opens no tab and starts no worker.
+- **Machine full:** with `--relay` and `--new-tab` at low or normal risk, when the cap is reached (see 全机上限), the command opens no tab and starts no worker.
   It resolves the agent, account, and model the implementer would use, releases
   the account lock, prints `queued: capacity …`, and starts relay with
   `--start queued-implement` and those values as `--impl-*`. Exit code is 0 and
@@ -495,15 +496,14 @@ and `herdr pane run` remains available when needed; keep the
   hand; relay does it. The worktree `<worktree-root>/<prefix>-x<N>` must already
   exist, as `go.py start` makes it; a missing one wakes `error` with
   `worktree missing`.
-- **Tests first (the default, every risk level):** with `--relay` and no
-  `--no-tests-first`, the command does not start the implementer, and the cap
+- **Tests first (high risk only):** with `--relay` and `--risk high`, the
+  command does not start the implementer, and the cap
   does not apply to it. It resolves the agent, account, and model the
-  implementer would use, releases the account lock, prints `先写测试：实现者由
-  relay 在测试就位后派出` (`高风险：实现者由 relay 在测试就位后派出` at high
-  risk), and starts relay with `--start test-writer` and those values as
-  `--impl-*`. `--no-tests-first "<理由>"` is for an issue that changes no
-  behavior only: high risk refuses it, and the reason goes to `decisions.md` and
-  `dispatch-<N>.json` (not relay state). 有 pin 时 `--impl-*` 由 pin 解析，relay 启动参数带 `--pin`。 Relay starts
+  implementer would use, releases the account lock, prints `高风险：实现者由
+  relay 在测试就位后派出`, and starts relay with `--start test-writer` and those values as
+  `--impl-*`. `--no-tests-first "<理由>"` is refused at high risk, and is
+  redundant at low or normal risk (accepted with a `note:` line, without writing
+  `decisions.md`). 有 pin 时 `--impl-*` 由 pin 解析，relay 启动参数带 `--pin`。 Relay starts
   the implementer after the test-writer's failing tests are in place. No
   `started:` line is printed, and no implementer tab is created.
 - **Idle worker tabs and Claude session resume:** Relay keeps `implement` and

@@ -19,9 +19,10 @@ dispatch returncode 0, and prints `gate-skipped: #<N>`. `--fixes-main-red` is
 treated as `--skip-gate "修主干红"`. An optional non-empty `deploy_check_cmd` string in
 dispatch.json is passed as `--deploy-check-cmd`; absent or null passes nothing.
 Each `--pin ROLE=AGENT` and `--pick ROLE=AGENT` is appended to that
-command. Every ticket starts at test-writer; `--no-tests-first "<reason>"` (a ticket that
-changes no behavior) is passed on to `roles.py dispatch` unchanged, which refuses it for
-high risk and records the reason (#1823). Dispatch output and exit code pass through unchanged. `--request <R>` then runs
+command. Only high-risk tickets start at test-writer; low- and normal-risk
+tickets start straight at the implementer. `--no-tests-first "<reason>"` is
+passed on to `roles.py dispatch` unchanged (redundant with a note for low/normal
+risk; refused for high risk). Dispatch output and exit code pass through unchanged. `--request <R>` then runs
 `requests.py update --id <R> --issue <N>` with the same `--coord-dir` when
 dispatch returns 0. A failed update prints `request-not-linked:` and does not
 change that exit code. Dispatch failure does not link. An update whose output
@@ -772,7 +773,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-tests-first",
         default=None,
         metavar="REASON",
-        help="only for a ticket that changes no behavior: skip test-writer and start the implementer; the reason is recorded",
+        help="redundant for low/normal risk (prints a note); refused for high risk",
     )
     start.add_argument(
         "--request",
