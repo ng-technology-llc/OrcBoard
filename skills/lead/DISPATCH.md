@@ -519,7 +519,8 @@ and `herdr pane run` remains available when needed; use the
   once the implementer has started, and closes finished `review` tabs after a
   verdict (retrying on later passes or after repair if `agent_status` is still
   `working` at verdict time), unless the worker belongs to the active role or
-  its worktree has uncommitted changes or unpushed commits. Before closing a
+  its worktree has uncommitted changes or unpushed commits (merge commits on a
+  detached HEAD do not count). Before closing a
   Claude worker tab, relay saves Herdr's `agent_session.value` in
   `workers.<role>.session_id`. When repair later hands test-only work back to a
   closed Claude `test-writer`, or when review enters round 2 on a closed round-1
