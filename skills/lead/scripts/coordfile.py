@@ -81,27 +81,19 @@ def default_coord_dir(cwd: Path) -> Path:
 def herdr_agent_name(pane: str) -> str:
     if not pane:
         return ""
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import _product  # noqa: F401
+    from orc.base import terminal
+
     try:
-        res = subprocess.run(
-            ["herdr", "agent", "get", pane],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
+        info = terminal.get(pane)
+    except terminal.TerminalError:
         return ""
-    if res.returncode != 0:
+    if info is None or info.kind is None:
         return ""
-    try:
-        data = json.loads(res.stdout)
-    except ValueError:
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    result = data.get("result")
-    agent = result.get("agent") if isinstance(result, dict) else None
-    name = agent.get("name") if isinstance(agent, dict) else None
-    return name if isinstance(name, str) else ""
+    return info.name or ""
 
 
 def read_document(path: Path, version: int, list_key: str) -> dict[str, Any] | None:
