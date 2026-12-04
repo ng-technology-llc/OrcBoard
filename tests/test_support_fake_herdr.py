@@ -430,6 +430,7 @@ class FakeHerdrTest(unittest.TestCase):
             "exec": ["sh", "-c", f"herdr agent get orc-x5 > '{out}'"],
         }])
         self.ok("agent", "start", "orc-x5", "--pane", "w1:p2", "--kind", "claude")
+        self.assertTrue(out.exists(), "start 反应的 exec 没跑")
         self.assertEqual(json.loads(out.read_text())["result"]["agent"]["agent_status"], "working")
         self.assertEqual(self.ok_json("agent", "get", "orc-x5")["result"]["agent"]["agent_status"], "working")
         self.assertEqual(self.ok("agent", "read", "orc-x5").out, "booted\n")
