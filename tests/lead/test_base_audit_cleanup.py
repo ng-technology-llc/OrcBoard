@@ -239,10 +239,11 @@ class AuditCleanupCase(unittest.TestCase):
         return [r["tab"] for r in fh.closed(self.w.herdr) if r["what"] == "tab"]
 
     def tab_ids(self):
+        """还在的标签页编号。用例不比先后：列出的先后是假 herdr 的，不是被测脚本的行为。"""
         return [t["tab_id"] for t in fh.tabs(self.w.herdr)]
 
     def tab_lines(self, lines):
-        """清理输出里关于标签页的那几行（第二个词是标签页编号）。"""
+        """清理输出里关于标签页的那几行（第二个词是标签页编号）。先后跟着假 herdr 列出的先后，用例不比。"""
         return [line for line in lines if line.split()[1:2] and line.split()[1].startswith("w1:t")]
 
     def gh_argvs(self):
@@ -270,8 +271,8 @@ class AuditCleanupCase(unittest.TestCase):
 
         self.assertEqual(self.closed_tabs(), ["w1:t2"])
         self.assertIn("closed: w1:t2 orc-x7", lines)
-        self.assertEqual(self.tab_ids(), ["w1:t1", "w1:t3", "w1:t4"])
-        self.assertEqual(self.tab_lines(lines), [
+        self.assertCountEqual(self.tab_ids(), ["w1:t1", "w1:t3", "w1:t4"])
+        self.assertCountEqual(self.tab_lines(lines), [
             "kept: w1:t1 lead lead-pane",
             "closed: w1:t2 orc-x7",
             "kept: w1:t3 orc-x8 working",
@@ -288,7 +289,7 @@ class AuditCleanupCase(unittest.TestCase):
 
         self.assertEqual(self.closed_tabs(), [])
         self.assertTrue(any(line.startswith("kept: w1:t2 orc-x7") for line in lines), lines)
-        self.assertEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
+        self.assertCountEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
         self.assert_only_pr_list_read(1)
 
     def test_cleanup_keeps_a_tab_in_keep_json(self):
@@ -302,7 +303,7 @@ class AuditCleanupCase(unittest.TestCase):
 
         self.assertEqual(self.closed_tabs(), [])
         self.assertTrue(any(line.startswith("kept: w1:t2 orc-x7") for line in lines), lines)
-        self.assertEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
+        self.assertCountEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
         self.assert_only_pr_list_read(1)
 
     # ------------------------------------------------------------------ 4. 没有 AI 的窗口看前台
@@ -330,7 +331,7 @@ class AuditCleanupCase(unittest.TestCase):
 
         self.assertEqual(self.closed_tabs(), ["w1:t2", "w1:t4"])
         self.assertIn("closed: w1:t4 orc-x9", lines)
-        self.assertEqual(self.tab_ids(), ["w1:t1", "w1:t3"])
+        self.assertCountEqual(self.tab_ids(), ["w1:t1", "w1:t3"])
         self.assert_only_pr_list_read(1)
 
     # ------------------------------------------------------------------ 5. 预演
@@ -342,7 +343,7 @@ class AuditCleanupCase(unittest.TestCase):
 
         self.assertEqual(self.closed_tabs(), [])
         self.assertIn("would-close: w1:t2 orc-x7", lines)
-        self.assertEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
+        self.assertCountEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
         self.assertTrue((self.w.coord / "relay-7.json").is_file())
         self.assert_only_pr_list_read(1)
 
@@ -365,7 +366,7 @@ class AuditCleanupCase(unittest.TestCase):
         self.assertEqual(self.tab_lines(lines), [])
         self.assert_only_pr_list_read(1)
         fh.set_down(self.w.herdr, False)
-        self.assertEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
+        self.assertCountEqual(self.tab_ids(), ["w1:t1", "w1:t2", "w1:t3", "w1:t4"])
 
 
 if __name__ == "__main__":
