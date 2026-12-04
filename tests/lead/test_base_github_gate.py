@@ -197,6 +197,16 @@ class GateCase(unittest.TestCase):
         self.assertEqual(done.code, 3, done.out + done.err)
         self.assertEqual(done.out.splitlines(), [f"running: #{D}"])
 
+    def test_3b_running_ticket_known_only_by_agent_name(self):
+        """只靠 AI 名认出的在跑单：标签页名和单号无关，窗格上 AI 的名字是 `orc-x<D>`（`ticket-gate.py:166`
+        的 `herdr agent list`）；`--check <D>` 打 `running: #D`、退出 3（`:1700-1702`）。"""
+        fh.add_tab(self.herdr, "w1:t1", ws="w1", label="编的标签页")
+        fh.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.work)
+        fh.add_agent(self.herdr, "w1:p1", name=f"orc-x{D}")
+        done = self.gate("--check", str(D))
+        self.assertEqual(done.code, 3, done.out + done.err)
+        self.assertEqual(done.out.splitlines(), [f"running: #{D}"])
+
     def test_4_unreadable_github_lets_nothing_through(self):
         """GitHub 读不到时不放行：`ticket-gate.py:488-512` 抛 `GhError`，`:1314-1323` 打到标准错误、退出 2，
         不打任何 `startable:`，也不写快照。"""
