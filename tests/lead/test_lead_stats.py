@@ -240,8 +240,21 @@ class WordingTest(unittest.TestCase):
             ["git", "grep", "-n", "-i", r"五类\|five categor\|five allowed\|1–5", "--", "skills/lead"],
             cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertIn(done.returncode, (0, 1), done.stderr)
-        hits = [":".join(line.split(":", 2)[:2]) for line in done.stdout.splitlines()]
-        self.assertEqual(hits, ["skills/lead/PLAN.md:57"], done.stdout)
+        hits = [line.split(":", 2) for line in done.stdout.splitlines()]
+        # 工单点名的每一处各一个用例：(文件, 那一处原来的说法里独有的一段)。改完后这些文件里都不许再命中。
+        sites = (
+            ("skills/lead/briefs/review.md", "introduce any of the five categories"),  # :65
+            ("skills/lead/briefs/review.md", "strictly by the five categories below"),  # :75
+            ("skills/lead/briefs/review.md", "state which of the following five categories"),  # :77
+            ("skills/lead/briefs/review.md", "cannot cite one of the above five categories"),  # :84
+            ("skills/lead/briefs/review.md", "cited from the five allowed categories"),  # :194
+            ("skills/lead/DELIVERY.md", "strictly by the five allowed categories"),  # :95
+            ("skills/lead/scripts/stats.py", "FAIL 类别分布 1–5"),  # :823
+        )
+        for path, phrase in sites:
+            with self.subTest(位置=path, 说法=phrase):
+                self.assertEqual([hit for hit in hits if hit[0] == path and phrase in hit[2]], [])
+        self.assertEqual([":".join(hit[:2]) for hit in hits], ["skills/lead/PLAN.md:57"], done.stdout)
 
     def test_review_brief_has_category_six(self):
         """要做的事 3：`review.md` 加第 6 类「测试没卡到」；第 5 类（泄露或丢数据）例外的那半句不变（保持）。"""
