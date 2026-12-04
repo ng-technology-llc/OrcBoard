@@ -290,11 +290,22 @@ RE_REVIEW_TOKEN_LINE = re.compile(
     r"^Review token: ([0-9a-f]{32})(?:\s*[.。,，])?\s*$"
 )
 REVIEW_TOKEN_PLACEHOLDER = "<review-token>"
-# gitleaks 的 stdin 用法先看开头一块像不像某种二进制文件（看开头的字节，也看第 128、257、32769 字节起的那几种），
-# 像就整份跳过：退出 0、报告是空表、日志里 `scanned ~0 bytes`。送检的文字前面先垫这一块固定的普通文字（64 KiB），
-# 它认的那块就只有垫的内容；命中的行号减去垫的行数再对回原文。
-GITLEAKS_PAD_LINES = 1024
-GITLEAKS_PAD = ("." * 63 + "\n") * GITLEAKS_PAD_LINES
+# gitleaks 8.30.1 的 stdin 用法怎么读（实测）：
+# - 一次读一块，一块最多 100,000 字节；读完一块，若不是以空行收尾，再往后读到下一处空行为止（最多再读 25,000 字节）。
+#   各块分开查，跨在切口上的密钥（比如中间带空行的私钥块）两边都认不出。从管道读时第一次只拿到管道里现有的那么多
+#   （64 KiB），切口就落进正文里；所以送检的文字写进一个普通文件，从它读，每次都读满一块。
+# - 第一块先看像不像某种二进制文件（开头的字节，也看第 128、257、32769 字节起的那几种），像就整份跳过：退出 0、
+#   报告是空表、日志里 `scanned ~0 bytes`。
+# 所以送检的文字前面垫正好一块（100,000 字节）固定的普通文字、以空行收尾：第一块只有垫的内容，认不出文件类型，
+# 也不往后多读；正文不超过 100,000 字节时第二块就是整份正文，没有切口。超过的直接拒发，叫人拆开发。
+# 命中的行号减去垫的行数再对回原文。
+GITLEAKS_CHUNK = 100_000
+GITLEAKS_PAD = ("." * 63 + "\n") * 1562 + "." * 30 + "\n" + "\n"  # 正好 GITLEAKS_CHUNK 字节，最后是一行空行
+GITLEAKS_PAD_LINES = GITLEAKS_PAD.count("\n")
+GITLEAKS_TEXT_LIMIT = GITLEAKS_CHUNK
+GITLEAKS_TOO_LONG = (
+    f"这一次要发的文字超过 {GITLEAKS_TEXT_LIMIT} 字节，密钥扫描没法整份一次查完；拆成几条分开发"
+)
 RE_GITLEAKS_SCANNED = re.compile(r"\bscanned ~(\d+) bytes\b")
 GITLEAKS_UNAVAILABLE = (
     f"找不到固定版本（{GITLEAKS_VERSION}）的 gitleaks 或运行失败；"
@@ -373,11 +384,13 @@ def _prepare_gitleaks_input(segments: list[tuple[str, str]]) -> tuple[bytes, lis
             line_map.append((where, line_no))
     if not out_lines:
         return b"", []
-    return (GITLEAKS_PAD + "\n".join(out_lines) + "\n").encode("utf-8", "replace"), line_map
+    return ("\n".join(out_lines) + "\n").encode("utf-8", "replace"), line_map
 
 
 def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
-    """在新建的空临时目录里运行 gitleaks stdin，用完即删；出错一律拒发。"""
+    """在新建的空临时目录里运行 gitleaks stdin，用完即删；出错一律拒发。
+
+    标准输入是一个不留名的临时文件（垫的那块加上 payload），不是管道：见 GITLEAKS_PAD 上面的说明。"""
     import json
     from pathlib import Path
     import subprocess
@@ -409,14 +422,17 @@ def _run_gitleaks_stdin(binary, payload: bytes) -> list[dict[str, Any]]:
             "-",
         ]
         try:
-            res = subprocess.run(
-                argv,
-                cwd=tmpdir,
-                env=child_env,
-                input=payload,
-                capture_output=True,
-                timeout=GITLEAKS_SCAN_TIMEOUT,
-            )
+            with tempfile.TemporaryFile() as feed:
+                feed.write(GITLEAKS_PAD.encode("ascii") + payload)
+                feed.seek(0)
+                res = subprocess.run(
+                    argv,
+                    cwd=tmpdir,
+                    env=child_env,
+                    stdin=feed,
+                    capture_output=True,
+                    timeout=GITLEAKS_SCAN_TIMEOUT,
+                )
         except (OSError, subprocess.TimeoutExpired):
             raise Refuse(GITLEAKS_UNAVAILABLE) from None
 
@@ -447,6 +463,8 @@ def _scan_secrets(texts: Texts) -> None:
     payload, line_map = _prepare_gitleaks_input([*texts.items, *texts.secret_items])
     if not payload:
         return
+    if len(payload) > GITLEAKS_TEXT_LIMIT:
+        raise Refuse(GITLEAKS_TOO_LONG)
     binary = _resolve_gitleaks()
     findings = _run_gitleaks_stdin(binary, payload)
     if not findings:
