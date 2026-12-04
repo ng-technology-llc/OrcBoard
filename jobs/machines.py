@@ -23,7 +23,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import common.beats as beats
-import herdr
+from orc.base import terminal
 import infer
 from common.remote_ids import remote_id
 import screen_dialog
@@ -135,7 +135,7 @@ class Machines(threading.Thread):
                 with self._lock:
                     self._prefixes = prefixes
             try:
-                listed = herdr.machines()
+                listed = terminal.machines()
             except Exception as error:  # the local list failed: keep what is known
                 LOG.warning("herdr machine list failed: %s", _one_line(error))
                 return
@@ -163,7 +163,7 @@ class Machines(threading.Thread):
         beats.step("machines", label)
         began = time.monotonic()
         try:
-            snap = herdr.remote_snapshot(label, timeout=TIMEOUT_SECONDS)
+            snap = terminal.snapshot(machine=label, timeout=TIMEOUT_SECONDS)
             error = None
         except Exception as caught:
             snap, error = None, caught
@@ -199,7 +199,7 @@ class Machines(threading.Thread):
             if time.monotonic() - began >= BUDGET_SECONDS:
                 break  # not read this round: the last dialog stays while the agent stays blocked
             try:
-                dialog = screen_dialog.parse(herdr.read(remote_id(label, pane), "visible"))
+                dialog = screen_dialog.parse(terminal.read(remote_id(label, pane), source="visible"))
             except Exception:  # an unreadable screen shows no dialog
                 dialog = None
             with self._lock:
@@ -215,7 +215,7 @@ class Machines(threading.Thread):
             if time.monotonic() - began >= BUDGET_SECONDS:
                 break
             try:
-                screen = herdr.read(remote_id(label, pane), "detection")
+                screen = terminal.read(remote_id(label, pane), source="detection")
             except Exception:  # an unreadable screen shows nothing, as a local one does (jobs/poll.py refresh_model)
                 screen = ""
             at = time.time()

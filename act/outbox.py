@@ -29,9 +29,9 @@ from datetime import datetime, timezone
 from common.remote_ids import is_remote, split_remote
 from domain.remote import machine_rows
 import domain.screen
-import herdr
+from orc.base.terminal import TerminalError
 import screen_dialog
-from act import verify
+from act import sendlog, verify
 from act.errors import HeldGone
 import store.db as store_db
 
@@ -321,7 +321,7 @@ def handle_send_result(item_id, error=None, now=None, reader=None, poller=None):
         if moved:
             _delivered(moved, poller)
         return moved
-    if herdr.not_typed(error):
+    if isinstance(error, TerminalError) and error.typed_nothing:
         attempts = int(item.get("attempts") or 0) + 1
         if attempts > MAX_ATTEMPTS:
             moved = _move(item_id, TYPING, "undelivered", now, error=str(error)[:120])
@@ -349,7 +349,7 @@ def _type(item, text):
         act_send.type_text(item["pane"], text)
 
 
-def _chunks(items, limit=herdr.MAX_PROMPT):
+def _chunks(items, limit=sendlog.MAX_PROMPT):
     """Chat messages packed in order into as few sends as fit the limit, blank lines between them (#596)."""
     chunks, cur, size = [], [], 0
     for it in items:
@@ -386,10 +386,10 @@ def _send_unit(unit, now, poller=None, reader=None):
             store_db.outbox_cas(item["id"], ("sending",), {"sent_text": text})
     error = None
     try:
-        with herdr.sending_from(sending[0].get("source") or "outbox", sending[0]["project"], send_id, [i["id"] for i in sending]):
+        with sendlog.sending_from(sending[0].get("source") or "outbox", sending[0]["project"], send_id, [i["id"] for i in sending]):
             _type(sending[0], text)
     except Exception as e:
-        error = e if isinstance(e, herdr.HerdrError) else herdr.HerdrError(str(e) or type(e).__name__)
+        error = e if isinstance(e, TerminalError) else TerminalError(str(e) or type(e).__name__)
         LOG.warning("send %s to %s failed: %s", send_id, sending[0]["pane"], e)
     return [handle_send_result(i["id"], error, now, reader, poller) for i in sending]
 
@@ -405,7 +405,7 @@ def send_now(raw, now=None, poller=None, reader=None):
     result = done[0] if done else get_item(item["id"])
     if result and result["status"] == "pending_retry":
         _move(item["id"], ("pending_retry",), "undelivered", now)
-        raise herdr.HerdrError(str(result.get("error") or "发送失败"), kind="error")
+        raise TerminalError(str(result.get("error") or "发送失败"), kind="error")
     return result
 
 
@@ -476,7 +476,7 @@ def _remote_dialog_refusal(item, reader):
     once more right before pressing, and the dialog on it must be the one the Owner answered (question_id)."""
     try:
         if reader is None:
-            raise herdr.HerdrError("no screen reader")
+            raise TerminalError("no screen reader")
         dialog = screen_dialog.parse(reader(item["pane"], "visible"))
     except Exception:
         return "undelivered", SCREEN_UNREADABLE
@@ -543,12 +543,12 @@ def _handle_esc_first(item, now, poller, reader, round_screens, round_acted):
             round_acted.add(pane)
             from act import send as act_send  # act.send imports this module; the call is what needs the other one
             try:
-                with herdr.sending_from(item.get("source") or "outbox", item["project"], "", [item["id"]]):
+                with sendlog.sending_from(item.get("source") or "outbox", item["project"], "", [item["id"]]):
                     act_send.press_escape(pane)
             except Exception as e:
-                err = e if isinstance(e, herdr.HerdrError) else herdr.HerdrError(str(e) or type(e).__name__)
+                err = e if isinstance(e, TerminalError) else TerminalError(str(e) or type(e).__name__)
                 LOG.warning("pressing Esc on %s for %s failed: %s", pane, item["id"], err)
-                if herdr.not_typed(err):
+                if isinstance(err, TerminalError) and err.typed_nothing:
                     store_db.outbox_cas(item["id"], ("held_for_idle",), {"payload": payload})
             return False
         if _agent_status(pane, poller) == "blocked":
@@ -575,7 +575,7 @@ def deliver_project(project, now=None, lead_idle=False, poller=None, reader=None
     """Send what is ready for one project. Chat messages go only when lead_idle; answers, key presses and the board's
     own notices go as soon as their turn comes."""
     now = _clock(now)
-    reader = reader or (herdr.read if poller is not None else None)  # the screen is read only where a Herdr is meant
+    reader = reader or (sendlog.read_screen if poller is not None else None)  # the screen is read only where a Herdr is meant
     # A remote item is never sent from here: this runs in the fast poll, which never types on a remote pane (#2617).
     items = [i for i in list_items(project, ("held_for_idle",)) if not is_remote(i["pane"])]
     chat = [i for i in items if i["kind"] in IDLE_KINDS]
@@ -607,7 +607,7 @@ def deliver(poller, now=None):
         snap = poller.snap or {}
         agents = {a.get("pane_id"): a for a in snap.get("agents", [])}
     runtime = poller._held_state()
-    reader = herdr.read
+    reader = sendlog.read_screen
     for project in dict.fromkeys(i["project"] for i in waiting):
         panes = {i["pane"] for i in waiting if i["project"] == project and i["kind"] in IDLE_KINDS}
         free = bool(panes) and all((agents.get(p) or {}).get("agent_status") in ("idle", "done") for p in panes)
@@ -626,7 +626,7 @@ def tick(poller, now=None):
     if not store_db.is_open():
         return  # no database is open: a process that never opened one has nothing in its outbox
     _ready()
-    reader = herdr.read if poller is not None else None
+    reader = sendlog.read_screen if poller is not None else None
     global _last_prune
     if now - _last_prune >= PRUNE_EVERY_SECONDS:
         _last_prune = now
