@@ -1,0 +1,2 @@
+skills/lead/scripts/reclaim.py -> run herdr | 次数：2 | 清零：B16 | 回收读取窗格进程与代理会话起 herdr
+skills/lead/scripts/reclaim.py -> run gh | 次数：6 | 清零：B16 | 回收查询议题与合并请求状态起 gh
