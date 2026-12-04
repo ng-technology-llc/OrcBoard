@@ -2,12 +2,15 @@
 
 import importlib
 import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from tests.support import fake_herdr as fh
 from tests.support import run
 
 
@@ -164,6 +167,112 @@ class BaseProcsTest(unittest.TestCase):
         self.assertIsNone(payload["which_orcboard"], payload)
         self.assertTrue(payload["loaded"], payload)
         self.assertTrue(payload["same_shells"], payload)
+
+    def test_default_gh_unavailable_returns_unread(self):
+        """PATH 上没有 gh 时，reclaim 默认读法判为「读不到」、不判做完且不触发真实工具。"""
+        tmp = Path(tempfile.mkdtemp(prefix="base-procs-gh-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        repo = tmp / "repo"
+        repo.mkdir()
+        coord = tmp / "coord"
+        coord.mkdir()
+        empty_bin = tmp / "empty-bin"
+        empty_bin.mkdir()
+        fake_bin_log = tmp / "fake-bin.log"
+        fake_bin_log.write_text("", encoding="utf-8")
+
+        code = (
+            "import json, os, shutil, sys\n"
+            "from pathlib import Path\n"
+            "os.environ['PATH'] = sys.argv[5]\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "import reclaim\n"
+            "repo, coord = Path(sys.argv[3]), Path(sys.argv[4])\n"
+            "verdict = reclaim.judge('7', repo=repo, coord_dir=coord)\n"
+            "comments = reclaim.issue_comments('7', repo=repo)\n"
+            "print(json.dumps({\n"
+            "    'which_gh': shutil.which('gh'),\n"
+            "    'finished': verdict.finished,\n"
+            "    'evidence': verdict.evidence,\n"
+            "    'heads': list(verdict.heads),\n"
+            "    'kind': verdict.kind,\n"
+            "    'comments': comments,\n"
+            "}))\n"
+        )
+        done = run.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                code,
+                str(run.CHECKOUT),
+                str(run.CHECKOUT / "skills" / "lead" / "scripts"),
+                str(repo),
+                str(coord),
+                str(empty_bin),
+            ],
+            cwd=repo,
+            env={"ORCBOARD_FAKE_BIN_LOG": str(fake_bin_log)},
+        )
+        self.assertEqual(done.code, 0, _shown(done))
+        self.assertEqual(done.err, "", _shown(done))
+        self.assertEqual(fake_bin_log.read_text(encoding="utf-8"), "")
+        payload = json.loads(done.out)
+        self.assertEqual(
+            payload,
+            {
+                "which_gh": None,
+                "finished": None,
+                "evidence": "issue-state-unavailable",
+                "heads": [],
+                "kind": "unknown",
+                "comments": None,
+            },
+        )
+
+    def test_read_pane_process_info_returns_none_when_herdr_fails(self):
+        """假 herdr 的 pane process-info 退出非 0 时，read_pane_process_info 返回 None。"""
+        self.addCleanup(run.clear_fakes)
+        tmp = Path(tempfile.mkdtemp(prefix="base-procs-herdr-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        state = fh.new_world(tmp / "herdr")
+        fh.add_workspace(state, "w1", label="demo", cwd=tmp)
+        fh.add_tab(state, "w1:t1", ws="w1", label="worker")
+        fh.add_pane(
+            state,
+            "w1:p1",
+            tab="w1:t1",
+            cwd=tmp,
+            shell_pid=4194401,
+            foreground=[(4194402, "node", ["node", "a.js"])],
+        )
+        fh.add_pane(state, "w1:p2", tab="w1:t1", cwd=tmp, shell_pid=4194403)
+        fh.add_failure(state, command="pane process-info", who="w1:p2", exit=1, stderr="process-info failed\n")
+        fh.install_fake_herdr(state)
+
+        scripts_dir = str(run.CHECKOUT / "skills" / "lead" / "scripts")
+        saved_path = list(sys.path)
+        self.addCleanup(sys.path.__setitem__, slice(None), saved_path)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import reclaim
+
+        with mock.patch.dict(os.environ, run.fake_env()):
+            self.assertEqual(
+                reclaim.read_pane_process_info("w1:p1"),
+                {
+                    "shell_pid": 4194401,
+                    "foreground_processes": [
+                        {"pid": 4194402, "name": "node", "argv": ["node", "a.js"], "cwd": str(tmp)},
+                    ],
+                },
+            )
+            self.assertIsNone(reclaim.read_pane_process_info("w1:p2"))
+
+        failures = fh.load(state)["failures"]
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]["hits"], 1)
 
 
 if __name__ == "__main__":
