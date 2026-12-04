@@ -11,7 +11,8 @@ import json
 import logging
 from pathlib import Path
 
-import herdr
+from orc.base import terminal
+from orc.base.terminal import TerminalError
 from act import outbox
 from collect import transcript_reader
 import common.timefmt
@@ -167,8 +168,8 @@ class Autoresume:
 
     def _read_limit_dialog(self, pane, at):
         try:
-            screen_text = herdr.read(pane, "detection")
-        except herdr.HerdrError:
+            screen_text = terminal.read(pane, source="detection")
+        except TerminalError:
             return None
         return parse_limit_dialog(screen_text, at)
 
@@ -359,7 +360,7 @@ class Autoresume:
                     entry.update(state="waiting", at=None)
             else:
                 entry.update(state="sent", at=now)
-        except (herdr.HerdrError, ValueError) as e:
+        except (TerminalError, ValueError) as e:
             LOG.warning("auto-wake of %s failed: %s", pane, e)
             entry.update(state="failed", at=now)
         finally:
