@@ -101,7 +101,7 @@ class GuardRequiredCase(_Round):
     PRIVACY = "required"
 
     def records(self):
-        self.assertTrue(self.guard_log.exists(), self.explain())
+        self.assertTrue(self.guard_log.exists(), "guard.jsonl 不存在：没有一次 gh 经了守卫" + self.explain())
         lines = self.guard_log.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines if line.strip()]
 
