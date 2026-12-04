@@ -19,10 +19,21 @@ from typing import Any, Callable, Optional
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
+from orc.base.procs import SHELL_NAMES, is_worker_process  # noqa: E402
+from orc.base.projects import (  # noqa: E402
+    charter_prefix,
+    charter_prefixes,
+    coord_dir_for,
+    find_main_checkout,
+    find_repo,
+    split_worktree_path,
+    workspace_repos,
+)
+from orc.base.screen import screen_fingerprint  # noqa: E402
 from cleanup import (  # noqa: E402
-    SHELL_NAMES,
     get_pane_process_info,
-    is_worker_process,
     pane_roots_for,
 )
 from reclaim import (  # noqa: E402
@@ -43,10 +54,7 @@ from reclaim import (  # noqa: E402
     TERMINAL_PREFIX_RE,
     allowed_prefixes,
     background_child_count,
-    charter_prefixes,
-    coord_dir_for,
     default_target,
-    find_repo,
     issue_of_name,
     issue_verdict,
     lead_pane_ids,
@@ -59,16 +67,11 @@ from reclaim import (  # noqa: E402
     parse_name,
     read_declaration,
     reset_verdicts,
-    split_worktree_path,
-    workspace_repos,
     worktree_issue,
     worktree_verdict,
     directory_verdict,
-    find_main_checkout,
-    charter_prefix,
     _pid,
 )
-from watch import screen_fingerprint  # noqa: E402
 
 
 SCREEN_STALE_SECONDS = 30 * 60
@@ -154,77 +157,42 @@ def run_command(
     )
 
 
-def herdr_json(args: list[str]) -> Any | None:
+def _snapshot_records(key: str) -> list[dict[str, Any]] | None:
     try:
-        result = run_command(["herdr", *args])
-    except (OSError, subprocess.TimeoutExpired):
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
         return None
-    if result.returncode != 0:
+    if not isinstance(snap, dict):
         return None
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict) and isinstance(data.get("result"), dict):
-        return data["result"]
-    return data
-
-
-def list_herdr_agents() -> list[dict[str, Any]] | None:
-    data = herdr_json(["agent", "list"])
-    if isinstance(data, dict):
-        agents = data.get("agents")
-    elif isinstance(data, list):
-        agents = data
-    else:
-        agents = None
-    if not isinstance(agents, list):
-        return None
-    return [item for item in agents if isinstance(item, dict)]
-
-
-def list_herdr_panes() -> list[dict[str, Any]] | None:
-    data = herdr_json(["pane", "list"])
-    if isinstance(data, dict):
-        panes = data.get("panes")
-    elif isinstance(data, list):
-        panes = data
-    else:
-        panes = None
-    if not isinstance(panes, list):
-        return None
-    return [item for item in panes if isinstance(item, dict)]
-
-
-def herdr_records(args: list[str], key: str) -> list[dict[str, Any]] | None:
-    data = herdr_json(args)
-    if isinstance(data, dict):
-        items = data.get(key)
-    elif isinstance(data, list):
-        items = data
-    else:
-        return None
+    items = snap.get(key)
     if not isinstance(items, list):
         return None
     return [item for item in items if isinstance(item, dict)]
 
 
+def list_herdr_agents() -> list[dict[str, Any]] | None:
+    return _snapshot_records("agents")
+
+
+def list_herdr_panes() -> list[dict[str, Any]] | None:
+    return _snapshot_records("panes")
+
+
 def list_herdr_tabs() -> list[dict[str, Any]] | None:
-    return herdr_records(["tab", "list"], "tabs")
+    return _snapshot_records("tabs")
 
 
 def list_herdr_workspaces() -> list[dict[str, Any]] | None:
-    return herdr_records(["workspace", "list"], "workspaces")
+    return _snapshot_records("workspaces")
 
 
 def read_pane(pane_id: str) -> str | None:
     if not pane_id:
         return None
     try:
-        result = run_command(["herdr", "pane", "read", pane_id])
-    except (OSError, subprocess.TimeoutExpired):
+        return terminal.read(pane_id, source="recent")
+    except terminal.TerminalError:
         return None
-    return result.stdout if result.returncode == 0 else None
 
 
 def pane_workspace(agent: dict[str, Any]) -> str:
