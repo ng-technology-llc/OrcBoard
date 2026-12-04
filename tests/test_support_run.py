@@ -144,7 +144,11 @@ class SupportRunTest(unittest.TestCase):
         self.assertEqual(env["FAKE_HERDR_STATE"], str(state))
 
         result = subprocess.run(
-            ["herdr", "list"], env={**os.environ, **fake_env()}, capture_output=True, text=True, timeout=60
+            ["herdr", "list"],
+            env={**os.environ, **fake_env()},
+            capture_output=True,
+            text=True,
+            timeout=clock.COMMAND_TIMEOUT,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["argv"], ["list"])
