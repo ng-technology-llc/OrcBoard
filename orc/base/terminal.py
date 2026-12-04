@@ -177,3 +177,76 @@ def health() -> Health:
 def events(**filters: object) -> Iterator[Ended]:
     """订阅终端结束事件（本批次暂不支持）。"""
     raise TerminalError("events is not supported in this batch", kind="unsupported")
+
+
+def launch(spec: LaunchSpec) -> TermInfo:
+    """按 LaunchSpec 创建工作区或标签页，并按需运行预设命令或启动 AI。"""
+    return _herdr.launch(spec)
+
+
+def start_agent(
+    target: str,
+    *,
+    name: str,
+    kind: str,
+    argv: Sequence[str] = (),
+    timeout: float = 30,
+) -> TermInfo:
+    """在已有本地窗格中启动 AI，失败时不关闭窗格。"""
+    return _herdr.start_agent(target, name=name, kind=kind, argv=argv, timeout=timeout)
+
+
+def run_line(target: str, line: str) -> None:
+    """在已有本地窗格中执行一行命令，失败时不关闭窗格。"""
+    _herdr.run_line(target, line)
+
+
+def send(
+    target: str,
+    text: str,
+    *,
+    confirm: bool = False,
+    timeout: float = 60,
+) -> None:
+    """向终端 AI 发送文本，支持可选地等待其进入 working 状态。"""
+    _herdr.send(target, text, confirm=confirm, timeout=timeout)
+
+
+def press(target: str, *keys: str) -> None:
+    """在单次调用中向终端依次发送按键。"""
+    _herdr.press(target, *keys)
+
+
+def wait_status(
+    target: str,
+    *,
+    until: Sequence[str] = ("idle", "done", "blocked"),
+    timeout: float,
+) -> str | None:
+    """等待本地终端 AI 达到目标状态之一，超时返回 None。"""
+    return _herdr.wait_status(target, until=until, timeout=timeout)
+
+
+def close(target: str, *, whole_group: bool = False) -> bool:
+    """关闭终端窗格或其所在整组标签页，目标不存在时返回 False。"""
+    return _herdr.close(target, whole_group=whole_group)
+
+
+def set_alias(target: str, alias: str) -> None:
+    """修改本地终端 AI 的别名。"""
+    _herdr.set_alias(target, alias)
+
+
+def focus(target: str) -> None:
+    """将本地终端切到前台。"""
+    _herdr.focus(target)
+
+
+def place_name(place: str) -> str | None:
+    """按工作区编号查询其名称，不存在时返回 None。"""
+    return _herdr.place_name(place)
+
+
+def rename_place(place: str, label: str) -> None:
+    """修改本地工作区的名称。"""
+    _herdr.rename_place(place, label)
