@@ -12,11 +12,15 @@ over); 2 bad input, unknown id, or failed validation (the file is untouched).
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from datetime import datetime
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 import coldread
@@ -25,6 +29,7 @@ from coordfile import (
     UnreadableError,
     UsageError,
     add_common_options,
+    check_contract,
     default_coord_dir,
     herdr_agent_name,
     is_aware_timestamp,
@@ -38,6 +43,10 @@ from coordfile import (
 FORMAT_VERSION = 1
 FILE_NAME = "questions.json"
 ARCHIVE_NAME = "questions-archive.jsonl"
+DECISIONS_FILE = "decisions.md"
+ROLES_FILE = Path(__file__).resolve().parent.parent / "roles.json"
+LAY_READER_ENV = "LEAD_LAY_READER_BIN"
+LAY_READER_TIMEOUT_SECONDS = 60
 REQUESTS_SCRIPT = Path(__file__).resolve().parent / "requests.py"
 REQUESTS_FILE_NAME = "requests.json"
 REQUESTS_FORMAT_VERSION = 1
@@ -175,6 +184,8 @@ def check_reason_clause_limit(reason: str) -> None:
 
 def apply_ask(doc: dict[str, Any], args: argparse.Namespace, notes: list[str]) -> str:
     check_recommendation(args)
+    if args.lay_override is not None and not args.lay_override.strip():
+        raise UsageError("--lay-override 的理由不能为空")
     if args.body_file is not None:
         try:
             body = Path(args.body_file).read_text(encoding="utf-8")
@@ -182,6 +193,8 @@ def apply_ask(doc: dict[str, Any], args: argparse.Namespace, notes: list[str]) -
             raise UsageError(f"cannot read --body-file: {exc}") from exc
     else:
         body = args.body or ""
+    if body:
+        check_record_text("body", body)
     title = fix_title(args.title)
     if title != args.title:
         notes.append(f"fixed: {args.id} title「{title}」")
@@ -342,6 +355,233 @@ def validate(doc: dict[str, Any]) -> None:
                 fail("answered_at", "must be null unless the question is answered")
 
 
+class LayReaderRefusedError(Exception):
+    """The lay reader refused the question: exit 2, print lay-reader lines, file untouched."""
+
+    def __init__(self, lines: list[str]) -> None:
+        super().__init__("\n".join(lines))
+        self.lines = lines
+
+
+@dataclass(frozen=True)
+class LayReaderResult:
+    """Outcome of running the context-free lay reader on an ask payload."""
+
+    status: str  # "ok", "refused", or "no_verdict"
+    lines: tuple[str, ...] = ()
+    reason: str = ""
+
+
+def single_line(text: str) -> str:
+    """Collapse line breaks and surrounding whitespace so stderr and decision entries stay single-line."""
+    return " ".join(text.splitlines()).strip()
+
+
+def decision_stamp() -> str:
+    """Timestamp prefix matching roles.py and ledger.py entries in decisions.md."""
+    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z").strip()
+
+
+def append_decision(coord_dir: Path, line: str) -> None:
+    """Append one decision line to decisions.md, starting a new line when the file lacks a trailing newline."""
+    decisions = coord_dir / DECISIONS_FILE
+    prefix = ""
+    if decisions.is_file():
+        content = decisions.read_text(encoding="utf-8")
+        if content and not content.endswith("\n"):
+            prefix = "\n"
+    coord_dir.mkdir(parents=True, exist_ok=True)
+    with open(decisions, "a", encoding="utf-8") as handle:
+        handle.write(f"{prefix}{line}\n")
+
+
+def load_haiku_model(roles_path: Path = ROLES_FILE) -> str:
+    """Read the haiku agent's --model argument from roles.json."""
+    table = json.loads(roles_path.read_text(encoding="utf-8"))
+    args = table["agents"]["haiku"]["args"]
+    if not isinstance(args, list):
+        raise ValueError("agents.haiku.args must be a list")
+    for index, word in enumerate(args):
+        if word == "--model" and index + 1 < len(args):
+            model = str(args[index + 1]).strip()
+            if model:
+                return model
+        elif isinstance(word, str) and word.startswith("--model="):
+            model = word.split("=", 1)[1].strip()
+            if model:
+                return model
+    raise ValueError(f"haiku --model not found in {roles_path}")
+
+
+def build_lay_reader_prompt(
+    title: str,
+    body: str,
+    reply: str,
+    options: list[dict[str, str]],
+) -> str:
+    """Build the context-free prompt for the lay reader from title, body, and options only."""
+    lines = [
+        "你是一个完全不看代码、不懂技术内部术语的普通读者。只看下面这道题目的文字本身来判断，不要猜测代码内部实现。",
+        "",
+        f"题目：{title}",
+        f"正文：{body.strip() if body.strip() else '（无）'}",
+        "",
+    ]
+    if options:
+        lines.append("需要你确认回复的内容：" if reply == "fixed" else "选项：")
+        for option in options:
+            lines.append(f"- {option['label']}")
+            if "detail" in option:
+                lines.append(f"  说明：{option['detail']}")
+    else:
+        lines.append("选项：（开放题，无预设选项，需要直接写出答复）")
+    lines.extend([
+        "",
+        "请判断以下三件事，并只输出一个 JSON 对象（不要输出代码块标记或额外说明），包含以下五个键：",
+        '- "can_choose": 布尔值，只看上面文字、不看代码能不能做出选择或给出答复',
+        '- "can_choose_reason": 字符串，说明为什么能或不能',
+        '- "unknown_words": 字符串列表，上面文字里有哪些你看不懂的内部词或行话；都看得懂就填 []',
+        '- "knows_consequence": 布尔值，选错了或答错了会怎么样，从上面文字里知不知道后果',
+        '- "consequence_reason": 字符串，说明后果是什么，或者为什么不知道后果',
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def parse_reader_json(raw: str) -> dict[str, Any] | None:
+    """Parse a JSON object from raw reader stdout, tolerating markdown fences or surrounding prose."""
+    text = raw.strip()
+    if not text:
+        return None
+    candidates = [text]
+    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
+    if fence:
+        candidates.append(fence.group(1).strip())
+    elif "{" in text and "}" in text:
+        candidates.append(text[text.find("{"):text.rfind("}") + 1])
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def interpret_lay_reader_reply(stdout: str) -> LayReaderResult:
+    """Interpret the lay reader's JSON reply into ok, refused, or no_verdict."""
+    data = parse_reader_json(stdout)
+    if data is None:
+        preview = single_line(stdout)[:80]
+        detail = f"读者返回不是有效 JSON：{preview}" if preview else "读者未返回任何内容"
+        return LayReaderResult(status="no_verdict", reason=detail)
+
+    can_choose = data.get("can_choose")
+    unknown_words = data.get("unknown_words")
+    knows_consequence = data.get("knows_consequence")
+    if (
+        not isinstance(can_choose, bool)
+        or not isinstance(knows_consequence, bool)
+        or not isinstance(unknown_words, list)
+        or not all(isinstance(word, str) for word in unknown_words)
+    ):
+        return LayReaderResult(status="no_verdict", reason="读者返回缺少必要判断或字段类型不对")
+
+    cleaned_words = [word for word in (single_line(item) for item in unknown_words) if word]
+    can_choose_reason = data.get("can_choose_reason")
+    choose_text = (
+        single_line(can_choose_reason)
+        if isinstance(can_choose_reason, str) and single_line(can_choose_reason)
+        else "不看代码无法做出判断"
+    )
+    consequence_reason = data.get("consequence_reason")
+    consequence_text = (
+        single_line(consequence_reason)
+        if isinstance(consequence_reason, str) and single_line(consequence_reason)
+        else "未说明选错或答错的后果"
+    )
+
+    lines: list[str] = []
+    if not can_choose:
+        lines.append(f"lay-reader: 不能选 {choose_text}")
+    if cleaned_words:
+        lines.append(f"lay-reader: 不懂的词 {'、'.join(cleaned_words)}")
+    if not knows_consequence:
+        lines.append(f"lay-reader: 不知道后果 {consequence_text}")
+    if cleaned_words:
+        lines.append("确实是内部词，请加进 skills/lead/TALK.md 的「要先解释的词」表")
+
+    if lines:
+        return LayReaderResult(status="refused", lines=tuple(lines))
+    return LayReaderResult(status="ok")
+
+
+def run_lay_reader(
+    title: str,
+    body: str,
+    reply: str,
+    options: list[dict[str, str]],
+    roles_path: Path = ROLES_FILE,
+) -> LayReaderResult:
+    """Invoke the haiku model in an empty temporary directory with no external context."""
+    try:
+        model = load_haiku_model(roles_path)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return LayReaderResult(status="no_verdict", reason=f"无法读取模型配置：{single_line(str(exc))}")
+
+    reader_bin = os.environ.get(LAY_READER_ENV, "").strip() or "claude"
+    command = [
+        reader_bin,
+        "-p",
+        "--model",
+        model,
+        "--setting-sources",
+        "",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ]
+    prompt = build_lay_reader_prompt(title, body, reply, options)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="lead-lay-reader-") as empty_dir:
+            result = subprocess.run(
+                command,
+                input=prompt,
+                cwd=empty_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=LAY_READER_TIMEOUT_SECONDS,
+            )
+    except subprocess.TimeoutExpired:
+        return LayReaderResult(
+            status="no_verdict",
+            reason=f"读者超过 {LAY_READER_TIMEOUT_SECONDS} 秒未返回",
+        )
+    except OSError as exc:
+        return LayReaderResult(
+            status="no_verdict",
+            reason=f"无法启动读者：{first_output_line(str(exc), default=exc.__class__.__name__)}",
+        )
+
+    if result.returncode != 0:
+        detail = first_output_line(
+            result.stderr,
+            result.stdout,
+            default=f"退出码 {result.returncode}",
+        )
+        return LayReaderResult(
+            status="no_verdict",
+            reason=f"读者运行失败（退出码 {result.returncode}）：{detail}",
+        )
+
+    return interpret_lay_reader_reply(result.stdout)
+
+
 def write_command(args: argparse.Namespace, path: Path) -> str:
     try:
         doc = load_document(path)
@@ -367,7 +607,36 @@ def write_command(args: argparse.Namespace, path: Path) -> str:
     summary = actions[args.command](doc, args, notes)
     dropped = prune(doc) if args.command != "stamp" else []
     validate(doc)
+    check_contract(path, doc)
+
+    decision_line: str | None = None
+    stderr_notes: list[str] = []
+    if args.command == "ask":
+        asked = find_question(doc, args.id)
+        if args.lay_override is not None:
+            decision_line = (
+                f"- {decision_stamp()} {args.id} 放行外行读者拦截：{single_line(args.lay_override)}"
+            )
+        else:
+            outcome = run_lay_reader(
+                title=asked["title"],
+                body=asked["body"],
+                reply=asked["reply"],
+                options=asked["options"],
+            )
+            if outcome.status == "refused":
+                raise LayReaderRefusedError(list(outcome.lines))
+            if outcome.status == "no_verdict":
+                decision_line = (
+                    f"- {decision_stamp()} {args.id} 外行读者没有结论（照常写入）：{outcome.reason}"
+                )
+                stderr_notes.append(f"lay-reader: 没有结论 {outcome.reason}")
+
     write_document(path, doc, prefix=".questions-", archive=path.with_name(ARCHIVE_NAME), dropped=dropped)
+    if decision_line is not None:
+        append_decision(path.parent, decision_line)
+    for note in stderr_notes:
+        sys.stderr.write(f"{note}\n")
     for note in notes:
         print(note)
     return summary
@@ -423,6 +692,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="choice: the lead has no lean; WHY goes in reason (instead of --recommended/--reason)")
     ask.add_argument("--request", default=None,
                      help="request id to mark waiting_owner on this question")
+    ask.add_argument("--lay-override", metavar="WHY",
+                     help="override a lay-reader refusal and append WHY to decisions.md")
 
     answer = sub.add_parser("answer", parents=[writer], help="record the Owner's answer")
     answer.add_argument("--id", required=True)
@@ -567,6 +838,10 @@ def main(argv: list[str] | None = None) -> int:
             print(list_command(args, path))
             return 0
         summary = write_command(args, path)
+    except LayReaderRefusedError as exc:
+        for line in exc.lines:
+            sys.stderr.write(f"{line}\n")
+        return 2
     except UsageError as exc:
         sys.stderr.write(f"questions.py: {exc}\n")
         return 2
