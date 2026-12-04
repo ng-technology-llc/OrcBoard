@@ -46,6 +46,7 @@ import resources_text
 import common.beats as beats
 
 from common.names import relay_letters
+from orc.base.procs import SHELL_NAMES
 
 LOG = logging.getLogger(__name__)
 AUDIT_SCRIPT = Path("~/.claude/skills/lead/scripts/audit.py").expanduser()
@@ -291,9 +292,6 @@ def _terminal_hold(record):
         if idle is None or idle < TERMINAL_IDLE_SECONDS:
             return TERMINAL_RECENT
     return None
-
-
-SHELL_NAMES = frozenset({"bash", "zsh", "sh", "fish", "-zsh", "-bash", "-sh", "csh", "tcsh"})
 
 
 def _pane_cwd(info):
