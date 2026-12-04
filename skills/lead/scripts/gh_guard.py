@@ -391,16 +391,43 @@ def _prepare_gitleaks_input(segments: list[tuple[str, str]]) -> tuple[bytes, lis
     return ("\n".join(out_lines) + "\n").encode("utf-8", "replace"), line_map
 
 
+def _validate_gitleaks_rules(rules: str) -> bytes:
+    """校验规则文本：必须可编成 UTF-8 且至少含默认规则开关或自定义规则，避免空壳配置静默放行。"""
+    try:
+        rules_bytes = rules.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE) from None
+    if not any(line.strip() and not line.lstrip().startswith("#") for line in rules.splitlines()):
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE)
+    try:
+        import tomllib
+    except ImportError:
+        return rules_bytes
+    try:
+        parsed = tomllib.loads(rules)
+    except tomllib.TOMLDecodeError:
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE) from None
+    extend = parsed.get("extend")
+    has_default = isinstance(extend, dict) and extend.get("useDefault") is True
+    defined_rules = parsed.get("rules")
+    has_rules = isinstance(defined_rules, list) and any(isinstance(rule, dict) and bool(rule) for rule in defined_rules)
+    if not has_default and not has_rules:
+        raise Refuse(GITLEAKS_RULES_UNAVAILABLE)
+    return rules_bytes
+
+
 def _load_gitleaks_rules() -> str:
-    """按脚本自身位置读取旁边的规则拷贝；缺失、读不出或不是 UTF-8 一律拒发。"""
+    """按脚本自身位置读取旁边的规则拷贝；缺失、读不出、不是 UTF-8 或没有规则内容一律拒发。"""
     from pathlib import Path
     try:
         rules_path = Path(__file__).resolve().parent / GITLEAKS_RULES_FILENAME
         if not rules_path.is_file():
             raise Refuse(GITLEAKS_RULES_UNAVAILABLE)
-        return rules_path.read_bytes().decode("utf-8")
+        rules = rules_path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         raise Refuse(GITLEAKS_RULES_UNAVAILABLE) from None
+    _validate_gitleaks_rules(rules)
+    return rules
 
 
 def run_gitleaks_stdin(binary, payload: bytes, rules: str) -> list[dict[str, Any]]:
@@ -417,12 +444,13 @@ def run_gitleaks_stdin(binary, payload: bytes, rules: str) -> list[dict[str, Any
         return []
     if len(payload) > GITLEAKS_TEXT_LIMIT:
         raise Refuse(GITLEAKS_TOO_LONG)
+    rules_bytes = _validate_gitleaks_rules(rules)
 
     # GITLEAKS_CONFIG、GITLEAKS_CONFIG_TOML 之外的 GITLEAKS_* 也一并去掉：要用的开关都在下面显式给出。
     child_env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")}
     with tempfile.TemporaryDirectory(prefix="gh-guard-gitleaks-") as tmpdir:
         rules_path = Path(tmpdir) / GITLEAKS_RULES_FILENAME
-        rules_path.write_bytes(rules.encode("utf-8"))
+        rules_path.write_bytes(rules_bytes)
         argv = [
             str(binary),
             "stdin",
