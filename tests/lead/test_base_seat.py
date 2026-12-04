@@ -1,0 +1,187 @@
+"""领队位子 `seat.py check`、`claim`、`mine` 的对外行为，和「我是谁」怎么决定结果（#59）。
+
+接下来 `seat.py` 调 herdr 的地方和读 `HERDR_PANE_ID`、`HERDR_WORKSPACE_ID` 的地方要改成底座的终端口子和
+「我是谁」。位子决定一个项目里谁是领队：查错了会两个领队同时干活，认错了「我」会把自己当成别人。这里的用例在改动前
+把行为钉住。
+
+脚本经 `tests.support.run.lead` 从命令行起，`herdr` 是 `tests.support.fake_herdr` 的假 herdr。「我是谁」只经子进程
+环境给（`HERDR_PANE_ID`、`HERDR_WORKSPACE_ID`），测试进程自己的环境不动。断言只看退出码、输出的整行、假 herdr 的
+状态、协作目录里的 `seat.json`。
+
+夹具：一个临时 git 仓库当项目（一个提交，没有远程），一律以项目为当前目录跑，协作目录是 `<项目>/.scratch/coord/`
+（建好）。假 herdr 里两个工作区：`w1`（标签 `demo`，目录是项目）、`w2`（标签 `other`，目录在项目外）；调用者窗格
+`w1:p1` 上一个 AI，名字 `lead-demo`，会话编号 `s-1`。
+"""
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.support import fake_herdr as fh
+from tests.support.run import clear_fakes, lead, run
+
+ME = {"HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID": "w1"}
+
+
+class SeatWorld(unittest.TestCase):
+    """夹具：临时项目和假 herdr 的世界。这一层不放用例。"""
+
+    # 调用者窗格 w1:p1 上有没有 AI（`agent get w1:p1` 查不查得到）。
+    CALLER_AI = True
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-seat-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = self.tmp / "project"
+        self.project.mkdir()
+        self.elsewhere = self.tmp / "elsewhere"
+        self.elsewhere.mkdir()
+        self.git("init", "-q")
+        (self.project / "README.md").write_text("编的项目\n", encoding="utf-8")
+        self.git("add", "README.md")
+        self.git("commit", "-q", "-m", "init")
+        self.coord = self.project / ".scratch" / "coord"
+        self.coord.mkdir(parents=True)
+        self.seat_file = self.coord / "seat.json"
+
+        self.herdr = fh.new_world(self.tmp / "herdr")
+        fh.add_workspace(self.herdr, "w1", label="demo", cwd=self.project)
+        fh.add_workspace(self.herdr, "w2", label="other", cwd=self.elsewhere)
+        fh.add_tab(self.herdr, "w1:t1", ws="w1", label="lead")
+        fh.add_tab(self.herdr, "w2:t1", ws="w2", label="other")
+        fh.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.project)
+        if self.CALLER_AI:
+            fh.add_agent(self.herdr, "w1:p1", name="lead-demo", session="s-1")
+        fh.install_fake_herdr(self.herdr)
+
+    # ------------------------------------------------------------------ 夹具
+
+    def git(self, *args):
+        done = run(["git", *args], cwd=self.project)
+        self.assertEqual(done.code, 0, done.err)
+
+    def seat(self, *args, env=None):
+        return lead("seat.py", *args, cwd=self.project, env=env)
+
+    def claim(self):
+        done = self.seat("claim", env=ME)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        return done
+
+    def seat_record(self):
+        return json.loads(self.seat_file.read_text(encoding="utf-8"))
+
+    def agent_name(self, pane):
+        return fh.load(self.herdr)["machines"][""]["agents"][pane].get("name")
+
+    def workspace_label(self, ws):
+        return fh.load(self.herdr)["machines"][""]["workspaces"][ws]["label"]
+
+
+class SeatCase(SeatWorld):
+    # ------------------------------------------------------------------ 1. 查位子
+
+    def test_1a_check_free_skips_the_caller(self):
+        """`cmd_check` 跳过调用者自己的窗格：`w1:p1` 上的 `lead-demo` 目录在项目下，不跳过就会多出 `possible:`。"""
+        done = self.seat("check", env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(done.out.splitlines(), ["free"])
+
+    def test_1b_check_taken_when_seat_session_matches(self):
+        """`cmd_check`：位子记录的窗格上现在那个 AI 的会话编号和记录对上，才算占着。"""
+        fh.add_pane(self.herdr, "w2:p5", tab="w2:t1", cwd=self.elsewhere)
+        fh.add_agent(self.herdr, "w2:p5", name="lead-other", session="s-9")
+        self.seat_file.write_text(json.dumps({"pane_id": "w2:p5", "agent_session": "s-9"}), encoding="utf-8")
+        done = self.seat("check", env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual(done.out.splitlines(), ["taken: w2:p5 w2 lead-other"])
+
+    def test_1c_check_possible_lead_under_the_project(self):
+        """`cmd_check`：没有位子记录时，别的工作区里目录在项目下、名字以 `lead-` 开头的 AI 报成 `possible:`。"""
+        fh.add_pane(self.herdr, "w2:p6", tab="w2:t1", cwd=self.project)
+        fh.add_agent(self.herdr, "w2:p6", name="lead-x", session="s-6")
+        done = self.seat("check", env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(done.code, 1, done.out + done.err)
+        lines = done.out.splitlines()
+        self.assertEqual(len(lines), 1, done.out)
+        self.assertTrue(lines[0].startswith("possible: w2:p6 w2 lead-x"), lines[0])
+
+    # ------------------------------------------------------------------ 2. 占位子
+
+    def test_2a_claim_records_me_and_pins_the_label(self):
+        """`cmd_claim` 记下调用者的窗格、工作区、会话编号；`pin_workspace_label` 把 `w1` 的标签钉成明写的。"""
+        done = self.claim()
+        self.assertEqual(done.out.splitlines(), ["claimed: w1:p1"])
+        record = self.seat_record()
+        self.assertEqual(
+            {key: record.get(key) for key in ("pane_id", "workspace_id", "agent_session")},
+            {"pane_id": "w1:p1", "workspace_id": "w1", "agent_session": "s-1"},
+        )
+        pinned = [line for line in done.err.splitlines() if line.startswith("label: pinned w1 ")]
+        self.assertEqual(len(pinned), 1, done.err)
+        self.assertEqual(self.workspace_label("w1"), pinned[0][len("label: pinned w1 "):])
+
+    def test_2c_claim_without_pane_id_refuses(self):
+        """`cmd_claim`：没有 `HERDR_PANE_ID` 不占，不写 `seat.json`。"""
+        done = self.seat("claim", env={"HERDR_WORKSPACE_ID": "w1"})
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertIn("missing: HERDR_PANE_ID environment variable", done.err.splitlines())
+        self.assertFalse(self.seat_file.exists())
+
+    # ------------------------------------------------------------------ 3. 确认还是我的
+
+    def test_3a_mine_same_pane_same_session(self):
+        """`cmd_mine`：窗格、会话编号、位子记录三项都对上是 `mine`。"""
+        self.claim()
+        done = self.seat("mine", env=ME)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(done.out.splitlines()[:1], ["mine"])
+
+    def test_3b_mine_other_pane_is_lost(self):
+        """`cmd_mine`：换一个窗格（那里另有一个 AI）就不是我的。"""
+        self.claim()
+        fh.add_pane(self.herdr, "w1:p2", tab="w1:t1", cwd=self.project)
+        fh.add_agent(self.herdr, "w1:p2", name="orc-x1", session="s-2")
+        done = self.seat("mine", env={"HERDR_PANE_ID": "w1:p2", "HERDR_WORKSPACE_ID": "w1"})
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual(done.out.splitlines()[:1], ["lost: w1:p1"])
+
+    def test_3c_mine_same_pane_new_session_is_lost(self):
+        """`cmd_mine`：同一个窗格，AI 的会话编号换了（重开过），就不是我的。"""
+        self.claim()
+        fh.set_session(self.herdr, "w1:p1", "s-2")
+        done = self.seat("mine", env=ME)
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual(done.out.splitlines()[:1], ["lost: w1:p1"])
+
+    def test_3d_mine_restores_the_lead_name(self):
+        """`restore_lead_name`：名字被改掉时，按调用者工作区的标签改回 `lead-<标签>`，只往标准错误报。"""
+        self.claim()
+        renamed = run(["herdr", "agent", "rename", "w1:p1", "orc-zz"], cwd=self.project)
+        self.assertEqual(renamed.code, 0, renamed.err)
+        self.assertEqual(self.agent_name("w1:p1"), "orc-zz")
+        done = self.seat("mine", env=ME)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(done.out.splitlines()[:1], ["mine"])
+        self.assertEqual(self.agent_name("w1:p1"), "lead-demo")
+        self.assertIn("renamed: lead-demo", done.err.splitlines())
+
+
+class ClaimWithoutCallerAICase(SeatWorld):
+    """`w1:p1` 上没有 AI：`agent get` 查不到调用者。"""
+
+    CALLER_AI = False
+
+    def test_2b_claim_falls_back_to_workspace_env(self):
+        """`cmd_claim`：`agent get` 查不到调用者时，工作区从 `HERDR_WORKSPACE_ID` 兜底。"""
+        done = self.seat("claim", env=ME)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(done.out.splitlines(), ["claimed: w1:p1"])
+        self.assertEqual(self.seat_record().get("workspace_id"), "w1")
+
+
+if __name__ == "__main__":
+    unittest.main()
