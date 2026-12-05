@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from act import outbox
+import act.handover
 import act.lead_wake
 import act.owner_nudge
 import act.remote_send
@@ -98,6 +99,8 @@ class Poller(BoardViews, OwnerActions, SendActions, LeadReads, PollLoop):
         self.machines = jobs.machines.Machines(self)  # the remote Herdr machines (#2612); main() starts it
         self.remote_send = act.remote_send.RemoteSend(self)  # sends the remote outbox items (#2622); main() starts it
         self.lead_wake = act.lead_wake.LeadWakeRunner(self)  # single-backend lead wake thread (#247); main() starts it
+        self.handover = act.handover.LeadHandover(self)  # proactive context & batch-end handover (#248)
+        self._on_handover_check = self.handover.tick
 
     def hook_ask(self, body):
         """POST /api/hook/ask (#1380): a question the Claude Code hook registers. Only a current lead's pane is

@@ -1,5 +1,6 @@
 """Screen text parsing and recognition of harness status."""
 
+import math
 import re
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -23,7 +24,11 @@ _VERSIONED = re.compile(r"^(.*?\d[\d.]*)\b")
 _CTX_USED = {"claude": re.compile(r"\bctx\s+\S*\s*(\d+)%"), "cursor": re.compile(r"·\s+([\d.]+)%")}
 _CTX_LEFT = re.compile(r"(\d+)%\s+context left")
 _CTX_USAGE = re.compile(r"(?<![A-Za-z0-9./])(\d+(?:\.\d+)?[kKmM]?/\d+(?:\.\d+)?[kKmM]?)(?![A-Za-z0-9./])")
+_CTX_STATUS_LINE = re.compile(r"(?:\bctx\b|\bcontext\b|\btokens\b)", re.I)
+_TOKEN_COUNT = re.compile(r"^\s*(\d[\d,]*(?:\.\d+)?)\s*([kKmM]?)\s*$")
 CONTEXT_WARN = 85
+HANDOVER_CONTEXT_TOKENS = 320_000
+HANDOVER_IDLE_SECONDS = 30 * 60
 
 # A usage limit, as the harness's own line: it opens with the message, after at most a box edge and one marker:
 # Claude "  ⎿  You've hit your weekly limit · resets …", Codex "■ You've hit your usage limit. …".
@@ -103,6 +108,68 @@ def parse_context_used(kind, screen):
         if m:
             return m[1]
     return None
+
+
+def parse_token_count(value):
+    """Parse a token count like 331000, '331k', or '1.2M' into an int, or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(round(value)) if math.isfinite(value) and value >= 0 else None
+    if not isinstance(value, str):
+        return None
+    m = _TOKEN_COUNT.match(value)
+    if not m:
+        return None
+    try:
+        base = float(m[1].replace(",", ""))
+    except ValueError:
+        return None
+    if not math.isfinite(base) or base < 0:
+        return None
+    suffix = m[2].lower()
+    scale = 1_000_000 if suffix == "m" else 1_000 if suffix == "k" else 1
+    return int(round(base * scale))
+
+
+def parse_context_used_tokens(context_used):
+    """Extract used token count from a status ratio like '331k/1M', or None."""
+    if context_used is None or isinstance(context_used, bool):
+        return None
+    if isinstance(context_used, (int, float)):
+        return parse_token_count(context_used)
+    if not isinstance(context_used, str):
+        return None
+    head = context_used.split("/", 1)[0].strip()
+    return parse_token_count(head)
+
+
+def parse_context_tokens(kind, screen):
+    """Extract numeric context tokens from the rendered terminal screen, or None."""
+    used = parse_context_used(kind, screen)
+    if used is not None:
+        return parse_context_used_tokens(used)
+    for line in (screen or "").splitlines():
+        if not _CTX_STATUS_LINE.search(line):
+            continue
+        m = _CTX_USAGE.search(line)
+        if m:
+            return parse_context_used_tokens(m[1])
+    return None
+
+
+def effective_context_tokens(context_used=None, *, transcript_tokens=None):
+    """Best known current context token count, preferring live screen over transcript fallback."""
+    screen_tokens = parse_context_used_tokens(context_used)
+    if screen_tokens is not None:
+        return screen_tokens
+    return parse_token_count(transcript_tokens)
+
+
+def is_context_over_limit(context_used=None, *, transcript_tokens=None, threshold=HANDOVER_CONTEXT_TOKENS):
+    """Whether known context usage meets or exceeds the handover threshold (default 320,000)."""
+    tokens = effective_context_tokens(context_used, transcript_tokens=transcript_tokens)
+    return tokens is not None and tokens >= threshold
 
 
 def _quota_reset_at(match, tz_name, now, local_tz=None):

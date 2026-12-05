@@ -287,6 +287,54 @@ class HcSeatDegradationTest(unittest.TestCase):
         self.assertEqual(retired.out.splitlines(), [f"closed: {self.old_tid}"])
         self.assertEqual([r["address"] for r in fhc.removed(self.hc)], [self.old_tid])
 
+    def test_handover_subcommand_marks_clears_and_sends_exit_only_on_hc_lead_loop(self):
+        """seat.py handover 写/清交接意向标记，仅在 hc + ORCBOARD_LEAD_LOOP=1 下递送 /exit。"""
+        coord_dir = self.project / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        env = {"HC_TERMINAL_ID": self.tid, "ORC_PROJECT": "demo", "ORCBOARD_LEAD_LOOP": "1"}
+
+        # 缺 HANDOFF.md 时拒绝
+        missing = lead("seat.py", "handover", "--mark-only", cwd=self.project, env=env)
+        self.assertEqual(missing.code, 1, missing.out + missing.err)
+        self.assertIn("missing HANDOFF.md", missing.out)
+
+        # 未设 ORCBOARD_LEAD_LOOP 时拒绝原地退出
+        (coord_dir / "HANDOFF.md").write_text("正在想：测试\n下一步：交接\n", encoding="utf-8")
+        no_loop = lead("seat.py", "handover", "--mark-only", cwd=self.project, env={"HC_TERMINAL_ID": self.tid, "ORC_PROJECT": "demo"})
+        self.assertEqual(no_loop.code, 1, no_loop.out + no_loop.err)
+        self.assertIn("refused:", no_loop.out)
+
+        # --mark-only 写 handover-exit.json，--clear 清除
+        marked = lead("seat.py", "handover", "--mark-only", "--reason", "context_limit", cwd=self.project, env=env)
+        self.assertEqual(marked.code, 0, marked.out + marked.err)
+        marker_file = coord_dir / "handover-exit.json"
+        self.assertTrue(marker_file.is_file())
+        marker = json.loads(marker_file.read_text(encoding="utf-8"))
+        self.assertEqual(marker["pane_id"], self.tid)
+        self.assertEqual(marker["reason"], "context_limit")
+
+        cleared = lead("seat.py", "handover", "--clear", cwd=self.project, env=env)
+        self.assertEqual(cleared.code, 0, cleared.out + cleared.err)
+        self.assertFalse(marker_file.exists())
+
+        # 完整模式等待 idle/done 后经底座发 /exit
+        fhc.add_reaction(self.hc, on="wait", who=self.tid, then=[{"status": "done"}])
+        full = lead("seat.py", "handover", "--reason", "batch_done", cwd=self.project, env=env)
+        self.assertEqual(full.code, 0, full.out + full.err)
+        self.assertEqual(full.out.splitlines(), [f"ok: handover {self.tid}"])
+        self.assertTrue(marker_file.is_file())
+        self.assertEqual(fhc.received(self.hc, self.tid), ["/exit"])
+
+    def test_check_returns_free_for_same_pane_pre_synced_seat(self):
+        """lead-loop 提前同步新 session 到 seat.json 时，本窗格启动 /lead 调 seat.py check 应判 free。"""
+        coord_dir = self.project / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        env = {"HC_TERMINAL_ID": self.tid, "ORC_PROJECT": "demo", "ORCBOARD_LEAD_LOOP": "1"}
+        self.assertEqual(lead("seat.py", "retire", self.old_tid, "--marker", "M7", cwd=self.project, env=env).code, 0)
+        self.assertEqual(lead("seat.py", "claim", cwd=self.project, env=env).code, 0)
+        done = lead("seat.py", "check", cwd=self.project, env=env)
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["free"]), done.out + done.err)
+
 
 if __name__ == "__main__":
     unittest.main()

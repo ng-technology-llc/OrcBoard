@@ -298,6 +298,9 @@ class InPlaceSuccessorHcTest(unittest.TestCase):
         self.assertEqual(done.out.splitlines(), [f"ok: in-place {self.tid}"])
         self.assertEqual(fhc.received(self.hc, self.tid), ["/exit"])
         self.assertEqual(fhc.launched(self.hc), [])
+        marker = self.project / ".scratch" / "coord" / "handover-exit.json"
+        self.assertTrue(marker.is_file())
+        self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["reason"], "successor")
 
     def test_in_place_missing_caller_keeps_herdr_missing_message(self):
         done = lead(
@@ -323,6 +326,7 @@ class InPlaceSuccessorHcTest(unittest.TestCase):
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertTrue(done.out.startswith("failed: successor timeout"), done.out)
         self.assertEqual(fhc.received(self.hc, self.tid), [])
+        self.assertFalse((self.project / ".scratch" / "coord" / "handover-exit.json").exists())
 
 
 if __name__ == "__main__":

@@ -348,6 +348,121 @@ sys.exit(0)
         entries_nz = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(entries_nz), 1)
 
+    def test_hc_lead_loop_handover_marker_syncs_seat_resets_breaker_and_clears_stale_marker(self):
+        """有效交接标记退出 0 时同步 seat.json 过渡窗口、清零熔断计数并带 /lead 重启；无标记或过期标记不预同步，非零退出清理残留标记。"""
+        tid = fhc.add_terminal(
+            self.hc,
+            str(self.main),
+            tid="t1",
+            name=LEAD,
+            template="claude",
+            status="idle",
+            labels={"orc.project": PROJECT, "orc.kind": "claude", "orc.managed": "1"},
+        )
+        log_file = self.root / "claude-handover-runs.jsonl"
+        seat_script = Path(__file__).resolve().parent.parent / "skills" / "lead" / "scripts" / "seat.py"
+        coord_dir = self.main / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        (coord_dir / "HANDOFF.md").write_text("正在想：收尾\n下一步：继续\n", encoding="utf-8")
+        fake_claude = f"""
+import json, os, subprocess, sys
+from pathlib import Path
+
+log = Path({str(log_file)!r})
+coord_dir = Path({str(coord_dir)!r})
+args = sys.argv[1:]
+sid = args[args.index("--session-id") + 1]
+with open(os.environ["ORCBOARD_FAKE_HC_STATE"], encoding="utf-8") as fh_state:
+    labels = json.load(fh_state)["machines"][""]["terminals"][os.environ["HC_TERMINAL_ID"]]["labels"]
+count = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+seat_before = None
+seat_file = coord_dir / "seat.json"
+if seat_file.is_file():
+    seat_before = json.loads(seat_file.read_text(encoding="utf-8"))
+log.open("a", encoding="utf-8").write(json.dumps({{
+    "args": args,
+    "sid": sid,
+    "label_sid": labels.get("orc.session_id"),
+    "lead_loop_label": labels.get("orc.lead_loop"),
+    "seat_before": seat_before,
+}}) + "\\n")
+
+check_res = subprocess.run([sys.executable, {str(seat_script)!r}, "check"], cwd={str(self.main)!r}, capture_output=True, text=True)
+if check_res.returncode != 0:
+    sys.stderr.write("expected free check on round: " + check_res.stdout + check_res.stderr)
+    sys.exit(11)
+claim_res = subprocess.run([sys.executable, {str(seat_script)!r}, "claim"], cwd={str(self.main)!r}, capture_output=True, text=True)
+if claim_res.returncode != 0:
+    sys.stderr.write("claim failed: " + claim_res.stdout + claim_res.stderr)
+    sys.exit(12)
+if os.environ.get("TEST_NONZERO") == "1":
+    subprocess.run([sys.executable, {str(seat_script)!r}, "handover", "--mark-only"], cwd={str(self.main)!r}, check=True)
+    sys.exit(3)
+if count == 0 and os.environ.get("TEST_HANDOVER_FIRST") == "1":
+    hand = subprocess.run([sys.executable, {str(seat_script)!r}, "handover", "--mark-only", "--reason", "context_limit"], cwd={str(self.main)!r}, capture_output=True, text=True)
+    if hand.returncode != 0:
+        sys.stderr.write("handover mark failed: " + hand.stdout + hand.stderr)
+        sys.exit(13)
+elif count == 1 and os.environ.get("TEST_EXPIRED_SECOND") == "1":
+    (coord_dir / "handover-exit.json").write_text(json.dumps({{
+        "version": 1,
+        "pane_id": os.environ["HC_TERMINAL_ID"],
+        "session_id": sid,
+        "reason": "stale",
+        "expires_epoch": 1.0,
+    }}), encoding="utf-8")
+sys.exit(0)
+"""
+        claude_dir = self._install_fake_claude(fake_claude)
+        loop_env = {
+            "HOME": str(self.home),
+            "HC_TERMINAL_ID": tid,
+            "ORCBOARD_LEAD_LOOP": "1",
+        }
+
+        # 1) 第 0 轮写有效 handover-exit.json 退出 0 -> 清标记、预同步 seat.json（含 previous_session 与 handover_until）、
+        # 清零熔断计数，第 1 轮带全新 --session-id + /lead；第 1 轮写已过期标记、第 2/3 轮无标记均按 #244 换新 UUID + /lead 直至第 3 次连续无标记退出熔断。
+        res = run.orcboard(
+            "lead-loop", "--", "--model", "test-model",
+            cwd=self.main, env={**loop_env, "TEST_HANDOVER_FIRST": "1", "TEST_EXPIRED_SECOND": "1"}, path_first=[claude_dir],
+        )
+        self.assertEqual(res.code, 1, res.out + res.err)
+        self.assertIn("熔断", res.err)
+        entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(entries), 4)
+        self.assertEqual(entries[0]["args"][:4], ["--session-id", entries[0]["sid"], "--model", "test-model"])
+        self.assertNotIn("/lead", entries[0]["args"])
+        for idx in (1, 2, 3):
+            self.assertEqual(entries[idx]["args"][:4], ["--session-id", entries[idx]["sid"], "--model", "test-model"])
+            self.assertEqual(entries[idx]["args"][-1], "/lead")
+            self.assertNotIn("--resume", entries[idx]["args"])
+        self.assertEqual(len({e["sid"] for e in entries}), 4)
+        for entry in entries:
+            self.assertEqual(entry["label_sid"], entry["sid"])
+            self.assertEqual(entry["lead_loop_label"], "1")
+        # 第 1 轮启动前 seat.json 已被预同步到 uid1 并附带 previous_session=uid0 与 handover_until
+        seat_r1 = entries[1]["seat_before"]
+        self.assertIsNotNone(seat_r1)
+        self.assertEqual(seat_r1["agent_session"], entries[1]["sid"])
+        self.assertEqual(seat_r1["previous_session"], entries[0]["sid"])
+        self.assertIn("handover_until", seat_r1)
+        # 第 2 轮前（第 1 轮仅写入已过期标记）不得预同步 seat.json
+        seat_r2 = entries[2]["seat_before"]
+        self.assertEqual(seat_r2["agent_session"], entries[1]["sid"])
+        self.assertNotIn("previous_session", seat_r2)
+        self.assertFalse((coord_dir / "handover-exit.json").exists())
+
+        # 2) 非零退出码立即停，不重启，并清理残留交接标记。
+        log_file.unlink()
+        nz = run.orcboard(
+            "lead-loop", "--", "--model", "test-model",
+            cwd=self.main, env={**loop_env, "TEST_NONZERO": "1"}, path_first=[claude_dir],
+        )
+        self.assertEqual(nz.code, 3, nz.out + nz.err)
+        entries_nz = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(entries_nz), 1)
+        self.assertFalse((coord_dir / "handover-exit.json").exists())
+
 
 class CrossBackendLeadLaunchTest(LeadLaunchCase):
     """跨后端场景下 `orcboard lead` 的 `is_hc` 判定必须与 `terminal.launch` 一致（#244）。"""
