@@ -98,7 +98,7 @@ class BaseProjectsTest(unittest.TestCase):
         self.assertEqual(projects.find_repo(worktree), alpha)
 
     def test_reexports_share_same_objects(self):
-        """reclaim、audit 与 cleanup 转引用的函数和正则与底座是同一个对象。"""
+        """reclaim、audit 与 cleanup 用到的函数与底座是同一个对象。"""
         projects = self._require_projects()
         saved_path = list(sys.path)
         self.addCleanup(sys.path.__setitem__, slice(None), saved_path)
@@ -112,12 +112,7 @@ class BaseProjectsTest(unittest.TestCase):
         self.assertIs(reclaim.workspace_repos, projects.workspace_repos)
         self.assertIs(audit.charter_prefixes, projects.charter_prefixes)
         self.assertIs(reclaim.coord_dir_for, projects.coord_dir_for)
-        self.assertIs(reclaim.CHARTER_PREFIX_RE, projects.CHARTER_PREFIX_RE)
-        self.assertIs(reclaim.find_repo, projects.find_repo)
         self.assertIs(reclaim.split_worktree_path, projects.split_worktree_path)
-        self.assertIs(reclaim.find_main_checkout, projects.find_main_checkout)
-        self.assertIs(reclaim.charter_prefixes, projects.charter_prefixes)
-        self.assertIs(reclaim.charter_prefix, projects.charter_prefix)
         self.assertIs(audit.workspace_repos, projects.workspace_repos)
         self.assertIs(cleanup.workspace_repos, projects.workspace_repos)
         self.assertIs(cleanup.charter_prefixes, projects.charter_prefixes)

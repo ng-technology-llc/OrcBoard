@@ -1,6 +1,6 @@
-"""接力 `relay.parse_comment_time` 转引用底座 `orc.base.github.comment_time`（#127）。
+"""接力与看守经 `relay.github.comment_time` 用的是底座 `orc.base.github.comment_time`（#127、#212）。
 
-函数本身的行为由 `tests/test_base_github.py` 的 `CommentTimeTest` 覆盖，这里只守转引用身份一致。
+函数本身的行为由 `tests/test_base_github.py` 的 `CommentTimeTest` 覆盖，这里只守两处指向同一个对象。
 """
 
 import sys
@@ -18,12 +18,12 @@ import watch  # noqa: E402
 from orc.base import github  # noqa: E402
 
 
-class CommentTimeReexportTest(unittest.TestCase):
-    def test_relay_reexports_base_comment_time(self):
-        self.assertIs(relay.parse_comment_time, github.comment_time)
+class CommentTimeSameObjectTest(unittest.TestCase):
+    def test_relay_uses_base_comment_time(self):
+        self.assertIs(relay.github.comment_time, github.comment_time)
 
     def test_watch_uses_base_comment_time_via_relay(self):
-        self.assertIs(watch.lead_relay.parse_comment_time, github.comment_time)
+        self.assertIs(watch.lead_relay.github.comment_time, github.comment_time)
 
 
 if __name__ == "__main__":

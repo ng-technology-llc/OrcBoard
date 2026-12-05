@@ -118,17 +118,12 @@ class ScreenModuleTest(unittest.TestCase):
         self.assertEqual(self.screen.screen_fingerprint(PLAIN_TEXT), PLAIN_SHA256)
 
     def test_reexport_same_object_in_lead_scripts(self):
-        """roles.py 与 watch.py 保留的转引用指向 orc.base.screen 里的同一个对象。"""
+        """roles.py 与 watch.py 各自用到的函数，是 orc.base.screen 里的同一个对象。"""
         if str(SCRIPTS) not in sys.path:
             sys.path.insert(0, str(SCRIPTS))
         import roles
         import watch
 
         self.assertIs(roles.find_trust_folder_dialog, self.screen.find_trust_folder_dialog)
-        self.assertIs(roles.TRUST_FOLDER_PROMPT, self.screen.TRUST_FOLDER_PROMPT)
-        self.assertIs(roles.TRUST_FOLDER_CHOICE, self.screen.TRUST_FOLDER_CHOICE)
 
         self.assertIs(watch.screen_fingerprint, self.screen.screen_fingerprint)
-        self.assertIs(watch.STATUS_BAR_COUNTDOWN_PATTERN, self.screen.STATUS_BAR_COUNTDOWN_PATTERN)
-        self.assertIs(watch.STATUS_BAR_RESET_PATTERN, self.screen.STATUS_BAR_RESET_PATTERN)
-        self.assertIs(watch.STATUS_BAR_CTX_PATTERN, self.screen.STATUS_BAR_CTX_PATTERN)

@@ -52,8 +52,8 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import _product  # noqa: E402
-from orc.base.procs import SHELL_NAMES, WORKER_PROCESS_NAMES, is_worker_name, is_worker_process, worker_name  # noqa: E402,F401  转引用，B22 删
-from orc.base.projects import CHARTER_PREFIX_RE, charter_prefix, charter_prefixes, coord_dir_for, find_main_checkout, find_repo, split_worktree_path, workspace_repos  # noqa: E402,F401  转引用，B22 删
+from orc.base.procs import SHELL_NAMES, is_worker_process  # noqa: E402
+from orc.base.projects import coord_dir_for, split_worktree_path, workspace_repos  # noqa: E402
 from orc.base import github, terminal  # noqa: E402
 from orc.base.procs import process_info_dict  # noqa: E402
 import owed  # noqa: E402

@@ -12,15 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from orc.base import _herdr
+from orc.base import _herdr, terminal
 from tests.support import clock
 from tests.support import fake_herdr as fh
-from tests.support.run import clear_fakes, run
-
-REPO = Path(__file__).resolve().parent.parent
-sys.path.append(str(REPO / "skills" / "lead" / "scripts"))
-import roles  # noqa: E402
-import seat  # noqa: E402
+from tests.support.run import clear_fakes, fake_env, run
 
 # 「真实数据的样子」里的字段名。
 AGENT_KEYS = {
@@ -57,10 +52,6 @@ MACHINE_KEYS = {"id", "label", "target", "session", "enabled", "selected"}
 
 # exec 用：把标准输入写进第一个参数指的文件。
 WRITE_STDIN = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').write(sys.stdin.read())"]
-
-
-def completed(done, argv=("herdr",)):
-    return subprocess.CompletedProcess(list(argv), done.code, done.out, done.err)
 
 
 def error_code(done):
@@ -300,7 +291,7 @@ class FakeHerdrTest(unittest.TestCase):
 
     # 写命令
 
-    def test_tab_create_records_env_focus_and_is_read_by_roles(self):
+    def test_tab_create_records_env_focus_and_is_read_by_base(self):
         self.build_world()
         d = self.directory("D")
         done = self.ok("tab", "create", "--workspace", "w1", "--cwd", d, "--label", "orc-x77", "--no-focus",
@@ -314,13 +305,12 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(fh.env_of(self.state, pane), {"LEAD_PRIVACY": "required", "PATH": "/a:/b"})
         self.assertEqual(fh.focused(self.state), "w1:p3")
 
-        # roles 自己的 `herdr tab create` 经同一个入口起，按它的读法读出编号。
-        coord = self.directory("coord")
-        with mock.patch.object(roles, "run_captured", lambda cmd: completed(run(cmd, cwd=self.tmp), cmd)):
-            code, info, err = roles.create_herdr_tab("w1", d, "orc-x78", coord_dir=coord)
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual([t["tab_id"] for t in fh.tabs(self.state) if t["label"] == "orc-x78"], [info["tab_id"]])
-        self.assertEqual(fh.env_of(self.state, info["pane_id"]), {})
+        # 底座的开窗口经同一个假 herdr 起，按它的读法读出编号。
+        with mock.patch.dict(os.environ, {**fake_env(), "HERDR_WORKSPACE_ID": "w1"}):
+            info = terminal.launch(terminal.LaunchSpec(
+                name="orc-x78", place=terminal.Place(), cwd=Path(d), argv=None))
+        self.assertEqual([t["tab_id"] for t in fh.tabs(self.state) if t["label"] == "orc-x78"], [info.group])
+        self.assertEqual(fh.env_of(self.state, info.ref), {})
         self.assertEqual(fh.focused(self.state), "w1:p3")
 
         done = self.ok("tab", "create", "--workspace", "w1", "--cwd", d, "--label", "orc-x79")
@@ -446,12 +436,12 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(_herdr._parse_herdr_error(done.err, done.code)[0], "这个 pane 里已经没有 agent 了")
 
         done = self.herdr("agent", "start", "orc-x8", "--pane", "w1:p3", "--kind", "claude")
-        self.assertTrue(roles.is_agent_pane_busy(completed(done)))
+        self.assertEqual(_herdr._parse_herdr_error(done.err, done.code)[1], "agent_pane_busy")
 
         fh.add_failure(self.state, command="agent start", who="orc-x8", code="agent_name_in_use")
         done = self.herdr("agent", "start", "orc-x8", "--pane", "w1:p2", "--kind", "claude")
         self.assertEqual(done.code, 1)
-        self.assertTrue(seat.duplicate_agent_name(completed(done)))
+        self.assertEqual(_herdr._parse_herdr_error(done.err, done.code)[1], "agent_name_in_use")
         self.assertEqual(error_code(self.herdr("agent", "get", "orc-x8")), "agent_not_found")
 
         fh.add_failure(self.state, command="agent start", who="orc-x6", code="agent_not_ready", apply=True,

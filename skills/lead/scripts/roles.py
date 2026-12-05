@@ -16,7 +16,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 # capacity.py sits beside this file. Put this directory first so the import works
 # even when this file is loaded by path from another directory (wake.py does that).
@@ -25,7 +25,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import _product  # noqa: E402
 from orc.base import terminal  # noqa: E402
-from orc.base.screen import TRUST_FOLDER_CHOICE, TRUST_FOLDER_PROMPT, find_trust_folder_dialog  # noqa: E402,F401  转引用，B22 删
+from orc.base.screen import find_trust_folder_dialog  # noqa: E402
 import capacity  # noqa: E402
 import coordfile  # noqa: E402
 
@@ -2602,73 +2602,6 @@ def privacy_guard_env(coord_dir: Path | str | None = None) -> dict[str, str]:
     return {"LEAD_PRIVACY": "required", "PATH": os.pathsep.join([str(shim_dir), *rest])}
 
 
-# 旧入口：roles.py 自己不再用，B22 删
-def open_herdr_tab(
-    workspace_id: str,
-    cwd: str,
-    label: str,
-    guard_env: dict[str, str],
-    run: Callable[[list[str]], "subprocess.CompletedProcess[str]"],
-) -> "subprocess.CompletedProcess[str]":
-    """The only `herdr tab create` of the lead scripts; callers keep their own error texts."""
-    cmd = [
-        "herdr", "tab", "create",
-        "--workspace", workspace_id,
-        "--cwd", str(cwd),
-        "--label", label,
-        "--no-focus",
-    ]
-    for key, value in guard_env.items():
-        cmd.extend(["--env", f"{key}={value}"])
-    return run(cmd)
-
-
-# 旧入口：roles.py 自己不再用，B22 删
-def run_captured(cmd: list[str]) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(cmd, text=True, capture_output=True)
-
-
-# 旧入口：roles.py 自己不再用，B22 删
-def create_herdr_tab(
-    workspace_id: str, cwd: str, label: str, coord_dir: Path | str | None = None
-) -> tuple[int, dict[str, str], str]:
-    try:
-        guard_env = privacy_guard_env(coord_dir)
-        proc = open_herdr_tab(workspace_id, cwd, label, guard_env, run_captured)
-    except (OSError, PrivacyGuardError) as err:
-        return 4, {}, str(err)
-    if proc.returncode != 0:
-        detail = (
-            proc.stderr.strip()
-            or proc.stdout.strip()
-            or f"exit code {proc.returncode}"
-        )
-        return 4, {}, detail
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return 4, {}, "invalid JSON from herdr tab create"
-
-    res_data = data.get("result", data) if isinstance(data, dict) else {}
-    if not isinstance(res_data, dict):
-        return 4, {}, "tab create returned no pane"
-    root_pane = res_data.get("root_pane", {})
-    pane_id = (
-        root_pane.get("pane_id")
-        if isinstance(root_pane, dict)
-        else res_data.get("pane_id")
-    )
-    tab = res_data.get("tab")
-    tab_id = (
-        tab.get("tab_id")
-        if isinstance(tab, dict)
-        else res_data.get("tab_id") or data.get("tab_id")
-    )
-    if not pane_id or not tab_id:
-        return 4, {}, "tab create returned no pane"
-    return 0, {"tab_id": str(tab_id), "pane_id": str(pane_id)}, ""
-
-
 def open_tab(
     name: str,
     cwd: str | Path,
@@ -3254,11 +3187,6 @@ def pane_busy_seconds(env_name: str, default: float) -> float:
         return max(0.0, float(os.environ.get(env_name, default)))
     except ValueError:
         return default
-
-
-# 旧入口：roles.py 自己不再用，B22 删
-def is_agent_pane_busy(proc: subprocess.CompletedProcess[str]) -> bool:
-    return "agent_pane_busy" in (proc.stderr or "") or "agent_pane_busy" in (proc.stdout or "")
 
 
 def _start_agent_with_busy_retry(
