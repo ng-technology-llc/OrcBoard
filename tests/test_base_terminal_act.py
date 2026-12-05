@@ -1447,7 +1447,7 @@ class HcSendPressWaitTest(HcActCase):
 
     def test_send_subprocess_timeout_sets_timeout_code(self):
         fhc.add_failure(self.hc, command="rpc:terminal.send", who=HC_CLAUDE, sleep=10, times=1)
-        err = self.error("timeout", self.t.send, HC_CLAUDE, BRIEF, timeout=0.3)
+        err = self.error("timeout", self.t.send, HC_CLAUDE, BRIEF, timeout=2)
         self.assertEqual((err.kind, err.code, err.typed_nothing), ("timeout", "timeout", False))
         self.assertEqual(fhc.received(self.hc, HC_CLAUDE), [])
         text = str(err)
