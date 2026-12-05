@@ -1075,5 +1075,71 @@ class CheckOutcomeTest(unittest.TestCase):
         )
 
 
+class RelayWorkspaceTrimTest(unittest.TestCase):
+    """接力认的工作区（`Relay.workspace`）：底座报的当前工作区裁掉两头空白，全空白时退回 seat.json 或 `default`（#210）。
+
+    优先次序不变：`--workspace` 最先，其次协作目录 seat.json 的 `workspace_id`（有且非空），再次底座报的当前工作区，
+    兜底 `default`。都不给底座打桩，用 `mock.patch.dict(os.environ, …)` 设好 `HERDR_WORKSPACE_ID`，经真的底座读；
+    改动前底座原样交回 `"  w9  "`、`"   "`，接力不裁，所以今天红。构造接力不起 herdr。
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-ws-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.repo = self.tmp / "storefront"
+        self.worktrees = self.tmp / "worktrees"
+        for directory in (self.repo, self.worktrees / "orc-x7"):
+            directory.mkdir(parents=True)
+        self.made = 0
+        # 环境里和本机有关的都拿掉：LEAD_*、HERDR_*、钩子带进来的 GIT_*。
+        env = {key: value for key, value in os.environ.items()
+               if key not in GIT_HOOK_VARS and not key.startswith(("LEAD_", "HERDR_"))}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def coord(self, seat=None):
+        """一个新的协作目录；seat 给了就写成 seat.json。"""
+        self.made += 1
+        coord = self.tmp / f"coord{self.made}"
+        coord.mkdir()
+        (coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+        if seat is not None:
+            (coord / "seat.json").write_text(json.dumps(seat), encoding="utf-8")
+        return coord
+
+    def workspace(self, *, coord, flag=None):
+        args = argparse.Namespace(
+            issue=7, prefix="orc", repo=self.repo, target="dev", worktree_root=self.worktrees, risk="normal",
+            impl_agent="", impl_account="", impl_model="", impl_effort="", pin=None, pick=None, start="implement",
+            max_rounds=2, coord_dir=coord, workspace=flag, poll_interval=10.0, dispatch_max_retries=12,
+        )
+        return relay.Relay(args).workspace
+
+    def test_current_workspace_with_spaces_is_trimmed(self):
+        """没给 `--workspace`、没有 seat.json，`HERDR_WORKSPACE_ID="  w9  "`：接力认 `w9`。"""
+        with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
+            self.assertEqual(self.workspace(coord=self.coord()), "w9")
+        with self.subTest("seat.json 的 workspace_id 是空串：退回当前工作区，也裁成 w9"):
+            coord = self.coord(seat={"pane_id": "w2:p1", "workspace_id": ""})
+            with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
+                self.assertEqual(self.workspace(coord=coord), "w9")
+        with self.subTest("保持：给了 --workspace w5 就用它，seat.json 和当前工作区都不看"):
+            coord = self.coord(seat={"pane_id": "w2:p1", "workspace_id": "w2"})
+            with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
+                self.assertEqual(self.workspace(coord=coord, flag="w5"), "w5")
+
+    def test_blank_current_workspace_falls_back(self):
+        """`HERDR_WORKSPACE_ID="   "`：没有 seat.json 时退回 `default`；有 seat.json 时用它的 `workspace_id`。"""
+        with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "   "}):
+            self.assertEqual(self.workspace(coord=self.coord()), "default")
+            with self.subTest("seat.json 记着 w2"):
+                self.assertEqual(self.workspace(coord=self.coord(seat={"pane_id": "w2:p1", "workspace_id": "w2"})),
+                                 "w2")
+            with self.subTest("seat.json 的 workspace_id 是空串：仍退回 default"):
+                self.assertEqual(self.workspace(coord=self.coord(seat={"pane_id": "w2:p1", "workspace_id": ""})),
+                                 "default")
+
+
 if __name__ == "__main__":
     unittest.main()

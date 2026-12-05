@@ -1356,7 +1356,7 @@ FAST_LANE_TAB_RE = re.compile(r"^([a-z][a-z0-9]*)-xfast$")
 def lead_pane_ids(repos: list[Path]) -> set[str]:
     """Lead panes recorded in seat files, plus the caller's own pane."""
     found: set[str] = set()
-    caller = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller = (terminal.current_ref() or "").strip()
     if caller:
         found.add(caller)
     for repo in repos:

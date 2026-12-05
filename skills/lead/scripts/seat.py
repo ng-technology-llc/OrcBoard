@@ -162,7 +162,7 @@ def cmd_check() -> int:
 
     # 2. Otherwise scan herdr agent list across all workspaces
     agents = get_herdr_agents()
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     repo_paths = get_repo_paths(main_checkout)
 
     possible_lines: list[str] = []
@@ -203,7 +203,7 @@ def cmd_check() -> int:
 
 
 def cmd_claim() -> int:
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     if not caller_pane:
         sys.stderr.write("missing: HERDR_PANE_ID environment variable\n")
         return 1
@@ -214,7 +214,7 @@ def cmd_claim() -> int:
     if caller_agent:
         caller_workspace = caller_agent.get("workspace_id", "")
     if not caller_workspace:
-        caller_workspace = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+        caller_workspace = (terminal.current_place() or "").strip()
 
     main_checkout = get_main_checkout()
     coord_dir = get_coord_dir(main_checkout)
@@ -264,8 +264,8 @@ def restore_lead_name(caller_pane: str, caller_agent: dict | None) -> None:
     current = (caller_agent or {}).get("name")
     if isinstance(current, str) and current.startswith("lead-"):
         return
-    workspace_id = (caller_agent or {}).get("workspace_id") or os.environ.get(
-        "HERDR_WORKSPACE_ID", ""
+    workspace_id = (caller_agent or {}).get("workspace_id") or (
+        terminal.current_place() or ""
     ).strip()
     label = get_workspace_label(workspace_id) if workspace_id else None
     name = lead_name_from_label(label)
@@ -290,7 +290,7 @@ def _print_owed_lines(coord_dir: Path) -> None:
 
 
 def cmd_mine() -> int:
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     caller_agent = get_herdr_agent(caller_pane) if caller_pane else None
     caller_session = extract_session_value(caller_agent)
 
@@ -532,7 +532,7 @@ def run_successor_attempt(caller_pane: str) -> tuple[str | None, str | None]:
 
 
 def cmd_successor() -> int:
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     if not caller_pane:
         print("missing: HERDR_PANE_ID")
         return 1
@@ -922,7 +922,7 @@ def cmd_retire(pane: str, marker: str) -> int:
 
     # --- Decision ------------------------------------------------------------
     if not failures:
-        caller_workspace = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+        caller_workspace = (terminal.current_place() or "").strip()
         pane_workspace = str(agent_data.get("workspace_id") or "").strip()
         if not pane_workspace and ":" in pane:
             pane_workspace = pane.split(":")[0].strip()
@@ -945,7 +945,7 @@ LEFTOVER_LEAD_NAME = re.compile(r"^lead-[a-z0-9_-]*-old[0-9]*$")
 
 def cmd_retire_leftovers() -> int:
     """Close settled old lead panes in the caller's workspace and repository."""
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+    workspace_id = (terminal.current_place() or "").strip()
     if not workspace_id:
         print("missing: HERDR_WORKSPACE_ID")
         return 1
@@ -955,7 +955,7 @@ def cmd_retire_leftovers() -> int:
         print("unknown")
         return 1
 
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     main_checkout = get_main_checkout()
     repo_paths = get_repo_paths(main_checkout)
     had_failure = False

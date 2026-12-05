@@ -1946,7 +1946,7 @@ class Relay:
             if private_path.is_file():
                 os.chmod(private_path, 0o600)
 
-        self.workspace = args.workspace or terminal.current_place() or "default"
+        self.workspace = args.workspace or (terminal.current_place() or "").strip() or "default"
         if not args.workspace and (self.coord_dir / "seat.json").is_file():
             try:
                 seat_data = json.loads((self.coord_dir / "seat.json").read_text(encoding="utf-8"))
