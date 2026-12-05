@@ -24,6 +24,7 @@ from tests.lead.test_lead_roles import (
     lines_starting,
     option_values,
 )
+from tests.support import fake_hc
 from tests.support.run import run
 
 LEAD = ROOT / "skills" / "lead"
@@ -180,6 +181,33 @@ class GoStartTest(WorldCase):
             self.assertIn(HIGH_RISK_LINE, text)
             self.assertEqual(world.started(), [], "高风险单写代码的人由接力在测试就位后派，不在这里起")
             self.assertEqual(world.opened_tabs(), [f"orc-q{HIGH_ISSUE}"])
+
+    def test_start_below_high_risk_works_under_hc_backend(self):
+        world = GoWorld(self, real_roles=True)
+        hc_state = world.tmp / "hc" / "state.json"
+        fake_hc.init_state(hc_state)
+        fake_hc.add_terminal(
+            hc_state,
+            str(world.repo),
+            tid="t1",
+            name="lead-orc",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "orc", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "lead"},
+        )
+        fake_hc.add_reaction(hc_state, on="send", who=f"orc-x{NORMAL_ISSUE}", then=[{"status": "working"}])
+        fake_hc.install_fake_hc(hc_state)
+        world.env = {k: v for k, v in world.env.items() if k != "HERDR_WORKSPACE_ID"}
+        world.env["HC_TERMINAL_ID"] = "t1"
+
+        code, text = world.start(NORMAL_ISSUE)
+
+        self.assertEqual(code, 0, text)
+        launched_names = [rec.get("name") for rec in fake_hc.launched(hc_state)]
+        self.assertEqual(launched_names, [f"orc-x{NORMAL_ISSUE}", f"orc-q{NORMAL_ISSUE}"], text)
+        for rec in fake_hc.launched(hc_state):
+            self.assertEqual(rec["labels"].get("orc.managed"), "1")
+            self.assertTrue(rec["no_parent"])
 
 
 if __name__ == "__main__":

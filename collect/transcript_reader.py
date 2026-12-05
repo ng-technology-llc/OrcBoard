@@ -320,7 +320,9 @@ class Reader:
 
     def _apply_line(self, entry, parse, kind, raw, line_end):
         for name in SPAWN.findall(raw):
-            if name not in entry["children"]:
+            if isinstance(name, tuple):
+                name = next((part for part in name if part), "")
+            if name and name not in entry["children"]:
                 entry["children"].append(name)
         try:
             d = json.loads(raw)

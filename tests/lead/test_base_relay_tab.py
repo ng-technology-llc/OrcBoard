@@ -24,6 +24,7 @@ import unittest
 from pathlib import Path
 
 from tests.lead.test_base_dispatch import base_env, make_github, make_project, make_roles, make_world
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 
@@ -300,6 +301,122 @@ class DispatchRelayCase(_RelayTabBase):
         argv = self.assert_relay_started(done)
         self.assertEqual(flag_value(argv, "--risk"), "normal", "接力命令行的 --risk 不对")
         self.assertFalse("--start" in argv, "不先写测试时接力命令行里有 --start")
+
+
+class HcRelayTabCase(unittest.TestCase):
+    """hc 端 `tab`、`relay-restart`、`dispatch --relay` 行为（#244）：`tab` 不带 `orc.managed`，接力与工人均一步带 `orc.managed=1` 与 `no_parent=True` 起。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-hc-relay-tab-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.worktree_root = self.tmp / "worktrees"
+        self.worktree_root.mkdir()
+        self.coord = self.project / ".scratch" / "coord"
+        make_roles(self.tmp)
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1",
+            name="lead-orc",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "orc", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "lead"},
+        )
+        fhc.install_fake_hc(self.hc)
+        self.github = make_github(self.tmp)
+        self.env = {
+            "HC_TERMINAL_ID": "t1",
+            "LEAD_ROLES_DEFAULT_TABLE": str(self.tmp / "roles" / "roles.json"),
+            "LEAD_STATE_DIR": str(self.tmp / "state"),
+        }
+
+    def roles(self, *args, path_first=()):
+        return run.lead("roles.py", *args, cwd=self.project, env=self.env, path_first=path_first)
+
+    def test_hc_tab_opens_unmanaged_and_refuses_duplicate(self):
+        done = self.roles("tab", "--prefix", "orc", "--issue", ISSUE, "--cwd", str(self.project))
+        self.assertEqual(done.code, 0, done.out + done.err)
+        match = TAB_LINE.fullmatch(done.out.strip())
+        self.assertIsNotNone(match, done.out)
+        pane = match[2]
+        labels = fhc.labels_of(self.hc, pane)
+        self.assertNotIn("orc.managed", labels)
+
+        dup = self.roles("tab", "--prefix", "orc", "--issue", ISSUE, "--cwd", str(self.project))
+        self.assertEqual(dup.code, 4, dup.out + dup.err)
+        self.assertTrue(dup.out.startswith("failed: tab exists "), dup.out)
+
+    def test_hc_relay_restart_closes_old_and_launches_one_step_with_orc_managed(self):
+        (self.coord / "dispatch.json").write_text(json.dumps({"privacy": "required"}) + "\n", encoding="utf-8")
+        old_addr = fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t2",
+            name=RELAY_TAB,
+            argv=[sys.executable, "relay.py"],
+            labels={"orc.project": "orc", "orc.managed": "1", "orc.tab_label": RELAY_TAB},
+        )
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        finished.wait(timeout=30)
+        state = {
+            "pid": finished.pid,
+            "step": "woken",
+            "launch_args": [
+                "--issue", ISSUE, "--prefix", "orc", "--repo", str(self.project), "--target", "dev",
+                "--worktree-root", str(self.worktree_root), "--risk", "high", "--start", "test-writer",
+            ],
+        }
+        (self.coord / "relay-7.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+        done = self.roles("relay-restart", "--prefix", "orc", "--issue", ISSUE, path_first=[SHIM])
+        self.assertEqual(done.code, 0, done.out + done.err)
+        pane = RELAY_LINE.fullmatch(done.out.splitlines()[-1])[1]
+        self.assertEqual([k["tid"] for k in fhc.killed(self.hc)], [old_addr])
+        self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [old_addr])
+
+        rec = [r for r in fhc.launched(self.hc) if r.get("name") == RELAY_TAB][-1]
+        self.assertTrue(rec["no_parent"])
+        self.assertEqual(rec["labels"].get("orc.managed"), "1")
+        self.assertEqual(Path(rec["argv"][1]).name, "relay.py")
+        env = fhc.env_of(self.hc, pane)
+        self.assertEqual(env.get("LEAD_PRIVACY"), "required")
+        self.assertTrue(env.get("PATH", "").split(os.pathsep)[0] == str(SHIM), "接力 PATH 第一项不是外壳目录")
+
+    def test_hc_dispatch_relay_high_and_normal_launch_one_step(self):
+        high = self.roles(
+            "dispatch", "implement", "--new-tab", "--prefix", "orc", "--cwd", str(self.worktree),
+            "--issue", ISSUE, "--prompt", BRIEF, "--coord-dir", str(self.coord), "--gate-passed",
+            "--relay", "--target", "dev", "--worktree-root", str(self.worktree_root), "--risk", "high",
+        )
+        self.assertEqual(high.code, 0, high.out + high.err)
+        relay_rec = [r for r in fhc.launched(self.hc) if r.get("name") == RELAY_TAB][-1]
+        self.assertEqual(relay_rec["labels"].get("orc.managed"), "1")
+        self.assertEqual([r for r in fhc.launched(self.hc) if r.get("name") == WORKER], [])
+
+        # 清旧 relay 后测 normal 不先写测试：工人和接力都以 orc.managed=1 一步启动。
+        run.run(["hc", "kill", relay_rec["tid"]], cwd=self.project, env=self.env)
+        run.run(["hc", "rm", relay_rec["tid"]], cwd=self.project, env=self.env)
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        normal = self.roles(
+            "dispatch", "implement", "--new-tab", "--prefix", "orc", "--cwd", str(self.worktree),
+            "--issue", ISSUE, "--prompt", BRIEF, "--coord-dir", str(self.coord), "--gate-passed",
+            "--relay", "--target", "dev", "--worktree-root", str(self.worktree_root),
+            "--risk", "normal", "--no-tests-first", NO_TESTS_FIRST_REASON,
+        )
+        self.assertEqual(normal.code, 0, normal.out + normal.err)
+        worker_rec = [r for r in fhc.launched(self.hc) if r.get("name") == WORKER][-1]
+        self.assertEqual(worker_rec["labels"].get("orc.managed"), "1")
+        self.assertTrue(worker_rec["no_parent"])
+        self.assertEqual(fhc.received(self.hc, WORKER), [BRIEF])
+        relay_rec2 = [r for r in fhc.launched(self.hc) if r.get("name") == RELAY_TAB][-1]
+        self.assertEqual(relay_rec2["labels"].get("orc.managed"), "1")
+        self.assertTrue(relay_rec2["no_parent"])
 
 
 if __name__ == "__main__":

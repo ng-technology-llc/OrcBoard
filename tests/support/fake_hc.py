@@ -379,9 +379,10 @@ def _react(
     trigger: str,
     machine: str,
     tid: str,
-    execs: list[list[str]],
+    execs: list[tuple[list[str], str]],
     *,
     key: str | None = None,
+    stdin_text: str = "",
 ) -> dict:
     world = state["machines"][machine]
     term = world["terminals"].get(tid)
@@ -433,7 +434,7 @@ def _react(
             if term.get("rm"):
                 world["terminals"].pop(tid, None)
         if step.get("exec"):
-            execs.append([str(part) for part in step["exec"]])
+            execs.append(([str(part) for part in step["exec"]], stdin_text))
     return meta
 
 
@@ -454,7 +455,7 @@ def _is_agent_run(argv: list[str], labels: dict[str, str]) -> tuple[bool, str | 
     return False, None
 
 
-def _run_terminal(state: dict, params: dict, execs: list[list[str]]) -> dict:
+def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]]) -> dict:
     machine = str(params.get("on") or "")
     world = _ensure_remote_machine(state, machine)
     raw_argv = params.get("argv")
@@ -495,6 +496,8 @@ def _run_terminal(state: dict, params: dict, execs: list[list[str]]) -> dict:
     rm = bool(params.get("rm", False))
     wait = bool(params.get("wait", False))
 
+    while f"t{state['next_tid']}" in world["terminals"]:
+        state["next_tid"] = int(state["next_tid"]) + 1
     tid = f"t{state['next_tid']}"
     state["next_tid"] = int(state["next_tid"]) + 1
     term_pid = _alloc_pid(state)
@@ -586,7 +589,7 @@ def _send_terminal(
     force: bool = False,
     if_status: str | None = None,
     wait: bool = False,
-    execs: list[list[str]],
+    execs: list[tuple[list[str], str]],
 ) -> dict:
     if not isinstance(text, str):
         raise _CliError("invalid_params", "text must be a string", code=2)
@@ -615,7 +618,7 @@ def _send_terminal(
             "wait": bool(wait),
         }
     )
-    meta = _react(state, "send", machine, tid, execs)
+    meta = _react(state, "send", machine, tid, execs, stdin_text=text)
     after_obj = term.get("status") if isinstance(term.get("status"), dict) else None
     after_status = after_obj.get("state") if after_obj else None
     if "started" in meta:
@@ -632,7 +635,7 @@ def _send_terminal(
     }
 
 
-def _keys_terminal(state: dict, target: str, keys: list[str], *, execs: list[list[str]]) -> dict:
+def _keys_terminal(state: dict, target: str, keys: list[str], *, execs: list[tuple[list[str], str]]) -> dict:
     if (
         not isinstance(keys, list)
         or not keys
@@ -668,7 +671,7 @@ def _wait_terminal(
     target: str,
     *,
     timeout: object = None,
-    execs: list[list[str]],
+    execs: list[tuple[list[str], str]],
 ) -> dict:
     machine, tid, term = _resolve_terminal(state, target)
     addr = _address(machine, tid)
@@ -771,7 +774,7 @@ def _server_status(state: dict) -> dict:
     return out
 
 
-def _handle_rpc_request(state: dict, req: dict, execs: list[list[str]]) -> dict:
+def _handle_rpc_request(state: dict, req: dict, execs: list[tuple[list[str], str]]) -> dict:
     req_id = req.get("id")
     method = req.get("method", "")
     params = req.get("params") or {}
@@ -933,7 +936,7 @@ def _parse_run_cli(sub: list[str]) -> dict:
     }
 
 
-def _run_cli(state: dict, argv: list[str], execs: list[list[str]]) -> tuple[int, str, str]:
+def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -> tuple[int, str, str]:
     if not argv:
         return 2, "", "Usage: hc [COMMAND]\n"
     if argv[0] in ("--version", "-V"):
@@ -1141,7 +1144,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(json.dumps({"error": {"kind": "server_not_running", "message": f"missing {STATE_ENV}"}}) + "\n")
         return 1
     args = list(sys.argv[1:] if argv is None else argv)
-    execs: list[list[str]] = []
+    execs: list[tuple[list[str], str]] = []
     with _locked(state_path) as state:
         try:
             code, stdout, stderr = _run_cli(state, args, execs)
@@ -1150,8 +1153,18 @@ def main(argv: list[str] | None = None) -> int:
             if exc.hint:
                 err_obj["error"]["hint"] = exc.hint
             code, stdout, stderr = exc.code, "", json.dumps(err_obj, ensure_ascii=False) + "\n"
-    for cmd_argv in execs:
-        subprocess.run(cmd_argv, check=True)
+    if execs:
+        with open(Path(state_path).parent / "exec.log", "ab") as log:
+            for cmd_argv, exec_stdin in execs:
+                subprocess.run(
+                    cmd_argv,
+                    input=exec_stdin,
+                    text=True,
+                    stdout=log,
+                    stderr=log,
+                    env={**os.environ, STATE_ENV: str(state_path)},
+                    check=True,
+                )
     if stdout:
         sys.stdout.write(stdout)
     if stderr:
@@ -1252,6 +1265,8 @@ def add_terminal(
         chosen_tid = tid or f"t{doc['next_tid']}"
         if tid is None:
             doc["next_tid"] = int(doc["next_tid"]) + 1
+        elif chosen_tid.startswith("t") and chosen_tid[1:].isdigit():
+            doc["next_tid"] = max(int(doc["next_tid"]), int(chosen_tid[1:]) + 1)
         term_pid = _check_pid(doc, pid) if pid is not None else _alloc_pid(doc)
         if state == "finished":
             foreground = None
