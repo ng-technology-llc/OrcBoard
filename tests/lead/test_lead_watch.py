@@ -301,6 +301,98 @@ class SelfInstalledSkillSyncCase(BaseCase):
         self.assertTrue(any(line.startswith(self.full_gate_line) for line in lines), lines)
         self.assertTrue(any(line.startswith(self.smoke_line) for line in lines), lines)
 
+    def test_self_installed_orcboard_lead_does_not_silence_other_repo_alerts(self):
+        # 构造一个 OrcBoard 检出并自装其提交哈希到 ~/.claude/skills/lead/.ng-managed.json
+        orc_repo = self.tmp / "orcboard-repo"
+        orc_repo.mkdir()
+        orc_coord = orc_repo / ".scratch" / "coord"
+        orc_coord.mkdir(parents=True)
+        run(["git", "init", "-q"], cwd=orc_repo, env={"HOME": str(self.home)})
+        (orc_repo / "orc" / "entry").mkdir(parents=True)
+        (orc_repo / "orc" / "entry" / "skills.py").write_text("# entry skills\n", encoding="utf-8")
+        run(["git", "add", "."], cwd=orc_repo, env={"HOME": str(self.home)})
+        run(["git", "commit", "-q", "-m", "orc init"], cwd=orc_repo, env={"HOME": str(self.home)})
+        run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=orc_repo, env={"HOME": str(self.home)})
+        orc_sha = run(["git", "rev-parse", "HEAD"], cwd=orc_repo, env={"HOME": str(self.home)}).out.strip()
+
+        # 自装标记记录 OrcBoard 的提交哈希，而非当前被监控外部项目 self.project 的提交哈希。
+        lead_dir = self.home / ".claude" / "skills" / "lead"
+        (lead_dir / "scripts").mkdir(parents=True, exist_ok=True)
+        (lead_dir / "SKILL.md").write_text("---\nname: lead\n---\n", encoding="utf-8")
+        (lead_dir / ".ng-managed.json").write_text(
+            json.dumps({
+                "managed_by": "orcboard",
+                "project_commit": orc_sha,
+                "content_hash": "sha256:" + "6d" * 32,
+                "installed_at": "2026-12-03T10:00:00Z",
+            }),
+            encoding="utf-8",
+        )
+
+        sync = self.home / ".ng-skill-sync"
+        now = ago(0)
+        # 1. 非 OrcBoard 项目（self.project，没有 orc/entry/skills.py 且不包含 orc_sha）：不得被静音。
+        bg_items = watch.background_pass(str(self.coord), now, home=sync)
+        gate_items = watch.project_gate_pass(str(self.coord), home=sync)
+        self.assertTrue(
+            any(target == f"full-gate:{self.sha}" and kind == "failed" for target, kind, _ in bg_items),
+            f"非 OrcBoard 项目的 full-gate 告警被自装 OrcBoard 静音了：{bg_items}",
+        )
+        self.assertTrue(
+            any(target == f"project-gate:{self.sha}" and kind == "smoke_failed" for target, kind, _ in gate_items),
+            f"非 OrcBoard 项目的 project-gate 告警被自装 OrcBoard 静音了：{gate_items}",
+        )
+        lines = self.sync_lines()
+        self.assertEqual(len(lines), 2, lines)
+
+        # 2. OrcBoard 自身检出（含 orc/entry/skills.py），即使标记中 project_commit 是别的 40 位提交，仍应静音。
+        (lead_dir / ".ng-managed.json").write_text(
+            json.dumps({
+                "managed_by": "orcboard",
+                "project_commit": "f" * 40,
+                "content_hash": "sha256:" + "6d" * 32,
+                "installed_at": "2026-12-03T10:00:00Z",
+            }),
+            encoding="utf-8",
+        )
+        (sync / "sources.json").write_text(json.dumps({"sources": {
+            "demo": {"local": str(self.project)},
+            "orc": {"local": str(orc_repo)},
+        }}), encoding="utf-8")
+        (sync / "full-gate.json").write_text(json.dumps({
+            "current": {
+                "commit": orc_sha,
+                "state": "failed",
+                "layers": [{"name": "smoke", "result": "failed"}],
+                "reason": "编的原因：OrcBoard 自身全量",
+                "log": "logs/orc-full.log",
+            },
+        }), encoding="utf-8")
+        (sync / "project-gates.json").write_text(json.dumps({"sources": {
+            "demo": {
+                "local": str(self.project),
+                "failed": {"commit": self.sha, "reason": "编的原因：外部项目冒烟", "log": "logs/demo.log"},
+            },
+            "orc": {
+                "local": str(orc_repo),
+                "failed": {"commit": orc_sha, "reason": "编的原因：OrcBoard 冒烟", "log": "logs/orc.log"},
+            },
+        }}), encoding="utf-8")
+        self.assertEqual(watch.background_pass(str(orc_coord), now, home=sync), [])
+        self.assertEqual(watch.project_gate_pass(str(orc_coord), home=sync), [])
+
+        # 3. 非合法 40 位 sha（如 "HEAD"）写入非 OrcBoard 仓库的自装标记时，也不得误命中 commit_in_repo 而静音。
+        (lead_dir / ".ng-managed.json").write_text(
+            json.dumps({
+                "managed_by": "orcboard",
+                "project_commit": "HEAD",
+                "content_hash": "sha256:" + "6d" * 32,
+                "installed_at": "2026-12-03T10:00:00Z",
+            }),
+            encoding="utf-8",
+        )
+        self.assertTrue(watch.project_gate_pass(str(self.coord), home=sync))
+
 
 class MergeBatchRemovedCase(BaseCase):
     """watch.py 去掉 90 秒合入等批窗口：MERGE_BATCH_SECONDS == 0.0、零睡眠返回且连续 scan_seen 不重复唤醒（#265）。"""

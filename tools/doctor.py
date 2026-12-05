@@ -437,13 +437,6 @@ def check_skills(home, *, repo=None, env=None, herdr_active=False):
     pool_res = lead_paths.pool_script_resolution(home=home, env=env)
     if pool_res.found:
         results.append(ok("skill account-pool", str(pool_res.path)))
-    else:
-        results.append(
-            missing(
-                "skill account-pool",
-                f"{pool_res.format_missing()}；同步到 ~/.claude/skills、~/.codex/skills、~/.agents/skills 或设 {lead_paths.ENV_POOL_PY}（docs/setup.md 第 3 步）",
-            )
-        )
     return results
 
 
