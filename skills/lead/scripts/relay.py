@@ -2268,8 +2268,7 @@ class Relay:
             pr_comments=pr_comments,
             pr_body=pr_body,
         )
-        res = self.run_cmd(["herdr", "agent", "prompt", reviewer_name, prompt])
-        if res.returncode != 0:
+        if not self._send(reviewer_name, prompt):
             return False
         worker_info["prompted_head"] = head
         worker_info["prompted_round"] = curr_round
@@ -2623,14 +2622,6 @@ class Relay:
             env = {**(os.environ if env is None else env), **self.guard_env}
         cmd_str = " ".join(shlex.quote(c) for c in cmd)
         self.log(f"RUN: {cmd_str} (cwd={cwd or self.repo})")
-        is_screen_read = (
-            len(cmd) >= 3
-            and cmd[0] == "herdr"
-            and (
-                (cmd[1] == "pane" and cmd[2] == "read")
-                or (cmd[1] == "agent" and cmd[2] == "read")
-            )
-        )
         waiter = (
             self._github_rate_limit_waiter(cmd[1:])
             if cmd and cmd[0] == "gh"
@@ -2657,13 +2648,6 @@ class Relay:
             self.log(
                 f"EXIT {res.returncode}: status={parsed.status_line!r} "
                 f"etag={parsed.headers.get('etag')!r} stderr={res.stderr.strip()!r}"
-            )
-        elif is_screen_read:
-            stdout_bytes = len(res.stdout.encode("utf-8"))
-            stdout_lines = len(res.stdout.splitlines())
-            self.log(
-                f"EXIT {res.returncode}: stdout: {stdout_bytes} bytes, "
-                f"{stdout_lines} lines; stderr={res.stderr.strip()!r}"
             )
         else:
             self.log(
@@ -5251,8 +5235,11 @@ class Relay:
         while True:
             term = self._probe_pane_agy(pane_id)
             if term is not None:
-                res_rename = self.run_cmd(["herdr", "agent", "rename", pane_id, name])
-                if res_rename.returncode == 0:
+                try:
+                    terminal.set_alias(pane_id, name)
+                except terminal.TerminalError as err:
+                    self.log(f"reclaim_agy_swap_worker: rename {pane_id} to {name} failed: {err}")
+                else:
                     self.log(f"worker {name} re-claimed after agy-swap hop on {pane_id}")
                     resolved_pane = str(term.ref or pane_id)
                     self._update_worker_pane(role, resolved_pane)
@@ -5600,9 +5587,27 @@ class Relay:
     def _role_worker_name(self, role: str) -> str:
         return str(self.state.get("workers", {}).get(role, {}).get("name", "") or "")
 
+    def _send(self, name: str, text: str) -> bool:
+        """Send *text* to worker *name* via terminal.send."""
+        self.log(f"send {name}: {text}")
+        try:
+            terminal.send(name, text)
+        except terminal.TerminalError as exc:
+            self.log(f"send {name}: failed {exc}")
+            return False
+        self.log(f"send {name}: ok")
+        return True
+
+    def _interrupt(self, name: str) -> None:
+        """Send an esc key to interrupt a worker."""
+        try:
+            terminal.press(name, "esc")
+        except terminal.TerminalError as exc:
+            self.log(f"interrupt {name}: failed {exc}")
+
     def _send_heal_prompt(self, name: str, text: str) -> None:
         if name.startswith(f"{self.prefix}-"):
-            self.run_cmd(["herdr", "agent", "prompt", name, text])
+            self._send(name, text)
 
     def _note_heal_prompt(self, role: str, key: str, reason: str) -> None:
         """Count one nudge in a per-role heal key (capped at 1 by the callers) and log it."""
@@ -5803,25 +5808,23 @@ class Relay:
         wait that expires is `timeout` only when Herdr cannot report a live
         working agent; a live working agent keeps the relay polling.
         """
-        timeout_ms = int(min(self.poll_interval, 60.0) * 1000)
-        res = self.run_cmd(["herdr", "agent", "wait", name, "--timeout", str(timeout_ms)])
+        timeout = min(self.poll_interval, 60.0)
+        try:
+            status = terminal.wait_status(
+                name, until=("idle", "done", "blocked"), timeout=timeout
+            )
+        except terminal.TerminalError:
+            status = None
         pane_text = self.get_pane_content(pane_id=pane_id, name=name)
-        status_line = res.stdout.strip().splitlines()[-1].lower() if res.stdout.strip() else ""
-        if res.returncode != 0:
-            if "timeout" not in status_line and res.returncode != 1:
-                return "error", pane_text
+        if status is None:
             alive, agent_status, _ = self.worker_status(name)
             if alive and agent_status == "working":
                 return "working", pane_text
             if alive and agent_status in ("idle", "done"):
                 return agent_status, pane_text
             return "timeout", pane_text
-        if "blocked" in status_line:
-            return "blocked", pane_text
-        if "working" in status_line:
-            return "working", pane_text
-        if "idle" in status_line:
-            return "idle", pane_text
+        if status in ("blocked", "working", "idle"):
+            return status, pane_text
         return "done", pane_text
 
     def wait_worker_leave_working(self, name: str) -> tuple[str, float]:
@@ -5829,44 +5832,24 @@ class Relay:
 
         Returns (status, elapsed_seconds).
         """
-        timeout_ms = max(int(self.worker_loop_esc_timeout * 1000), 1)
-        cmd = [
-            "herdr",
-            "agent",
-            "wait",
-            name,
-            "--until",
-            "idle",
-            "--until",
-            "done",
-            "--until",
-            "blocked",
-            "--timeout",
-            str(timeout_ms),
-        ]
+        timeout = max(self.worker_loop_esc_timeout, 0.001)
         t0 = time.time()
-        res = self.run_cmd(cmd)
+        try:
+            status = terminal.wait_status(
+                name, until=("idle", "done", "blocked"), timeout=timeout
+            )
+        except terminal.TerminalError:
+            status = None
         elapsed = time.time() - t0
-        status_line = res.stdout.strip().splitlines()[-1].lower() if res.stdout.strip() else ""
-        if res.returncode == 0:
-            if "blocked" in status_line:
-                return "blocked", elapsed
-            if "done" in status_line:
-                return "done", elapsed
-            if "working" in status_line:
-                return "working", elapsed
-            if "idle" in status_line:
-                return "idle", elapsed
-            return status_line or "idle", elapsed
+        if status is not None:
+            return status, elapsed
 
         alive, agent_status, _ = self.worker_status(name)
         if alive and agent_status in ("idle", "done", "blocked"):
             return agent_status, elapsed
         if alive and agent_status == "working":
             return "working", elapsed
-        if "timeout" in status_line or res.returncode == 1:
-            return "working", elapsed
-        return "error", elapsed
+        return "working", elapsed
 
     def issue_branch_commit_time(self) -> float | None:
         """Committer time of the issue branch tip, or None when it cannot be read."""
@@ -6485,7 +6468,7 @@ class Relay:
                 return ConclusionResult("heal", action)
             if action == "prompt":
                 if name.startswith(f"{self.prefix}-"):
-                    self.run_cmd(["herdr", "agent", "prompt", name, prompt])
+                    self._send(name, prompt)
                 self.note_self_heal(role, "prompt", reason, name, cause=cause)
                 continue
             if role in ("implement", "fixer"):
@@ -6806,7 +6789,7 @@ class Relay:
                                     f"wait_for_conclusion [{role}]: worker {name} Gemini 503 detected "
                                     f"(attempt {gemini_503_count + 1}/{len(self.gemini_503_retry_intervals)}), sending 继续"
                                 )
-                                self.run_cmd(["herdr", "agent", "prompt", name, "继续"])
+                                self._send(name, "继续")
                             gemini_503_count += 1
                             gemini_503_last_attempt_time = now
                             gemini_503_prompt_sent_pane = pane_text
@@ -6952,7 +6935,7 @@ class Relay:
                     if retries < len(intervals):
                         if now - api_error_last_attempt_time >= intervals[retries]:
                             if name.startswith(f"{self.prefix}-"):
-                                self.run_cmd(["herdr", "agent", "prompt", name, API_ERROR_PROMPT])
+                                self._send(name, API_ERROR_PROMPT)
                             self.note_self_heal(
                                 role, "api-retry", "api-error", f"agent={name} line={api_error_last_line[:120]}"
                             )
@@ -7085,7 +7068,7 @@ class Relay:
                                 self.log(
                                     f"wait_for_conclusion [{role}]: worker {name} loop detected (1st time, tag='{frag}' count={count}), sending esc (attempt {attempt}/{max_esc_attempts})"
                                 )
-                                self.run_cmd(["herdr", "agent", "send-keys", name, "esc"])
+                                self._interrupt(name)
                                 wait_status, elapsed = self.wait_worker_leave_working(name)
                                 self.log(
                                     f"wait_for_conclusion [{role}]: worker {name} wait after esc (attempt {attempt}/{max_esc_attempts}): status={wait_status}, elapsed={elapsed:.3f}s"
@@ -7111,15 +7094,7 @@ class Relay:
                             self.log(
                                 f"wait_for_conclusion [{role}]: worker {name} left working (status={last_wait_status}), sending prompt"
                             )
-                            self.run_cmd(
-                                [
-                                    "herdr",
-                                    "agent",
-                                    "prompt",
-                                    name,
-                                    "继续做完，不要重复已经做过的探索。",
-                                ]
-                            )
+                            self._send(name, "继续做完，不要重复已经做过的探索。")
                             loop_start_time = time.time()
                         else:
                             self.log(
@@ -8880,8 +8855,7 @@ class Relay:
         if tw_alive:
             if not tw_pane and isinstance(tw_worker, dict):
                 tw_pane = str(tw_worker.get("pane") or "")
-            p_res = self.run_cmd(["herdr", "agent", "prompt", tw_name, prompt])
-            if p_res.returncode == 0:
+            if self._send(tw_name, prompt):
                 base_info = dict(tw_worker) if isinstance(tw_worker, dict) else {}
                 base_info.pop("retire_pending", None)
                 if isinstance(tw_worker, dict):
@@ -8991,8 +8965,7 @@ class Relay:
                     f"Parameters: ISSUE={self.issue} PR={review_link} BRANCH={branch} "
                     f"WORKTREE={worktree} TARGET={self.target} RESUME=yes.{extra_part}"
                 )
-            p_res = self.run_cmd(["herdr", "agent", "prompt", impl_name, prompt])
-            if p_res.returncode != 0:
+            if not self._send(impl_name, prompt):
                 is_alive = False
             else:
                 self.record_dispatched_at("implement")
