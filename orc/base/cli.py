@@ -9,6 +9,7 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from orc import entry
 from orc.base import terminal
@@ -26,11 +27,20 @@ def _parse(parser: argparse.ArgumentParser, args: list[str]) -> argparse.Namespa
 
 
 class _NoEchoParser(argparse.ArgumentParser):
-    """用法错时不回显参数原文：send 的参数里可能是要发的话。"""
+    """用法错时不回显参数原文：避免把未发送的话或未执行的命令参数打到标准错误。"""
+
+    def __init__(
+        self,
+        *args: Any,
+        error_hint: str = "参数不对（以 - 开头的话先写 -- 再写话）",
+        **kwargs: Any,
+    ) -> None:
+        self._error_hint = error_hint
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> None:
         self.print_usage(sys.stderr)
-        self.exit(entry.USAGE, f"{self.prog}: error: 参数不对（以 - 开头的话先写 -- 再写话）\n")
+        self.exit(entry.USAGE, f"{self.prog}: error: {self._error_hint}\n")
 
 
 def _text_cell(value: object) -> str:
@@ -323,9 +333,15 @@ def _split_open_args(args: list[str]) -> tuple[list[str], list[str] | None]:
 def cmd_open(args: list[str]) -> int:
     """在当前或指定工作区打开新标签页，并按需执行命令或启动 AI。"""
     head, cmd_args = _split_open_args(args)
-    parser = argparse.ArgumentParser(
+    parser = _NoEchoParser(
         prog="orcboard term open",
+        usage=(
+            "%(prog)s <name> --cwd <目录> (--here | --project <名>) "
+            "[--kind <类型>] [--prelude <行>] [--focus] [--timeout <秒>] "
+            "[--title <标题>] [--json] [-- <命令> [<参数>…]]"
+        ),
         description="打开终端标签页，可选运行命令或启动 AI（带 -- 时将后续参数作为命令参数）。",
+        error_hint="参数不对（要执行的命令或传给 AI 的参数写在 -- 后面）",
     )
     parser.add_argument("name", help="终端或 AI 名字")
     parser.add_argument("--cwd", required=True, help="工作目录（必填）")

@@ -762,6 +762,76 @@ class EntryTermOpenCliTest(unittest.TestCase):
         self.assertEqual(err_down["error"]["code"], "not_running")
         self._assert_initial_world()
 
+    def test_open_usage_error_does_not_echo_command_or_arg_values(self) -> None:
+        unsent_arg = "x7-unopened-note"
+        echo_cases = [
+            ("forgot -- before command", ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "echo", unsent_arg)),
+            (
+                "forgot -- before ai flag",
+                ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "--kind", "claude", "--append-system-prompt", unsent_arg),
+            ),
+            ("explicit arg on boolean flag", ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", f"--focus={unsent_arg}")),
+            (
+                "forgot -- with json flag",
+                ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "--kind", "claude", "--append-system-prompt", unsent_arg, "--json"),
+            ),
+            ("bad timeout value", ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "--timeout", unsent_arg)),
+        ]
+        for label, cli_args in echo_cases:
+            with self.subTest(label=label):
+                done = run.orcboard("term", "open", *cli_args, cwd=self.tmp)
+                self.assertEqual(done.code, 2)
+                self.assertEqual(done.out, "")
+                lines = done.err.splitlines()
+                self.assertGreaterEqual(len(lines), 2, done.err)
+                self.assertTrue(lines[0].startswith("usage: "), done.err)
+                self.assertIn("orcboard term open", done.err)
+                self.assertIn("--", lines[-1])
+                self.assertNotIn(unsent_arg, done.err)
+                self.assertNotIn(unsent_arg, done.out)
+                self.assertNotIn("--append-system-prompt", done.err)
+        self._assert_initial_world()
+        self.assertEqual(fh.closed(self.state), [])
+        self.assertEqual(self._calls(), [])
+
+        # term open --help 的用法行包含 [-- <命令> [<参数>…]]，与契约文档一致。
+        help_res = run.orcboard("term", "open", "--help", cwd=self.tmp)
+        self.assertEqual(help_res.code, 0, help_res.err)
+        self.assertEqual(help_res.err, "")
+        self.assertIn("[-- <命令> [<参数>…]]", help_res.out.splitlines()[0])
+
+        # send 的不回显错误提示保持一字不变。
+        send_err = run.orcboard("term", "send", "orc-r7", "first", unsent_arg, cwd=self.tmp)
+        self.assertEqual(send_err.code, 2)
+        self.assertEqual(send_err.out, "")
+        self.assertNotIn(unsent_arg, send_err.err)
+        self.assertEqual(
+            send_err.err.splitlines()[-1],
+            "orcboard term send: error: 参数不对（以 - 开头的话先写 -- 再写话）",
+        )
+
+    def test_open_rejects_whitespace_and_newline_cwd(self) -> None:
+        cases = [
+            ("whitespace cwd text", ("ab-c1", "--cwd", "   ", "--project", "alpha")),
+            ("whitespace cwd json", ("ab-c1", "--cwd", " \t ", "--project", "alpha", "--json")),
+            ("newline cwd text", ("ab-c1", "--cwd", f"{self.tree}\nbad", "--project", "alpha")),
+            ("newline cwd json", ("ab-c1", "--cwd", f"{self.tree}\nbad", "--project", "alpha", "--json")),
+            ("cr cwd json", ("ab-c1", "--cwd", f"{self.tree}\rbad", "--project", "alpha", "--json")),
+        ]
+        for label, cli_args in cases:
+            with self.subTest(label=label):
+                done = run.orcboard("term", "open", *cli_args, cwd=self.tmp)
+                self.assertEqual(done.code, 2)
+                self.assertTrue(done.err.splitlines()[0].startswith("invalid: "), done.err)
+                if "--json" in cli_args:
+                    err_data = self.assert_schema("term-error.schema.json", done.out)
+                    self.assertEqual(err_data["error"]["code"], "invalid")
+                else:
+                    self.assertEqual(done.out, "")
+        self._assert_initial_world()
+        self.assertEqual(fh.closed(self.state), [])
+        self.assertEqual(self._calls(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
