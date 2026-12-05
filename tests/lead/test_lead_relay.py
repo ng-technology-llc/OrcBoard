@@ -12,6 +12,7 @@
 
 import argparse
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -32,6 +33,7 @@ SHIM = SCRIPTS / "shim"
 
 sys.path.insert(0, str(SCRIPTS))
 import relay  # noqa: E402
+from orc.base import terminal  # noqa: E402
 
 # 钩子里 git 会设的变量；测试在钩子里跑时不能带给自己建的仓库（tools/check-fast.sh 第 11 行同一组）。
 GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR",
@@ -396,7 +398,22 @@ class RelayReadsTest(unittest.TestCase):
             poll_interval=10.0,
             dispatch_max_retries=12,
         )
-        return relay.Relay(args)
+        runner = relay.Relay(args)
+        now = [1000.0]
+        sleeps = [0]
+
+        def fake_clock():
+            return now[0]
+
+        def fake_sleep(seconds):
+            sleeps[0] += 1
+            if sleeps[0] > 500:
+                raise AssertionError(f"fake_sleep exceeded 500 calls (last={seconds})")
+            now[0] += max(0.0, float(seconds))
+
+        runner.clock = fake_clock
+        runner.sleep = fake_sleep
+        return runner
 
     def test_workspace_from_place(self):
         self.assertEqual(self.runner.workspace, "w1")
@@ -518,6 +535,70 @@ class RelayReadsTest(unittest.TestCase):
         log_text = self.runner.log_file.read_text(encoding="utf-8")
         self.assertIn("keeping orc-x7 tab: worker status unavailable", log_text)
 
+    def test_close_worker_tab_status_checks_dirty_pane_cwd(self):
+        dirty_wt = self.tmp / "dirty-wt"
+        dirty_wt.mkdir()
+        subprocess.run(["git", "-C", str(dirty_wt), "init", "-q"], check=True)
+        (dirty_wt / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")
+
+        fake_herdr.add_tab(self.herdr, "w1:t4", ws="w1", label="orc-d7")
+        fake_herdr.add_pane(self.herdr, "w1:p4", tab="w1:t4", cwd=dirty_wt)
+        fake_herdr.add_agent(
+            self.herdr,
+            "w1:p4",
+            name="orc-d7",
+            kind="claude",
+            status="idle",
+            foreground_cwd=self.repo,
+        )
+        self.runner.state["workers"] = {"implement": {"name": "orc-d7", "tab_id": "w1:t4"}}
+
+        self.assertEqual(
+            self.runner._close_worker_tab_status("orc-d7", check_dirty=True),
+            (False, True),
+        )
+        self.assertIn("w1:t4", {t["tab_id"] for t in fake_herdr.tabs(self.herdr)})
+        self.assertIn("uncommitted changes", self.runner.log_file.read_text(encoding="utf-8"))
+
+    def test_close_worker_tab_status_records_claude_session_id(self):
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+        self.runner.state["workers"] = {"implement": {"name": "orc-x7", "tab_id": "w1:t1"}}
+
+        fake_herdr.add_tab(self.herdr, "w1:t5", ws="w1", label="orc-c7")
+        fake_herdr.add_pane(self.herdr, "w1:p5", tab="w1:t5", cwd=self.repo)
+        fake_herdr.add_agent(self.herdr, "w1:p5", name="orc-c7", kind="codex", status="idle")
+        self.runner.state["workers"]["review"] = {"name": "orc-c7", "tab_id": "w1:t5"}
+        self.runner.save_state()
+
+        real_get = terminal.get
+        sessions = {"orc-x7": "sess-claude-42", "orc-c7": "sess-codex-99"}
+
+        def get_with_session(target):
+            term = real_get(target)
+            if term is not None and term.name in sessions:
+                return dataclasses.replace(term, session_id=sessions[term.name])
+            return term
+
+        with mock.patch.object(terminal, "get", side_effect=get_with_session):
+            with self.subTest("claude 工人带非空 session_id 时记下并保存"):
+                self.assertEqual(
+                    self.runner._close_worker_tab_status("orc-x7", check_active=False, check_dirty=False),
+                    (True, False),
+                )
+                self.assertEqual(self.runner.state["workers"]["implement"].get("session_id"), "sess-claude-42")
+                saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved["workers"]["implement"].get("session_id"), "sess-claude-42")
+                self.assertNotIn("w1:t1", {t["tab_id"] for t in fake_herdr.tabs(self.herdr)})
+
+            with self.subTest("非 claude 工人带 session_id 时不记"):
+                self.assertEqual(
+                    self.runner._close_worker_tab_status("orc-c7", check_active=False, check_dirty=False),
+                    (True, False),
+                )
+                self.assertNotIn("session_id", self.runner.state["workers"]["review"])
+                saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
+                self.assertNotIn("session_id", saved["workers"]["review"])
+
     def test_reclaim_agy_swap_worker_reads_term_ref_and_pane_cwd(self):
         agy_wt = self.tmp / "agy-wt"
         agy_wt.mkdir()
@@ -603,6 +684,15 @@ class RelayReadsTest(unittest.TestCase):
             fake_herdr.add_pane(self.herdr, "w2:p2", tab="w2:t2", cwd=self.other)
             fake_herdr.add_agent(self.herdr, "w2:p2", name="orc-m7", kind="claude", status="working")
             setup_step_merge(self.runner)
+
+            def fail_handle(reviewed_head, mm_name, mm_pane):
+                self.fail(f"别处工作区的合并工人不应接上 handle_merge_main: {mm_name} ({mm_pane})")
+
+            def fail_dispatch(*_args, **_kwargs):
+                self.fail("别处工作区的合并工人不应新开 merge-main 窗口")
+
+            self.runner.handle_merge_main = fail_handle
+            self.runner.dispatch_worker_new_tab = fail_dispatch
             printed = io.StringIO()
             with contextlib.redirect_stdout(printed):
                 with self.assertRaises(SystemExit) as stopped:
@@ -611,9 +701,6 @@ class RelayReadsTest(unittest.TestCase):
             self.assertIn("wake: no-start", printed.getvalue())
 
         with self.subTest("合并工人在本工作区干活时直接接上"):
-            fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-m7-local")
-            fake_herdr.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-m7")
-            fake_herdr.add_agent(self.herdr, "w1:p3", name="orc-m7-local", kind="claude", status="working")
             # 改换新世界让 orc-m7 改放在 w1（同一个名字不能在 w2 和 w1 冲突时被 herdr get 认成两个）
             herdr2 = fake_herdr.new_world(self.tmp / "herdr2" / "herdr-state.json")
             fake_herdr.add_workspace(herdr2, "w1", label="proj", cwd=self.repo)
