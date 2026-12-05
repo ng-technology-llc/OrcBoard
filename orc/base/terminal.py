@@ -210,10 +210,7 @@ def _hc_call(fn, *args, **kwargs):
 def backend(target_or_place: str | Place | None = None) -> str:
     """判断给定目标或工作区所属的活跃终端口子后端（`"hc"` 或 `"herdr"`）。"""
     if isinstance(target_or_place, Place):
-        proj = target_or_place.project
-        if isinstance(proj, str) and _HC_PLACE_RE.match(proj):
-            return "hc"
-        return "hc" if _prefer_hc() else "herdr"
+        return _place_backend(target_or_place, strict=False)
     if isinstance(target_or_place, str) and target_or_place:
         if _is_hc_target(target_or_place) or _HC_PLACE_RE.match(target_or_place):
             return "hc"
@@ -225,6 +222,7 @@ def backend(target_or_place: str | Place | None = None) -> str:
             term = None
         if term is not None:
             return "hc" if _is_hc_target(term.ref) else "herdr"
+        return _place_backend(Place(project=target_or_place), strict=False)
     return "hc" if _prefer_hc() else "herdr"
 
 
@@ -953,13 +951,74 @@ def _route_target(
     return herdr_fn(target, *args, **kw)
 
 
+def _herdr_workspaces(*, strict: bool) -> list[dict]:
+    if shutil.which("herdr") is None:
+        return []
+    try:
+        if _hc._is_readonly():
+            snap = _herdr.snapshot()
+            return [w for w in (snap.get("workspaces") or ()) if isinstance(w, dict)]
+        return _herdr._list_workspaces()
+    except TerminalError as exc:
+        if strict and exc.kind not in ("missing", "not_running"):
+            raise
+        return []
+
+
+def _hc_workspaces(*, strict: bool) -> list[dict]:
+    if shutil.which("hc") is None:
+        return []
+    if not _has_hc_env() and _hc_in_cooldown():
+        return []
+    try:
+        snap = _hc.snapshot()
+        _clear_hc_cooldown()
+        return [w for w in (snap.get("workspaces") or ()) if isinstance(w, dict)]
+    except TerminalError as exc:
+        _record_hc_failure(exc)
+        if strict and not _is_tolerable_hc_fallback(exc):
+            raise
+        return []
+
+
+def _herdr_has_place(workspaces: Sequence[Mapping[str, object]], proj: str) -> bool:
+    return any(
+        ws.get("workspace_id") == proj or ws.get("label") == proj
+        for ws in workspaces
+        if isinstance(ws, Mapping)
+    )
+
+
+def _hc_has_place(workspaces: Sequence[Mapping[str, object]], proj: str) -> bool:
+    return any(
+        ws.get("label") == proj
+        for ws in workspaces
+        if isinstance(ws, Mapping)
+    )
+
+
+def _place_backend(place: Place, *, strict: bool = False) -> str:
+    """判断工作区位置应走哪个终端口子：已有工作区按实际所在后端，新建按环境倾向。"""
+    proj = place.project
+    if not isinstance(proj, str) or not proj:
+        return "hc" if _prefer_hc() else "herdr"
+    if _HC_PLACE_RE.match(proj):
+        return "hc"
+    herdr_spaces = _herdr_workspaces(strict=strict)
+    hc_spaces = _hc_workspaces(strict=strict)
+    in_herdr = _herdr_has_place(herdr_spaces, proj)
+    in_hc = _hc_has_place(hc_spaces, proj)
+    if in_herdr and not in_hc:
+        return "herdr"
+    if in_hc and not in_herdr:
+        return "hc"
+    return "hc" if _prefer_hc() else "herdr"
+
+
 def launch(spec: LaunchSpec) -> TermInfo:
     """按 LaunchSpec 创建工作区或标签页，并按需运行预设命令或启动 AI。"""
     _validate_launch_spec(spec)
-    proj = spec.place.project
-    if isinstance(proj, str) and _HC_PLACE_RE.match(proj):
-        return _hc_call(_hc.launch, spec)
-    if _prefer_hc():
+    if _place_backend(spec.place, strict=True) == "hc":
         return _hc_call(_hc.launch, spec)
     return _herdr.launch(spec)
 
@@ -1122,9 +1181,6 @@ def rename_place(place: str, label: str) -> None:
     if not isinstance(label, str) or not label.strip():
         raise TerminalError("label cannot be empty", kind="invalid")
     if _HC_PLACE_RE.match(place):
-        _hc.rename_place(place, label)
-        return
-    if _prefer_hc():
         _hc.rename_place(place, label)
         return
     _herdr.rename_place(place, label)

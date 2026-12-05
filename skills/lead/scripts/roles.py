@@ -2945,11 +2945,37 @@ def prepare_agy_swap_pane(pane: str, worker_name: str) -> str | None:
     return None
 
 
-def _wait_for_idle(name: str) -> tuple[str | None, terminal.TerminalError | None]:
+def _wait_for_idle(
+    name: str,
+    *,
+    until: tuple[str, ...] = ("idle", "blocked"),
+    timeout: float = 60.0,
+) -> tuple[str | None, terminal.TerminalError | None]:
     try:
-        return terminal.wait_status(name, until=("idle", "blocked"), timeout=60), None
+        return terminal.wait_status(name, until=until, timeout=timeout), None
     except terminal.TerminalError as error:
         return None, error
+
+
+def _wait_for_idle_or_restart(
+    name: str,
+    pane: str,
+    kind: str,
+    launch_args: list[str],
+    *,
+    until: tuple[str, ...] | None = None,
+    timeout: float = 60.0,
+) -> tuple[str | None, terminal.TerminalError | None, bool]:
+    wait_kwargs = {"until": until} if until is not None else {}
+    status, wait_error = _wait_for_idle(name, timeout=timeout, **wait_kwargs)
+    if wait_error is not None and wait_error.code == "agent_not_found":
+        # A Herdr that drops the name: start once more, then wait.
+        try:
+            terminal.start_agent(pane, name=name, kind=kind, argv=launch_args)
+        except terminal.TerminalError as error:
+            return None, error, True
+        status, wait_error = _wait_for_idle(name, timeout=timeout, **wait_kwargs)
+    return status, wait_error, False
 
 
 def _wait_status_is(name: str, expected: str, *, timeout: float) -> bool:
@@ -3051,14 +3077,33 @@ def answer_startup_dialogs(
         if not answered:
             return False, text or "", detail
 
-        status, wait_error = _wait_for_idle(name)
-        if wait_error is not None and wait_error.code == "agent_not_found":
-            # A Herdr that drops the name: start once more, then wait.
-            try:
-                terminal.start_agent(pane, name=name, kind=kind, argv=launch_args)
-            except terminal.TerminalError as error:
-                return False, text or "", _format_terminal_error(error)
-            status, wait_error = _wait_for_idle(name)
+        deadline = time.monotonic() + 60.0
+        status, wait_error, restart_failed = _wait_for_idle_or_restart(
+            name, pane, kind, launch_args
+        )
+        if restart_failed:
+            assert wait_error is not None
+            return False, text or "", _format_terminal_error(wait_error)
+        switched_to_new_dialog = False
+        while wait_error is None and status == "blocked":
+            blocked_text = read_pane_text(pane)
+            next_key = dialog_key(blocked_text)
+            if next_key and next_key not in answered:
+                text = blocked_text
+                switched_to_new_dialog = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                status = None
+                break
+            status, wait_error, restart_failed = _wait_for_idle_or_restart(
+                name, pane, kind, launch_args, until=("idle",), timeout=remaining
+            )
+            if restart_failed:
+                assert wait_error is not None
+                return False, text or "", _format_terminal_error(wait_error)
+        if switched_to_new_dialog:
+            continue
         if wait_error is None and status == "idle":
             return True, text or "", ""
         detail = _format_terminal_error(wait_error) if wait_error is not None else "timeout"

@@ -265,6 +265,19 @@ class HcLeadLaunchTest(LeadLaunchCase):
         self.assertIn("/lead", text)
         self.assertEqual(fhc.received(self.hc, rec["tid"]), [])
 
+    def test_hc_lead_keeps_pane_on_timeout(self):
+        self.privacy("off")
+        fhc.add_reaction(self.hc, on="run", who=LEAD, then=[{"status": "working"}])
+        done = self.lead()
+        self.assertEqual(done.code, 1, done.out + done.err)
+        rec = fhc.launched(self.hc)[-1]
+        self.assertEqual(fhc.killed(self.hc), [])
+        self.assertEqual(fhc.removed(self.hc), [])
+        text = done.out + done.err
+        self.assertIn(rec["tid"], text)
+        self.assertIn("/lead", text)
+        self.assertEqual(fhc.received(self.hc, rec["tid"]), [])
+
     def test_hc_lead_loop_rotates_session_id_refreshes_seat_and_trips_breaker(self):
         tid = fhc.add_terminal(
             self.hc,
@@ -334,6 +347,105 @@ sys.exit(0)
         self.assertEqual(nz.code, 3, nz.out + nz.err)
         entries_nz = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(entries_nz), 1)
+
+
+class CrossBackendLeadLaunchTest(LeadLaunchCase):
+    """跨后端场景下 `orcboard lead` 的 `is_hc` 判定必须与 `terminal.launch` 一致（#244）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.hc = self.root / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        self.other = self.root / "other-proj"
+        self.other.mkdir()
+
+    def lead_with(self, extra_env=None):
+        env = {
+            "HOME": str(self.home),
+            "ORCBOARD_ROLES_PY": str(self.roles_py),
+            "GIT_CEILING_DIRECTORIES": str(self.root),
+        }
+        if extra_env:
+            env.update(extra_env)
+        done = run.orcboard("lead", PROJECT, cwd=self.root, env=env)
+        self.assertNotIn(self.shim + os.pathsep, done.out)
+        self.assertNotIn(self.shim + os.pathsep, done.err)
+        return done
+
+    def test_herdr_only_project_launches_in_herdr_even_inside_hc_terminal(self):
+        self.existing_workspace()
+        caller_tid = fhc.add_terminal(
+            self.hc,
+            str(self.other),
+            tid="t9",
+            name="lead-other",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "other-proj", "orc.kind": "claude"},
+        )
+        done = self.lead_with({"HC_TERMINAL_ID": caller_tid})
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(fhc.launched(self.hc), [])
+        self.assertIn(LEAD, self.agents())
+        self.assertEqual(fh.received(self.state, LEAD), ["/lead"])
+        self.assertEqual(self.world()["agents"][self.agents()[LEAD]]["args"], ["--model", "test-model"])
+
+    def test_hc_only_project_launches_in_hc_even_outside_hc_with_herdr_running(self):
+        fh.add_workspace(self.state, "w9", label="other-proj", cwd=self.other)
+        fh.add_tab(self.state, "w9:t1", ws="w9", label="work")
+        fh.add_pane(self.state, "w9:p1", tab="w9:t1", cwd=self.other)
+        fhc.add_terminal(
+            self.hc,
+            str(self.main),
+            tid="t1",
+            name="orc-x1",
+            template="claude",
+            status="idle",
+            labels={"orc.project": PROJECT, "orc.kind": "claude"},
+        )
+        before_tabs = fh.tabs(self.state)
+        done = self.lead_with()
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(fh.tabs(self.state), before_tabs)
+        runs = fhc.launched(self.hc)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["name"], LEAD)
+        self.assertIn("lead-loop", runs[0]["argv"])
+        self.assertEqual(runs[0]["env"].get("ORCBOARD_LEAD_LOOP"), "1")
+        self.assertEqual(fhc.received(self.hc, runs[0]["tid"]), ["/lead"])
+
+    def test_dual_backend_current_lead_in_hc_matches_launch_backend(self):
+        self.existing_workspace()
+        hc_lead_tid = fhc.add_terminal(
+            self.hc,
+            str(self.main),
+            tid="t1",
+            name=LEAD,
+            template="claude",
+            status="idle",
+            labels={"orc.project": PROJECT, "orc.kind": "claude"},
+        )
+
+        # 不在 hc 终端且 herdr 正常时：与 launch 一同落到 herdr，使用 next-lead- 与 ["--model", "test-model"]。
+        done_herdr = self.lead_with()
+        self.assertEqual(done_herdr.code, 0, done_herdr.out + done_herdr.err)
+        self.assertEqual(fhc.launched(self.hc), [])
+        herdr_successors = [n for n in self.agents() if n.startswith("next-lead-")]
+        self.assertEqual(len(herdr_successors), 1, self.agents())
+        pane_h = self.agents()[herdr_successors[0]]
+        self.assertEqual(self.world()["agents"][pane_h]["args"], ["--model", "test-model"])
+        self.assertEqual(fh.received(self.state, herdr_successors[0]), [f"/lead succeed {hc_lead_tid}"])
+
+        # 在 hc 终端里：与 launch 一同落到 hc，使用 lead-next- 与 lead-loop。
+        done_hc = self.lead_with({"HC_TERMINAL_ID": hc_lead_tid})
+        self.assertEqual(done_hc.code, 0, done_hc.out + done_hc.err)
+        runs = fhc.launched(self.hc)
+        self.assertEqual(len(runs), 1)
+        self.assertTrue(runs[0]["name"].startswith("lead-next-"), runs[0]["name"])
+        idx = runs[0]["argv"].index("lead-loop")
+        self.assertEqual(runs[0]["argv"][idx:], ["lead-loop", "--", "--model", "test-model"])
+        self.assertEqual(fhc.received(self.hc, runs[0]["tid"]), [f"/lead succeed {hc_lead_tid}"])
 
 
 if __name__ == "__main__":

@@ -1246,17 +1246,9 @@ def lead(project):
         return 1
 
     new_workspace = not terms
-    if terms:
-        agents = [t for t in terms if t.kind is not None]
-        current = next((t for t in agents if is_lead_name(t.name)), None)
-        probe_ref = current.ref if current else terms[0].ref
-        is_hc = terminal.backend(probe_ref) == "hc"
-    else:
+    if new_workspace:
         agents = []
         current = None
-        is_hc = terminal.backend(terminal.Place(project=project, create=True)) == "hc"
-
-    if new_workspace:
         repo = Path.home() / "project" / project
         if not repo.is_dir():
             print(f"Herdr 里没有叫 {project} 的 workspace，{repo} 也不存在。"
@@ -1283,9 +1275,9 @@ def lead(project):
                 print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
                 return 1
         place_project = project
-        name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-"))[:32]
-        prompt = "/lead"
     else:
+        agents = [t for t in terms if t.kind is not None]
+        current = next((t for t in agents if is_lead_name(t.name)), None)
         panes = [{"pane_id": t.ref, "cwd": t.pane_cwd} for t in terms if t.pane_cwd]
         ws_stub = {"label": label}
         checkouts, pane_checkouts = _workspace_checkouts(ws_stub, panes)
@@ -1300,18 +1292,21 @@ def lead(project):
             cwd = _fallback_tab_cwd(ws_stub, panes)
             guard = []
             print(f"没有找到 {label} 的主检出，这次没有带拦截。")
-        if current:
-            used = {t.name for t in agents}
-            stamp = int(time.time())
-            next_prefix = "lead-next-" if is_hc else "next-lead-"
-            while f"{next_prefix}{stamp}"[:32] in used:
-                stamp += 1
-            name = f"{next_prefix}{stamp}"[:32]
-            prompt = f"/lead succeed {current.ref}"
-        else:
-            name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-"))[:32]
-            prompt = "/lead"
         place_project = label
+
+    place = terminal.Place(project=place_project, create=new_workspace)
+    is_hc = terminal.backend(place) == "hc"
+    if current:
+        used = {t.name for t in agents}
+        stamp = int(time.time())
+        next_prefix = "lead-next-" if is_hc else "next-lead-"
+        while f"{next_prefix}{stamp}"[:32] in used:
+            stamp += 1
+        name = f"{next_prefix}{stamp}"[:32]
+        prompt = f"/lead succeed {current.ref}"
+    else:
+        name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", place_project.lower()).strip("-"))[:32]
+        prompt = "/lead"
 
     env = {}
     for i in range(0, len(guard), 2):
@@ -1333,7 +1328,7 @@ def lead(project):
         lead_env["ORCBOARD_LEAD_LOOP"] = "1"
         launch_spec = terminal.LaunchSpec(
             name=name,
-            place=terminal.Place(project=place_project, create=new_workspace),
+            place=place,
             cwd=Path(cwd),
             argv=[sys.executable, str(Path(__file__).resolve()), "lead-loop", "--", *args],
             kind="claude",
@@ -1344,7 +1339,7 @@ def lead(project):
     else:
         launch_spec = terminal.LaunchSpec(
             name=name,
-            place=terminal.Place(project=place_project, create=new_workspace),
+            place=place,
             cwd=Path(cwd),
             argv=None,
             env=env,

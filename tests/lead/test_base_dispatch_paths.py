@@ -25,6 +25,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.lead.test_base_dispatch import (
     BRIEF,
@@ -431,14 +432,15 @@ class HcDispatchPathsCase(unittest.TestCase):
         )
         fhc.install_fake_hc(self.hc)
         self.github = make_github(self.tmp)
+        wait_limit = str(max(2.0, 2.0 * clock.SCALE))
         self.env = {
             "HC_TERMINAL_ID": "t1",
             "LEAD_ROLES_DEFAULT_TABLE": str(self.table),
             "LEAD_STATE_DIR": str(self.tmp / "state"),
             "LEAD_ROLES_LOCAL": str(self.tmp / "roles" / "local.json"),
             "LEAD_STARTUP_DIALOG_POLL_SECONDS": "0",
-            "LEAD_WORKING_WAIT_SECONDS": "0.1",
-            "LEAD_HC_START_WAIT_SECONDS": "0.1",
+            "LEAD_WORKING_WAIT_SECONDS": wait_limit,
+            "LEAD_HC_START_WAIT_SECONDS": wait_limit,
         }
 
     def update_roles_table(self, *, agents=None, implement=None, claude_usage_threshold=None):
@@ -567,6 +569,123 @@ class HcDispatchPathsCase(unittest.TestCase):
         self.assertIn("failed: agent_not_ready", blocked_fail.out)
         self.assertEqual(len(fhc.killed(self.hc)), 2)
         self.assertEqual(len(fhc.removed(self.hc)), 2)
+
+    def test_hc_slow_clearing_dialog_waits_for_idle_without_double_answering(self):
+        fhc.add_reaction(self.hc, on="run", who=WORKER, then=[{"status": "blocked", "screen": TRUST_DIALOG}])
+        fhc.add_reaction(self.hc, on="keys", who=WORKER, key="enter", then=[{}])
+        fhc.add_reaction(
+            self.hc,
+            on="wait",
+            who=WORKER,
+            then=[
+                {"status": "blocked", "screen": TRUST_DIALOG},
+                {"status": "blocked", "screen": TRUST_DIALOG},
+                {"status": "idle", "screen": EMPTY_INPUT},
+            ],
+        )
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        done = self.dispatch_new_tab()
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(fhc.keys(self.hc, WORKER), ["enter"])
+        self.assertEqual(fhc.received(self.hc, WORKER), [BRIEF])
+
+
+class StartupDialogWaitCase(unittest.TestCase):
+    """答完启动弹窗后：弹窗消退慢必须接着等 idle，串联新弹窗则在 blocked 时立即处理。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-dialog-wait-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.added = self.tmp / "added-dir"
+        self.added.mkdir()
+
+    def test_slow_clearing_dialog_waits_for_idle_without_answering_twice(self):
+        state = {"screen": TRUST_DIALOG, "status": "blocked"}
+        pressed = []
+
+        def fake_press(target, *keys):
+            pressed.append(keys)
+
+        def fake_read(target, *, source="visible", lines=None, fmt=None):
+            return state["screen"]
+
+        def fake_wait_status(target, *, until=("idle", "done", "blocked"), timeout=60):
+            if "blocked" in until and state["status"] == "blocked":
+                return "blocked"
+            state["screen"] = EMPTY_INPUT
+            state["status"] = "idle"
+            return "idle"
+
+        with mock.patch.dict(os.environ, {"LEAD_STARTUP_DIALOG_POLL_SECONDS": "0"}), \
+                mock.patch.object(roles.terminal, "press", side_effect=fake_press), \
+                mock.patch.object(roles.terminal, "read", side_effect=fake_read), \
+                mock.patch.object(roles.terminal, "wait_status", side_effect=fake_wait_status):
+            ready, pane_text, detail = roles.answer_startup_dialogs(
+                WORKER,
+                "t2",
+                TRUST_DIALOG,
+                str(self.project),
+                [],
+                "claude",
+                [],
+            )
+
+        self.assertTrue(ready, (pane_text, detail))
+        self.assertEqual(detail, "")
+        self.assertEqual(pressed, [("enter",)])
+
+    def test_chained_dialog_wakes_on_blocked_without_hitting_idle_timeout(self):
+        second_dialog = add_dir_dialog(self.added)
+        state = {"screen": TRUST_DIALOG, "status": "blocked", "now": 100.0}
+        pressed = []
+
+        def fake_monotonic():
+            return state["now"]
+
+        def fake_press(target, *keys):
+            pressed.append(keys)
+            if keys == ("enter",):
+                state["screen"] = "Loading...\n"
+                state["status"] = "working"
+            elif keys == ("down", "enter"):
+                state["screen"] = EMPTY_INPUT
+                state["status"] = "idle"
+
+        def fake_read(target, *, source="visible", lines=None, fmt=None):
+            return state["screen"]
+
+        def fake_wait_status(target, *, until=("idle", "done", "blocked"), timeout=60):
+            if state["screen"] == "Loading...\n":
+                state["screen"] = second_dialog
+                state["status"] = "blocked"
+            if state["status"] in until:
+                state["now"] += 0.1
+                return state["status"]
+            state["now"] += timeout
+            return None
+
+        with mock.patch.dict(os.environ, {"LEAD_STARTUP_DIALOG_POLL_SECONDS": "0"}), \
+                mock.patch.object(roles.time, "monotonic", side_effect=fake_monotonic), \
+                mock.patch.object(roles.terminal, "press", side_effect=fake_press), \
+                mock.patch.object(roles.terminal, "read", side_effect=fake_read), \
+                mock.patch.object(roles.terminal, "wait_status", side_effect=fake_wait_status):
+            ready, pane_text, detail = roles.answer_startup_dialogs(
+                WORKER,
+                "t2",
+                TRUST_DIALOG,
+                str(self.project),
+                ["--add-dir", str(self.added)],
+                "claude",
+                [],
+            )
+
+        self.assertTrue(ready, (pane_text, detail))
+        self.assertEqual(detail, "")
+        self.assertEqual(pressed, [("enter",), ("down", "enter")])
+        self.assertLess(state["now"] - 100.0, 60.0)
 
 
 if __name__ == "__main__":

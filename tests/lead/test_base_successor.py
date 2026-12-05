@@ -317,7 +317,7 @@ class InPlaceSuccessorHcTest(unittest.TestCase):
             env={
                 "HC_TERMINAL_ID": self.tid,
                 "ORCBOARD_LEAD_LOOP": "1",
-                "LEAD_SUCCESSOR_TIMEOUT_SECONDS": "0.05",
+                "LEAD_SUCCESSOR_TIMEOUT_SECONDS": str(max(2.0, 2.0 * clock.SCALE)),
             },
         )
         self.assertEqual(done.code, 1, done.out + done.err)

@@ -1482,5 +1482,110 @@ class RoutingWithoutHcKeepsHerdrTest(ActCase):
             self.assertEqual(info.name, "ab-keep")
 
 
+class CrossBackendPlaceRoutingTest(unittest.TestCase):
+    """双后端同时在线时：已有工作区按所在后端路由 launch/rename_place，仅新建或双边都有时按环境选。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.t = Api(self)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-cross-route-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.tree = self.tmp / "tree"
+        self.tree.mkdir()
+
+        self.herdr = fh.new_world(self.tmp / "herdr" / "state.json")
+        fh.install_fake_herdr(self.herdr)
+        fh.add_workspace(self.herdr, "w1", label="herdr-only", cwd=ALPHA)
+        fh.add_tab(self.herdr, "w1:t1", ws="w1", label="work")
+        fh.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=ALPHA)
+        fh.add_workspace(self.herdr, "w2", label="shared", cwd=BETA)
+        fh.add_tab(self.herdr, "w2:t1", ws="w2", label="work")
+        fh.add_pane(self.herdr, "w2:p1", tab="w2:t1", cwd=BETA)
+
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            GAMMA,
+            tid="t1b",
+            name="orc-hc1",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "hc-only", "orc.kind": "claude"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            BETA,
+            tid="t2b",
+            name="orc-hc2",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "shared", "orc.kind": "claude"},
+        )
+
+        found = mock.patch.dict(os.environ, run.fake_env())
+        found.start()
+        self.addCleanup(found.stop)
+        terminal._reset_hc_cooldown()
+        hc_backend.forget_caches()
+        backend.forget_machines()
+
+    def test_existing_workspace_routes_to_owning_backend_and_rename_place_keeps_herdr_id(self):
+        # 1) 项目只在 herdr 时，即使调用方在 hc 终端里也走 herdr；w1 的 rename_place 也走 herdr。
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1b"}):
+            self.assertEqual(self.t.backend(terminal.Place(project="herdr-only")), "herdr")
+            self.assertEqual(self.t.backend(terminal.Place(project="w1")), "herdr")
+            info_h = self.t.launch(terminal.LaunchSpec(
+                name="ab-herdr",
+                place=terminal.Place(project="herdr-only"),
+                cwd=self.tree,
+                argv=None,
+            ))
+            self.assertEqual(info_h.project, "herdr-only")
+            self.assertIn(info_h.ref, fh.load(self.herdr)["machines"][""]["panes"])
+            self.assertEqual(fhc.launched(self.hc), [])
+
+            self.t.rename_place("w1", "herdr-renamed")
+            self.assertEqual(self.t.place_name("w1"), "herdr-renamed")
+
+        # 2) 项目只在 hc 时，即使调用方不在 hc 终端里（且在 herdr 终端里）且 herdr 正常，也走 hc。
+        with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "w2"}):
+            self.assertEqual(self.t.backend(terminal.Place(project="hc-only")), "hc")
+            tabs_before = fh.tabs(self.herdr)
+            info_c = self.t.launch(terminal.LaunchSpec(
+                name="ab-hc",
+                place=terminal.Place(project="hc-only"),
+                cwd=self.tree,
+                argv=["sleep", "1"],
+            ))
+            self.assertEqual(info_c.project, "hc-only")
+            self.assertEqual(fh.tabs(self.herdr), tabs_before)
+            self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-hc"])
+
+        # 3) 两边都有（shared）以及新建工作区（brand-new）才按环境选。
+        self.assertEqual(self.t.backend(terminal.Place(project="shared")), "herdr")
+        self.assertEqual(self.t.backend(terminal.Place(project="brand-new", create=True)), "herdr")
+        info_shared_herdr = self.t.launch(terminal.LaunchSpec(
+            name="ab-shared-h",
+            place=terminal.Place(project="shared"),
+            cwd=self.tree,
+            argv=None,
+        ))
+        self.assertIn(info_shared_herdr.ref, fh.load(self.herdr)["machines"][""]["panes"])
+
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1b"}):
+            self.assertEqual(self.t.backend(terminal.Place(project="shared")), "hc")
+            self.assertEqual(self.t.backend(terminal.Place(project="brand-new", create=True)), "hc")
+            info_new_hc = self.t.launch(terminal.LaunchSpec(
+                name="ab-new-hc",
+                place=terminal.Place(project="brand-new", create=True),
+                cwd=self.tree,
+                argv=["sleep", "1"],
+            ))
+            self.assertEqual(info_new_hc.project, "brand-new")
+            self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-hc", "ab-new-hc"])
+
+
 if __name__ == "__main__":
     unittest.main()
