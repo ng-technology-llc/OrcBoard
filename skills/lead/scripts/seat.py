@@ -17,6 +17,8 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
 import coordfile
 import owed
 import roles
@@ -90,24 +92,10 @@ def is_under_repo(agent_cwd_str: str, repo_paths: list[Path]) -> bool:
 
 def list_herdr_agents() -> list[dict] | None:
     try:
-        res = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True)
-    except OSError:
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            agents = data["result"].get("agents", [])
-        else:
-            agents = data.get("agents", [])
-    elif isinstance(data, list):
-        agents = data
-    else:
-        return None
+    agents = snap.get("agents") if isinstance(snap, dict) else None
     if not isinstance(agents, list):
         return None
     return [agent for agent in agents if isinstance(agent, dict)]
@@ -118,23 +106,17 @@ def get_herdr_agents() -> list[dict]:
 
 
 def get_herdr_agent(target: str) -> dict | None:
-    try:
-        res = subprocess.run(
-            ["herdr", "agent", "get", target], capture_output=True, text=True
-        )
-    except OSError:
+    if not target:
         return None
-    if res.returncode != 0:
+    agents = list_herdr_agents()
+    if not agents:
         return None
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("agent")
-        return data.get("agent")
-    return None
+    matches = [
+        agent
+        for agent in agents
+        if agent.get("pane_id") == target or agent.get("name") == target
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def extract_session_value(agent_data: dict | None) -> str | None:
@@ -180,7 +162,7 @@ def cmd_check() -> int:
 
     # 2. Otherwise scan herdr agent list across all workspaces
     agents = get_herdr_agents()
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     repo_paths = get_repo_paths(main_checkout)
 
     possible_lines: list[str] = []
@@ -221,7 +203,7 @@ def cmd_check() -> int:
 
 
 def cmd_claim() -> int:
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     if not caller_pane:
         sys.stderr.write("missing: HERDR_PANE_ID environment variable\n")
         return 1
@@ -232,7 +214,7 @@ def cmd_claim() -> int:
     if caller_agent:
         caller_workspace = caller_agent.get("workspace_id", "")
     if not caller_workspace:
-        caller_workspace = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+        caller_workspace = (terminal.current_place() or "").strip()
 
     main_checkout = get_main_checkout()
     coord_dir = get_coord_dir(main_checkout)
@@ -263,29 +245,12 @@ def lead_name_from_label(label: str | None) -> str | None:
     return ("lead-" + slug)[:32]
 
 
-def run_rename(command: list[str]) -> tuple[bool, str]:
-    try:
-        res = subprocess.run(command, capture_output=True, text=True)
-    except OSError as exc:
-        return False, str(exc)
-    if res.returncode == 0:
-        return True, ""
-    err = (res.stderr or res.stdout).strip()
-    try:
-        data = json.loads(err)
-        if isinstance(data, dict):
-            err_obj = data.get("error")
-            if isinstance(err_obj, dict):
-                err = err_obj.get("message") or err_obj.get("code") or err
-            elif isinstance(err_obj, str):
-                err = err_obj
-    except Exception:
-        pass
-    return False, err
-
-
 def rename_agent(pane: str, name: str) -> tuple[bool, str]:
-    return run_rename(["herdr", "agent", "rename", pane, name])
+    try:
+        terminal.set_alias(pane, name)
+    except terminal.TerminalError as err:
+        return False, str(err)
+    return True, ""
 
 
 def restore_lead_name(caller_pane: str, caller_agent: dict | None) -> None:
@@ -299,8 +264,8 @@ def restore_lead_name(caller_pane: str, caller_agent: dict | None) -> None:
     current = (caller_agent or {}).get("name")
     if isinstance(current, str) and current.startswith("lead-"):
         return
-    workspace_id = (caller_agent or {}).get("workspace_id") or os.environ.get(
-        "HERDR_WORKSPACE_ID", ""
+    workspace_id = (caller_agent or {}).get("workspace_id") or (
+        terminal.current_place() or ""
     ).strip()
     label = get_workspace_label(workspace_id) if workspace_id else None
     name = lead_name_from_label(label)
@@ -325,7 +290,7 @@ def _print_owed_lines(coord_dir: Path) -> None:
 
 
 def cmd_mine() -> int:
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     caller_agent = get_herdr_agent(caller_pane) if caller_pane else None
     caller_session = extract_session_value(caller_agent)
 
@@ -367,35 +332,21 @@ def cmd_mine() -> int:
 
 
 def read_visible_pane(pane: str, output_format: str | None = None) -> list[str] | None:
-    cmd = ["herdr", "pane", "read", pane, "--source", "visible"]
-    if output_format:
-        cmd.extend(["--format", output_format])
     try:
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
+        text = terminal.read(pane, source="visible", fmt=output_format or None)
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    return res.stdout.splitlines()
+    return text.splitlines()
 
 
 def read_pane_output(
     pane: str, source: str, *, lines: int | None = None
 ) -> list[str] | None:
-    cmd = ["herdr", "pane", "read", pane, "--source", source]
-    if lines is not None:
-        cmd.extend(["--lines", str(lines)])
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True)
-    except OSError:
+        text = terminal.read(pane, source=source, lines=lines)
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    return res.stdout.splitlines()
+    return text.splitlines()
 
 
 def display_line(line: str) -> str:
@@ -447,6 +398,11 @@ def next_successor_name(existing: set[str] | None = None) -> str:
             for agent in get_herdr_agents()
             if agent.get("name")
         }
+        # 开窗口前底座按终端名字查重，没有 AI 的窗格名字就是标签页名（#145）。
+        try:
+            existing.update(term.name for term in terminal.list_terms())
+        except terminal.TerminalError:
+            pass
     for index in range(1000):
         name = successor_name(index)
         if name not in existing:
@@ -459,24 +415,22 @@ def open_successor_pane(
 ) -> tuple[str | None, str | None]:
     if not label:
         label = next_successor_name()
-    workspace = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
     try:
         guard_env = roles.privacy_guard_env(coordfile.default_coord_dir(Path(cwd)))
-        res = roles.open_herdr_tab(workspace, cwd, label, guard_env, roles.run_captured)
+        info = terminal.launch(
+            terminal.LaunchSpec(
+                name=label,
+                place=terminal.Place(),
+                cwd=Path(cwd),
+                argv=None,
+                env=guard_env,
+            )
+        )
     except roles.PrivacyGuardError as error:
         return None, str(error)
-    except OSError:
+    except (terminal.TerminalError, OSError):
         return None, "herdr tab create"
-    if res.returncode != 0:
-        return None, "herdr tab create"
-    try:
-        data = json.loads(res.stdout)
-        pane = data["result"]["root_pane"]["pane_id"]
-    except (KeyError, TypeError, json.JSONDecodeError):
-        return None, "herdr tab create"
-    if not isinstance(pane, str) or not pane.strip():
-        return None, "herdr tab create"
-    return pane.strip(), None
+    return info.ref, None
 
 
 def successor_model_args() -> list[str]:
@@ -486,19 +440,6 @@ def successor_model_args() -> list[str]:
     except roles.TableError:
         return []
     return ["--model", model, "--effort", effort]
-
-
-def duplicate_agent_name(res: subprocess.CompletedProcess[str]) -> bool:
-    output = f"{res.stdout}\n{res.stderr}".lower()
-    return any(
-        marker in output
-        for marker in (
-            "agent_name_in_use",
-            "already in use",
-            "name already used",
-            "duplicate",
-        )
-    )
 
 
 def start_successor_agent(
@@ -520,30 +461,15 @@ def start_successor_agent(
         if name in existing:
             continue
         try:
-            res = subprocess.run(
-                [
-                    "herdr",
-                    "agent",
-                    "start",
-                    name,
-                    "--kind",
-                    "claude",
-                    "--pane",
-                    pane,
-                    "--",
-                    *successor_model_args(),
-                ],
-                capture_output=True,
-                text=True,
+            terminal.start_agent(
+                pane, name=name, kind="claude", argv=successor_model_args()
             )
-        except OSError:
+        except terminal.TerminalError as error:
+            if error.code == "agent_name_taken":
+                existing.add(name)
+                continue
             return None, "herdr agent start"
-        if res.returncode == 0:
-            return name, None
-        if duplicate_agent_name(res):
-            existing.add(name)
-            continue
-        return None, "herdr agent start"
+        return name, None
     return None, "herdr agent start"
 
 
@@ -579,21 +505,8 @@ def run_successor_attempt(caller_pane: str) -> tuple[str | None, str | None]:
         return successor_pane, failure
 
     try:
-        prompt_res = subprocess.run(
-            [
-                "herdr",
-                "agent",
-                "prompt",
-                name,
-                f"/lead succeed {caller_pane}",
-            ],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        close_pane(successor_pane)
-        return successor_pane, "herdr agent prompt"
-    if prompt_res.returncode != 0:
+        terminal.send(name, f"/lead succeed {caller_pane}")
+    except terminal.TerminalError:
         close_pane(successor_pane)
         return successor_pane, "herdr agent prompt"
 
@@ -605,7 +518,7 @@ def run_successor_attempt(caller_pane: str) -> tuple[str | None, str | None]:
 
 
 def cmd_successor() -> int:
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     if not caller_pane:
         print("missing: HERDR_PANE_ID")
         return 1
@@ -620,7 +533,25 @@ def cmd_successor() -> int:
     return 1
 
 
+def _foreground_host_proc(
+    foreground: tuple[terminal.Proc, ...],
+) -> tuple[str | None, int | None]:
+    for proc in foreground:
+        argv0 = os.path.basename(proc.argv[0]) if proc.argv else ""
+        if argv0 in {"claude", "codex"}:
+            pid = (
+                proc.pid
+                if isinstance(proc.pid, int) and not isinstance(proc.pid, bool) and proc.pid > 0
+                else None
+            )
+            return argv0, pid
+    return None, None
+
+
 def foreground_agent_host(process_info: object) -> str | None:
+    if isinstance(process_info, terminal.ProcInfo):
+        host, _ = _foreground_host_proc(process_info.foreground)
+        return host
     if not isinstance(process_info, dict):
         return None
     fg_procs = process_info.get("foreground_processes", [])
@@ -659,69 +590,39 @@ def is_benign_background_child(host: str, command: str) -> bool:
 def background_failure(pane: str, visible_lines: list[str]) -> str | None:
     """Return ``background`` unless no background task can be confirmed."""
     try:
-        res_pinfo = subprocess.run(
-            ["herdr", "pane", "process-info", "--pane", pane],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        res_pinfo = None
+        pinfo = terminal.processes(pane)
+    except terminal.TerminalError:
+        pinfo = None
 
     bg_process_check_ok = False
-    if res_pinfo is not None and res_pinfo.returncode == 0:
-        try:
-            pinfo = json.loads(res_pinfo.stdout)
-            fg_procs = (
-                pinfo.get("result", {})
-                .get("process_info", {})
-                .get("foreground_processes", [])
-            )
-            host_pid = None
-            host = None
-            for proc in fg_procs:
-                if not isinstance(proc, dict):
-                    continue
-                argv0 = proc.get("argv0") or ""
-                if not argv0:
-                    argv = proc.get("argv") or []
-                    if argv:
-                        argv0 = os.path.basename(argv[0])
-                argv0 = os.path.basename(str(argv0))
-                if argv0 in {"claude", "codex"}:
-                    pid = proc.get("pid")
-                    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
-                        host_pid = pid
-                        host = argv0
-                    break
-
-            if host_pid is not None and host is not None:
-                try:
-                    ps_res = subprocess.run(
-                        ["ps", "-ax", "-o", "pid=,ppid=,comm="],
-                        capture_output=True,
-                        text=True,
-                    )
-                except OSError:
-                    ps_res = None
-                if ps_res is not None and ps_res.returncode == 0:
-                    has_bg_child = False
-                    for ps_line in ps_res.stdout.splitlines():
-                        parts = ps_line.strip().split(None, 2)
-                        if len(parts) >= 3:
-                            try:
-                                ppid = int(parts[1])
-                            except ValueError:
-                                continue
-                            if ppid == host_pid:
-                                command = parts[2].strip()
-                                if not is_benign_background_child(host, command):
-                                    has_bg_child = True
-                                    break
-                    if has_bg_child:
-                        return "background"
-                    bg_process_check_ok = True
-        except (AttributeError, json.JSONDecodeError, KeyError, TypeError):
-            pass
+    if pinfo is not None:
+        host, host_pid = _foreground_host_proc(pinfo.foreground)
+        if host_pid is not None and host is not None:
+            try:
+                ps_res = subprocess.run(
+                    ["ps", "-ax", "-o", "pid=,ppid=,comm="],
+                    capture_output=True,
+                    text=True,
+                )
+            except OSError:
+                ps_res = None
+            if ps_res is not None and ps_res.returncode == 0:
+                has_bg_child = False
+                for ps_line in ps_res.stdout.splitlines():
+                    parts = ps_line.strip().split(None, 2)
+                    if len(parts) >= 3:
+                        try:
+                            ppid = int(parts[1])
+                        except ValueError:
+                            continue
+                        if ppid == host_pid:
+                            command = parts[2].strip()
+                            if not is_benign_background_child(host, command):
+                                has_bg_child = True
+                                break
+                if has_bg_child:
+                    return "background"
+                bg_process_check_ok = True
 
     if not bg_process_check_ok:
         return "background"
@@ -813,15 +714,8 @@ def input_failure(pane: str, plain_visible_lines: list[str]) -> str | None:
         host = agent["agent"]
     if host not in {"claude", "codex"}:
         try:
-            res = subprocess.run(
-                ["herdr", "pane", "process-info", "--pane", pane],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode == 0:
-                info = json.loads(res.stdout).get("result", {})
-                host = foreground_agent_host(info.get("process_info"))
-        except (OSError, AttributeError, json.JSONDecodeError):
+            host = foreground_agent_host(terminal.processes(pane))
+        except terminal.TerminalError:
             host = None
     if host == "codex":
         plain_visible_lines = [strip_ansi(line) for line in plain_visible_lines]
@@ -861,78 +755,26 @@ def input_failure(pane: str, plain_visible_lines: list[str]) -> str | None:
 
 def close_pane(pane: str) -> bool:
     try:
-        close_res = subprocess.run(
-            ["herdr", "pane", "close", pane],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
+        return terminal.close(pane)
+    except terminal.TerminalError:
         return False
-    return close_res.returncode == 0
 
 
 def get_workspace_label(workspace_id: str) -> str | None:
     if not workspace_id:
         return None
     try:
-        res = subprocess.run(
-            ["herdr", "workspace", "get", workspace_id],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
+        return terminal.place_name(workspace_id)
+    except terminal.TerminalError:
         return None
-    if res.returncode == 0:
-        try:
-            data = json.loads(res.stdout)
-            if isinstance(data, dict):
-                ws = data.get("result", {}).get("workspace")
-                if isinstance(ws, dict):
-                    lbl = ws.get("label")
-                    if isinstance(lbl, str):
-                        return lbl
-                for key in ("workspace", "result"):
-                    nested = data.get(key)
-                    if isinstance(nested, dict):
-                        lbl = nested.get("label")
-                        if isinstance(lbl, str):
-                            return lbl
-                lbl = data.get("label")
-                if isinstance(lbl, str):
-                    return lbl
-        except json.JSONDecodeError:
-            pass
-
-    # Fallback to herdr workspace list
-    try:
-        res_list = subprocess.run(
-            ["herdr", "workspace", "list"],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        return None
-    if res_list.returncode != 0:
-        return None
-    try:
-        data = json.loads(res_list.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        workspaces = data.get("result", {}).get("workspaces")
-        if not isinstance(workspaces, list):
-            workspaces = data.get("workspaces")
-        if isinstance(workspaces, list):
-            for ws in workspaces:
-                if isinstance(ws, dict) and ws.get("workspace_id") == workspace_id:
-                    lbl = ws.get("label")
-                    if isinstance(lbl, str):
-                        return lbl
-    return None
 
 
 def rename_workspace(workspace_id: str, label: str) -> tuple[bool, str]:
-    return run_rename(["herdr", "workspace", "rename", workspace_id, label])
+    try:
+        terminal.rename_place(workspace_id, label)
+    except terminal.TerminalError as err:
+        return False, str(err)
+    return True, ""
 
 
 def restore_workspace_label_if_changed(
@@ -1013,6 +855,9 @@ def cmd_retire(pane: str, marker: str) -> int:
         if not name.startswith("lead-"):
             print(f"kept: {pane} not-a-lead")
             return 1
+        if agent_data.get("pane_id") != pane:
+            print(f"kept: {pane} unknown")
+            return 1
     else:
         # Can't even look up the agent → unknown
         print(f"kept: {pane} unknown")
@@ -1020,24 +865,8 @@ def cmd_retire(pane: str, marker: str) -> int:
 
     # Read recent-unwrapped for criterion (a)
     try:
-        res_recent = subprocess.run(
-            [
-                "herdr",
-                "pane",
-                "read",
-                pane,
-                "--source",
-                "recent-unwrapped",
-                "--lines",
-                "200",
-            ],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        print(f"kept: {pane} unknown")
-        return 1
-    if res_recent.returncode != 0:
+        recent_output = terminal.read(pane, source="recent-unwrapped", lines=200)
+    except terminal.TerminalError:
         print(f"kept: {pane} unknown")
         return 1
 
@@ -1047,7 +876,7 @@ def cmd_retire(pane: str, marker: str) -> int:
         print(f"kept: {pane} unknown")
         return 1
 
-    recent_lines = res_recent.stdout.splitlines()
+    recent_lines = recent_output.splitlines()
 
     failures: list[str] = []
 
@@ -1079,7 +908,7 @@ def cmd_retire(pane: str, marker: str) -> int:
 
     # --- Decision ------------------------------------------------------------
     if not failures:
-        caller_workspace = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+        caller_workspace = (terminal.current_place() or "").strip()
         pane_workspace = str(agent_data.get("workspace_id") or "").strip()
         if not pane_workspace and ":" in pane:
             pane_workspace = pane.split(":")[0].strip()
@@ -1102,7 +931,7 @@ LEFTOVER_LEAD_NAME = re.compile(r"^lead-[a-z0-9_-]*-old[0-9]*$")
 
 def cmd_retire_leftovers() -> int:
     """Close settled old lead panes in the caller's workspace and repository."""
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+    workspace_id = (terminal.current_place() or "").strip()
     if not workspace_id:
         print("missing: HERDR_WORKSPACE_ID")
         return 1
@@ -1112,7 +941,7 @@ def cmd_retire_leftovers() -> int:
         print("unknown")
         return 1
 
-    caller_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller_pane = (terminal.current_ref() or "").strip()
     main_checkout = get_main_checkout()
     repo_paths = get_repo_paths(main_checkout)
     had_failure = False

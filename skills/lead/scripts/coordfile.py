@@ -78,30 +78,29 @@ def default_coord_dir(cwd: Path) -> Path:
     return main / ".scratch" / "coord"
 
 
+def _terminal():
+    """Lazily import orc.base.terminal so top-level imports stay pure standard library."""
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import _product  # noqa: F401
+    from orc.base import terminal
+
+    return terminal
+
+
 def herdr_agent_name(pane: str) -> str:
     if not pane:
         return ""
+    terminal = _terminal()
+
     try:
-        res = subprocess.run(
-            ["herdr", "agent", "get", pane],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
+        info = terminal.get(pane)
+    except terminal.TerminalError:
         return ""
-    if res.returncode != 0:
+    if info is None or info.kind is None:
         return ""
-    try:
-        data = json.loads(res.stdout)
-    except ValueError:
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    result = data.get("result")
-    agent = result.get("agent") if isinstance(result, dict) else None
-    name = agent.get("name") if isinstance(agent, dict) else None
-    return name if isinstance(name, str) else ""
+    return info.name or ""
 
 
 def read_document(path: Path, version: int, list_key: str) -> dict[str, Any] | None:
@@ -258,7 +257,8 @@ def read_archive(path: Path) -> list[dict[str, Any]]:
 
 
 def resolve_pane(pane_arg: str | None) -> str:
-    pane = (pane_arg if pane_arg is not None else os.environ.get("HERDR_PANE_ID", "")).strip()
+    raw = pane_arg if pane_arg is not None else (_terminal().current_ref() or "")
+    pane = raw.strip()
     if not pane:
         raise UsageError("no pane: set HERDR_PANE_ID or pass --pane")
     return pane

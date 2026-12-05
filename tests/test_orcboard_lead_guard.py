@@ -130,12 +130,17 @@ def notice_lines(text):
 
 
 class FakeHerdr:
-    """herdr 的替身：按夹具回答查询，记下每一次调用，不起任何窗口。"""
+    """herdr 的替身：按夹具回答查询，记下每一次调用，不起任何窗口。
+
+    开出来的标签页、工作区和起的 AI 记进自己的表，`api snapshot` 照真 herdr 0.9.5 的形状答，底座（#66、#67）
+    开完窗口、起完 AI 回头查得到；`tab close`、`pane close` 从表里去掉。`failing`、`clipped`、`hanging` 照旧先判。
+    """
 
     def __init__(self):
         self.workspaces = []
         self.panes = []
         self.agents = []
+        self.tab_labels = {}   # 开出来的标签页的名字；夹具摆的标签页没有名字
         self.calls = []        # 每次调用的参数（不含开头的 herdr）
         self.failing = set()   # 例如 {("tab", "create")}：这条命令失败，并在报错里回显参数
         self.clipped = {}      # 例如 {("tab", "create"): 120}：这条命令失败，报错里只回显带 PATH 那个参数的前 120 个字
@@ -205,19 +210,74 @@ class FakeHerdr:
             wanted = option_values(argv, "--workspace")
             panes = [pane for pane in self.panes if not wanted or pane["workspace_id"] in wanted]
             return 0, json.dumps({"result": {"panes": panes}}), ""
+        if head == ("api", "snapshot"):
+            return 0, json.dumps({"result": {"snapshot": self._snapshot()}}), ""
         if head == ("tab", "create"):
             workspace = (option_values(argv, "--workspace") or [""])[-1]
             pane = self._new_pane(workspace, argv)
             tab = {"tab_id": pane["tab_id"], "workspace_id": workspace,
                    "label": (option_values(argv, "--label") or [""])[-1]}
+            self._keep(pane, tab["label"])
             return 0, json.dumps({"result": {"tab": tab, "root_pane": pane}}), ""
         if head == ("workspace", "create"):
             workspace = {"workspace_id": "wN9", "label": (option_values(argv, "--label") or [""])[-1]}
             pane = self._new_pane(workspace["workspace_id"], argv)
+            self.workspaces.append(workspace)
+            self._keep(pane, workspace["label"])
             return 0, json.dumps({"result": {"workspace": workspace, "root_pane": pane}}), ""
-        if head in (("agent", "start"), ("agent", "prompt")):
+        if head == ("agent", "start"):
+            return self._start_agent(argv)
+        if head == ("agent", "prompt"):
+            return 0, "", ""
+        if head == ("tab", "close") and len(argv) > 2:
+            gone = {pane["pane_id"] for pane in self.panes if pane["tab_id"] == argv[2]}
+            self._drop(gone)
+            self.tab_labels.pop(argv[2], None)
+            return 0, "", ""
+        if head == ("pane", "close") and len(argv) > 2:
+            self._drop({argv[2]})
             return 0, "", ""
         raise AssertionError(f"替身 herdr 不认识这条命令：herdr {' '.join(masked(argv))}")
+
+    def _keep(self, pane, label):
+        """把开出来的窗格和它的标签页记进表；回给调用方的那份不跟着表变。"""
+        self.panes.append(dict(pane))
+        self.tab_labels[pane["tab_id"]] = label
+
+    def _drop(self, pane_ids):
+        self.panes = [pane for pane in self.panes if pane["pane_id"] not in pane_ids]
+        self.agents = [agent for agent in self.agents if agent["pane_id"] not in pane_ids]
+
+    def _start_agent(self, argv):
+        """`agent start <名字> --pane <窗格> --kind <种类> … -- <参数>`：把新 AI 记到那个窗格上。"""
+        words = argv[:argv.index("--")] if "--" in argv else argv
+        name = words[2] if len(words) > 2 and not words[2].startswith("-") else ""
+        pane_id = (option_values(words, "--pane") or [""])[-1]
+        kind = (option_values(words, "--kind") or ["claude"])[-1]
+        if not any(pane["pane_id"] == pane_id for pane in self.panes):
+            error = {"error": {"code": "pane_not_found", "message": f"pane {pane_id} not found"}}
+            return 1, "", json.dumps(error) + "\n"
+        self.add_agent(name, pane_id, kind=kind)
+        return 0, "", ""
+
+    def _snapshot(self):
+        """`api snapshot` 的 `result.snapshot`：标签页从窗格推出来，窗格上有 AI 才带 `agent`、`agent_status`。"""
+        on_pane = {agent["pane_id"]: agent for agent in self.agents}
+        tabs = {}
+        panes = []
+        for pane in self.panes:
+            tab = tabs.setdefault(pane["tab_id"], {"tab_id": pane["tab_id"], "workspace_id": pane["workspace_id"],
+                                                   "label": self.tab_labels.get(pane["tab_id"], ""),
+                                                   "pane_count": 0})
+            tab["pane_count"] += 1
+            entry = {key: pane[key] for key in ("pane_id", "workspace_id", "tab_id", "cwd") if key in pane}
+            agent = on_pane.get(pane["pane_id"])
+            if agent is not None:
+                entry["agent"] = agent["agent"]
+                entry["agent_status"] = agent["agent_status"]
+            panes.append(entry)
+        workspaces = [{"workspace_id": ws["workspace_id"], "label": ws["label"]} for ws in self.workspaces]
+        return {"workspaces": workspaces, "tabs": list(tabs.values()), "panes": panes, "agents": self.agents}
 
     def _new_pane(self, workspace, argv):
         self._serial += 1
@@ -1170,6 +1230,55 @@ class GuardDocstringTest(LeadGuardCase):
         self.assertIn(".claude/coord", doc)
         self.assertIn(".scratch/coord", doc)
         self.assertTrue(mentions(doc, "gh") and mentions(doc, "git"), "说明文字里要写到 gh 和 git 两个文件")
+
+
+class FakeHerdrServesTheBaseTest(LeadGuardCase):
+    """替身撑得起底座（#66、#67）：`subprocess.run` 换成替身，直接调底座的公开函数。
+
+    下一张单把 `orcboard lead` 改调底座后，上面的用例要红只能是因为行为错了，不能是因为替身不认底座的命令。
+    """
+
+    def setUp(self):
+        super().setUp()
+        from orc.base import terminal
+        self.terminal = terminal
+        patched = mock.patch.object(subprocess, "run", new=self.herdr.run)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.main = self.root / "src" / "orcboard-main"
+        self.panes = self.workspace("OrcBoard", [self.main, None, self.main / "docs"])
+
+    def test_list_terms_lists_the_workspaces_panes_in_order(self):
+        """list_terms(project=名字)：终端编号和顺序就是替身里那个工作区的窗格，别的工作区的不算。"""
+        terms = self.terminal.list_terms(project="OrcBoard")
+        self.assertEqual([term.ref for term in terms], ["wA7:p1", "wA7:p2", "wA7:p3"])
+        self.assertEqual([term.kind for term in terms], ["codex", None, None])
+
+    def test_launch_returns_new_pane_and_passes_env_in_order(self):
+        """launch：返回新开的窗格，替身记下的 `tab create` 里两个 --env 照原次序。"""
+        path = os.pathsep.join(["/opt/demo/a", "/opt/demo/b"])
+        info = self.terminal.launch(self.terminal.LaunchSpec(
+            name="lead-x", place=self.terminal.Place(project="OrcBoard"), cwd=self.main, argv=None,
+            env={"LEAD_PRIVACY": "required", "PATH": path}, title="lead"))
+        self.assertEqual(info.ref, "wA7:p41")
+        self.assertEqual(info.group_name, "lead")
+        created = self.herdr.calls_of("tab", "create")
+        self.assertEqual(len(created), 1)
+        self.assertEqual(env_pairs(created[0]), [("LEAD_PRIVACY", "required"), ("PATH", path)])
+
+    def test_start_agent_on_launched_pane_is_found_by_name(self):
+        """接着 start_agent：返回的名字是新 AI 的，替身记下的 `agent start` 带 --timeout 90000。"""
+        launched = self.terminal.launch(self.terminal.LaunchSpec(
+            name="lead-x", place=self.terminal.Place(project="OrcBoard"), cwd=self.main, argv=None,
+            env={"LEAD_PRIVACY": "required"}, title="lead"))
+        info = self.terminal.start_agent(launched.ref, name="lead-x", kind="claude", argv=["--model", "m"],
+                                         timeout=90)
+        self.assertEqual(info.name, "lead-x")
+        self.assertEqual(info.ref, launched.ref)
+        self.assertEqual(info.kind, "claude")
+        started = self.herdr.calls_of("agent", "start")
+        self.assertEqual(len(started), 1)
+        self.assertEqual(option_values(started[0], "--timeout"), ["90000"])
 
 
 if __name__ == "__main__":

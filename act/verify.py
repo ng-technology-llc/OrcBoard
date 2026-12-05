@@ -223,7 +223,7 @@ def _earliest(chunk, kind):
 def capture_screen_tail(item, reader=None):
     """The last TAIL_LINES lines the pane shows, for the Owner to read; None when there is no way to read it.
 
-    reader(pane, source) returns the screen text (herdr.read); it is passed in so a caller without a Herdr gets None
+    reader(pane, source) returns the screen text (act.sendlog.read_screen); it is passed in so a caller without a Herdr gets None
     and never runs one."""
     if reader is None:
         return None

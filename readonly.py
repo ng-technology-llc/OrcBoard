@@ -30,9 +30,9 @@ class ReadOnlyRefused(OSError):
 # Command whitelist table with source references (#714, #731).
 # Format: (name, description, source_ref)
 WHITELIST_RULES = [
-    ("herdr api snapshot", "Read snapshot of all agents", "herdr.py:105"),
-    ("herdr agent read|list|get", "Read agent outputs, list or get info", "herdr.py:108-113, resources.py:1723, :2311, :2558"),
-    ("herdr pane list|process-info", "查询窗格信息与进程", "resources.py:2370, :2388, watcher.py:228"),  # copy-ok: 命令名
+    ("herdr api snapshot", "Read snapshot of all agents", "orc/base/_herdr.py"),
+    ("herdr agent read|list|get", "Read agent outputs, list or get info", "orc/base/_herdr.py, resources.py:1723, :2311, :2558"),
+    ("herdr pane list|process-info|read", "查询窗格信息与进程", "resources.py:2370, :2388, watcher.py:228, orc/base/_herdr.py"),  # copy-ok: 命令名
     ("herdr tab get|list", "Inspect tab info or list tabs", "resources.py:2590"),
     ("git -C <dir> status", "Read working tree status", "watcher.py:584, resources.py:2517, :2686"),
     ("git -C <dir> diff", "Read diff", "watcher.py:587"),
@@ -49,7 +49,7 @@ WHITELIST_RULES = [
     ("gh pr list|view", "Read GitHub pull requests", "watcher.py:755, resources.py:2515"),
     ("gh run list|view", "Read GitHub Actions workflow runs", "ci_queue.py各处"),
     ("gh api (GET only, no mutations)", "Read GitHub REST API without modifying state", "watcher.py:312, ci_queue.py:730"),
-    ("ps", "Inspect process table", "herdr.py:123, resources.py:1898, :2680"),
+    ("ps", "Inspect process table", "act/window.py, resources.py:1898, :2680"),
     ("lsof", "Inspect open ports or files", "watcher.py:152-242, resources.py:1898"),
     ("pgrep", "Locate process IDs", "watcher.py:152-242, resources.py:2680"),
     ("docker container inspect", "Read container labels and configuration", "resources.py:2795"),
@@ -113,7 +113,7 @@ def is_allowed(argv: list[str] | tuple[str, ...]) -> bool:
         if sub1 == "agent":
             return len(argv) >= 3 and argv[2] in ("read", "list", "get")
         if sub1 == "pane":
-            return len(argv) >= 3 and argv[2] in ("list", "process-info")
+            return len(argv) >= 3 and argv[2] in ("list", "process-info", "read")
         if sub1 == "tab":
             return len(argv) >= 3 and argv[2] in ("get", "list")
         return False

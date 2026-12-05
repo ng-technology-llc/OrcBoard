@@ -18,14 +18,14 @@
 
 | 命令类别 | 允许执行的形状 | 来源与用途 |
 |---|---|---|
-| `herdr` | `herdr api snapshot` | 读取所有 agent 快照（`herdr.py:105`） |
-| `herdr` | `herdr agent read\|list\|get` | 读取 agent 输出与信息（`herdr.py:108-113`、`resources.py:1723`、`:2558`） |
-| `herdr` | `herdr pane list\|process-info` <!-- copy-ok: 命令名 --> | 查看窗格与进程状态（`resources.py:2370`、`:2388`、`watcher.py:228`） |
+| `herdr` | `herdr api snapshot` | 读取所有 agent 快照（`orc/base/_herdr.py`） |
+| `herdr` | `herdr agent read\|list\|get` | 读取 agent 输出与信息（`orc/base/_herdr.py`、`resources.py:1723`、`:2558`） |
+| `herdr` | `herdr pane list\|process-info\|read` <!-- copy-ok: 命令名 --> | 查看窗格与进程状态（`resources.py:2370`、`:2388`、`watcher.py:228`、`orc/base/_herdr.py`） |
 | `herdr` | `herdr tab get\|list` | 查看标签页信息（`resources.py:2590`） |
 | `git` | `git -C <目录>` 后跟 `status`、`diff`、`diff-tree`、`rev-parse`、`rev-list`、`log`、`merge-base`、`cat-file`、`remote get-url`、`worktree list`、`branch --show-current` | 只读查询仓库状态、分支、提交树与工作树（`watcher.py:584-746`、`resources.py`） |
 | `gh` | `gh issue list\|view`、`gh pr list\|view`、`gh run list\|view` | 查询工单、PR 与 CI 运行状态（`watcher.py`、`ci_queue.py`） |
 | `gh` | `gh api`（无 `-X`/`--method` 或值为 `GET`；且不含 `-f`/`-F`/`--field`/`--raw-field`/`--input`） | REST 接口只读查询（`watcher.py:312`、`ci_queue.py:730`） |
-| 系统监控 | `ps`、`lsof`、`pgrep` | 进程与端口查询（`herdr.py:123`、`watcher.py`、`resources.py`） |
+| 系统监控 | `ps`、`lsof`、`pgrep` | 进程与端口查询（`act/window.py`、`watcher.py`、`resources.py`） |
 | 容器查询 | `docker container inspect` | 读取容器标签与配置（`resources.py:2795`） |
 | 闲置检查 | `python3 ~/.claude/skills/lead/scripts/audit.py` | 运行领队闲置资源检查脚本（`resources.py:2558`） |
 | 领队模型表 | `python3 ~/.claude/skills/lead/scripts/roles.py show\|history --json` | 读领队技能里生效的角色模型表（`roles_view.py:183`） |

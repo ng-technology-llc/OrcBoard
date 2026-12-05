@@ -6,8 +6,8 @@
 It reruns only the failed jobs (`gh run rerun <run-id> --failed`), and only
 when the commit still has a rerun left in reruns.py's shared budget (#1516).
 lead-guard.py denies the lead's own `gh run rerun` and the rerun endpoints of
-`gh api`, and points here instead. This script calls gh itself, which the
-guard does not see.
+`gh api`, and points here instead. This script calls gh via the base
+`github.call`, which the guard does not see.
 
 Order of work:
   1. read the run's head sha and latest attempt (`gh run view --json`);
@@ -34,25 +34,34 @@ Order of work:
      rerun is a restore (#2138): it uses no budget, its record carries
      `"restore": true` and no files, and the line says so.
 
-It prints one line (plus one when the incident signal cannot be read) and
-never prints the log. Exit codes: 0 rerun started and recorded; 1 refused, or
-the rerun or its record failed; 2 the count could not be read, so nothing ran;
-3 the incident light stayed on for the whole --wait.
+It prints one line (plus one when the incident signal cannot be read; on a
+read-only instance, the base prints a `readonly: refused ...` line before
+the `拒绝：...` line) and never prints the log. Exit codes: 0 rerun started
+and recorded; 1 refused, or the rerun or its record failed; 2 the count
+could not be read, so nothing ran; 3 the incident light stayed on for the
+whole --wait.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-import cisignal
-import reruns as lead_reruns
-import relay as lead_relay
-from coordfile import default_coord_dir
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base import github  # noqa: E402
+
+import cisignal  # noqa: E402
+import reruns as lead_reruns  # noqa: E402
+import relay as lead_relay  # noqa: E402
+from coordfile import default_coord_dir  # noqa: E402
 
 RunCmd = lead_reruns.RunCmd
 CI_INCIDENT_MAX_WAIT = 2700.0
@@ -74,9 +83,17 @@ def _first_line(text: str) -> str:
     return ""
 
 
+def run_gh(args: list[str]) -> github.Result | subprocess.CompletedProcess[str]:
+    """Call gh via the base github.call; map GitHubError to exit code 1."""
+    try:
+        return github.call(args, timeout=120)
+    except github.GitHubError as exc:
+        return subprocess.CompletedProcess(list(args), 1, "", str(exc))
+
+
 def run_view(run_cmd: RunCmd, run_id: int) -> tuple[str, int]:
     """(head sha, latest attempt) of the run."""
-    res = run_cmd(["gh", "run", "view", str(run_id), "--json", "headSha,attempt"])
+    res = run_gh(["run", "view", str(run_id), "--json", "headSha,attempt"])
     if res.returncode != 0:
         raise Refused(f"拒绝：读不到 run {run_id}（{_first_line(res.stderr) or 'gh 失败'}），没有重跑。")
     try:
@@ -111,7 +128,7 @@ def source_of(head: str, coord_dir: Path) -> str:
 
 def failed_files(run_cmd: RunCmd, run_id: int, head: str) -> list[str]:
     """Tracked files named by the run's failure lines; [] when the log cannot be read."""
-    log_res = run_cmd(["gh", "run", "view", str(run_id), "--log-failed"])
+    log_res = run_gh(["run", "view", str(run_id), "--log-failed"])
     if log_res.returncode != 0:
         return []
     tree_res = run_cmd(["git", "ls-tree", "-r", "--name-only", head])
@@ -123,7 +140,7 @@ def failed_files(run_cmd: RunCmd, run_id: int, head: str) -> list[str]:
 
 def pr_of_run(run_cmd: RunCmd, run_id: int) -> int | None:
     """The one open pull request the run's branch belongs to; None when unclear."""
-    view = run_cmd(["gh", "run", "view", str(run_id), "--json", "headBranch"])
+    view = run_gh(["run", "view", str(run_id), "--json", "headBranch"])
     if view.returncode != 0:
         return None
     try:
@@ -132,8 +149,8 @@ def pr_of_run(run_cmd: RunCmd, run_id: int) -> int | None:
         return None
     if not isinstance(branch, str) or not branch:
         return None
-    listed = run_cmd(
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number"]
+    listed = run_gh(
+        ["pr", "list", "--head", branch, "--state", "open", "--json", "number"]
     )
     if listed.returncode != 0:
         return None
@@ -162,13 +179,13 @@ def covering_fix_ticket(
         pr = pr_of_run(run_cmd, run_id)
     if pr is None:
         return None
-    diff_res = run_cmd(["gh", "pr", "diff", str(pr), "--name-only"])
+    diff_res = run_gh(["pr", "diff", str(pr), "--name-only"])
     if diff_res.returncode != 0:
         return None
     diff_files = {line.strip() for line in diff_res.stdout.splitlines() if line.strip()}
     if any(path in diff_files for path in files):
         return None
-    return lead_relay.open_fix_ticket_covering(run_cmd, files, own_issue=issue)
+    return lead_relay.open_fix_ticket_covering(run_gh, files, own_issue=issue)
 
 
 def _may_rerun(
@@ -180,7 +197,7 @@ def _may_rerun(
     and the reruns used so far, or raises Refused.
     """
     try:
-        used, exempt = lead_reruns.count(head, coord_dir, run_cmd)
+        used, exempt = lead_reruns.count(head, coord_dir, run_gh)
     except lead_reruns.RerunsError as exc:
         raise Refused(f"拒绝：这个提交的重跑次数读不出来（{exc}），没有重跑。", code=2)
     if used >= lead_reruns.RERUN_LIMIT:
@@ -203,7 +220,7 @@ def is_restore(run_cmd: RunCmd, run_id: int, attempt: int) -> bool:
     restore. Same rule as reruns.count (earlier_attempt_ran).
     """
     return not lead_reruns.ran_before(
-        lambda run, number: lead_reruns.earlier_attempt_ran(run_cmd, run, number), run_id, attempt + 1
+        lambda run, number: lead_reruns.earlier_attempt_ran(run_gh, run, number), run_id, attempt + 1
     )
 
 
@@ -228,7 +245,7 @@ def rerun(
         files, exempt, used = _may_rerun(run_id, head, coord_dir, issue, pr, run_cmd)
         light = cisignal.light_for_runs(
             [(run_id, attempt)],
-            lambda run, number: lead_reruns.attempt_job_runners(run_cmd, run, number),
+            lambda run, number: lead_reruns.attempt_job_runners(run_gh, run, number),
             log=print,
         )
         if light is None:
@@ -253,7 +270,7 @@ def rerun(
             )
         sleep(min(CI_INCIDENT_POLL, left))
     restore = is_restore(run_cmd, run_id, attempt)
-    res = run_cmd(["gh", "run", "rerun", str(run_id), "--failed"])
+    res = run_gh(["run", "rerun", str(run_id), "--failed"])
     new_attempt = attempt + 1
     if res.returncode != 0:
         raise Refused(f"拒绝：gh run rerun 失败（{_first_line(res.stderr) or 'gh 失败'}），没有重跑。")

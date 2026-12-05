@@ -22,14 +22,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
+from orc.base.procs import SHELL_NAMES, is_worker_process  # noqa: E402
+from orc.base.projects import charter_prefixes, coord_dir_for, workspace_repos  # noqa: E402
 from reclaim import (  # noqa: E402
     KEEP_UNREADABLE_EVIDENCE,
     OWNER_KEEP_EVIDENCE,
     RUNNING_EVIDENCE,
-    SHELL_NAMES,
     WORKER_SUFFIX,
-    pane_round_memo,
+    pane_process_info,
     pane_roots_round,
     Decision,
     ProcessGroup,
@@ -38,13 +43,11 @@ from reclaim import (  # noqa: E402
     POSTGRES_CLIENTS_SQL,
     idle_container_verdict,
     idle_group_verdict,
-    coord_dir_for,
     default_target,
     gone_worker_mount,
     group_connections,
     herdr_pane_roots,
     is_pane_shell,
-    is_worker_process,
     process_connections,
     process_groups,
     process_records,
@@ -52,7 +55,6 @@ from reclaim import (  # noqa: E402
     background_child_count,
     branch_prs,
     branch_verdict,
-    charter_prefixes,
     owner_keep_names,
     owner_keep_verdict,
     issue_from_names,
@@ -66,7 +68,6 @@ from reclaim import (  # noqa: E402
     worktree_records,
     worktree_verdict,
     directory_verdict,
-    workspace_repos,
     FINISHED_FILE_NAME,
     FINISHED_VERSION,
     lead_finished,
@@ -370,10 +371,12 @@ def get_tab_panes_for_processes(tab_id: str) -> list[dict]:
     return panes
 
 
-def snapshot_tab_processes(tab_id: str) -> list[tuple[int, str]]:
+def snapshot_tab_processes(tab_id: str, panes: list[dict] | None = None) -> list[tuple[int, str]]:
     """Capture each pane shell and every descendant before its tab closes."""
     roots: list[int] = []
-    for pane in get_tab_panes_for_processes(tab_id):
+    if panes is None:
+        panes = get_tab_panes_for_processes(tab_id)
+    for pane in panes:
         pane_id = str(pane.get("pane_id") or "").strip()
         if not pane_id:
             continue
@@ -1624,90 +1627,62 @@ def is_under_repo(agent_cwd_str: str, repo_paths: list[Path]) -> bool:
     return False
 
 
-def get_herdr_tabs() -> list[dict]:
-    res = run_cmd(["herdr", "tab", "list"])
-    if res.returncode != 0:
-        return []
+def _snapshot_list(key: str) -> list[dict] | None:
     try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return []
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("tabs", [])
-        return data.get("tabs", [])
-    elif isinstance(data, list):
-        return data
-    return []
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
+        return None
+    if not isinstance(snap, dict):
+        return None
+    items = snap.get(key)
+    if not isinstance(items, list):
+        return None
+    return [item for item in items if isinstance(item, dict)]
+
+
+def get_herdr_tabs() -> list[dict]:
+    return _snapshot_list("tabs") or []
 
 
 def get_herdr_agents() -> list[dict]:
-    res = run_cmd(["herdr", "agent", "list"])
-    if res.returncode != 0:
-        return []
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return []
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("agents", [])
-        return data.get("agents", [])
-    elif isinstance(data, list):
-        return data
-    return []
+    return _snapshot_list("agents") or []
 
 
 def close_herdr_tab(tab_id: str, dry_run: bool, quiet: bool = False) -> bool:
     if dry_run:
         return True
-    pane_processes = snapshot_tab_processes(tab_id)
-    res = run_cmd(["herdr", "tab", "close", tab_id])
-    if res.returncode == 0:
-        stop_tab_processes(pane_processes, dry_run=False, quiet=quiet)
-    return res.returncode == 0
+    panes = get_tab_panes_for_processes(tab_id)
+    target_pane = next(
+        (
+            str(p.get("pane_id") or "").strip()
+            for p in panes
+            if isinstance(p, dict) and str(p.get("pane_id") or "").strip()
+        ),
+        "",
+    )
+    if not target_pane:
+        return False
+    pane_processes = snapshot_tab_processes(tab_id, panes=panes)
+    try:
+        closed = terminal.close(target_pane, whole_group=True)
+    except terminal.TerminalError:
+        return False
+    if not closed:
+        return False
+    stop_tab_processes(pane_processes, dry_run=False, quiet=quiet)
+    return True
 
 
 def get_herdr_panes(workspace_id: str | None = None) -> list[dict]:
-    cmd = ["herdr", "pane", "list"]
+    panes = _snapshot_list("panes") or []
     if workspace_id:
-        cmd.extend(["--workspace", workspace_id])
-    res = run_cmd(cmd)
-    if res.returncode != 0 and workspace_id:
-        res = run_cmd(["herdr", "pane", "list"])
-    if res.returncode != 0:
-        return []
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return []
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("panes", [])
-        return data.get("panes", [])
-    elif isinstance(data, list):
-        return data
-    return []
+        return [p for p in panes if p.get("workspace_id") == workspace_id]
+    return panes
 
 
 def get_pane_process_info(pane_id: str) -> dict | None:
     """One pane's process info; shared across the run's round (#1580)."""
-    return pane_round_memo(("info", pane_id), lambda: _read_pane_process_info(pane_id))
-
-
-def _read_pane_process_info(pane_id: str) -> dict | None:
-    res = run_cmd(["herdr", "pane", "process-info", "--pane", pane_id])
-    if res.returncode != 0:
-        return None
-    try:
-        data = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            return data["result"].get("process_info", data["result"])
-        return data.get("process_info", data)
-    return None
+    return pane_process_info(pane_id)
 
 
 def get_tab_workspace(tab: dict) -> str:
@@ -2436,30 +2411,15 @@ def prune_finished_entries(
         return
 
     # Check 1: herdr tabs & agents
-    tab_res = run_cmd(["herdr", "tab", "list"])
-    if tab_res.returncode != 0:
-        return
     try:
-        tab_data = json.loads(tab_res.stdout)
-    except Exception:
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
         return
-    tabs_list = (tab_data.get("result", {}).get("tabs") if isinstance(tab_data, dict) else None)
-    if tabs_list is None and isinstance(tab_data, dict):
-        tabs_list = tab_data.get("tabs", [])
-    if not isinstance(tabs_list, list):
+    if not isinstance(snap, dict):
         return
-
-    agent_res = run_cmd(["herdr", "agent", "list"])
-    if agent_res.returncode != 0:
-        return
-    try:
-        agent_data = json.loads(agent_res.stdout)
-    except Exception:
-        return
-    agents_list = (agent_data.get("result", {}).get("agents") if isinstance(agent_data, dict) else None)
-    if agents_list is None and isinstance(agent_data, dict):
-        agents_list = agent_data.get("agents", [])
-    if not isinstance(agents_list, list):
+    tabs_list = snap.get("tabs")
+    agents_list = snap.get("agents")
+    if not isinstance(tabs_list, list) or not isinstance(agents_list, list):
         return
 
     # Check 2: worktrees
@@ -2479,10 +2439,12 @@ def prune_finished_entries(
     active_tab_names = {
         str(t.get("label") or t.get("name") or "").strip()
         for t in tabs_list
+        if isinstance(t, dict)
     }
     active_agent_names = {
         str(a.get("name") or a.get("label") or "").strip()
         for a in agents_list
+        if isinstance(a, dict)
     }
 
     remaining_entries = []
@@ -2674,7 +2636,7 @@ def _main() -> int:
     keep_set = KeepSet(keep_set, owner_names)
 
     if args.close_finished:
-        workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+        workspace_id = (terminal.current_place() or "").strip()
         if not workspace_id:
             print("missing: HERDR_WORKSPACE_ID")
             return 1

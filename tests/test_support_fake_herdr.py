@@ -12,15 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import herdr
+from orc.base import _herdr, terminal
 from tests.support import clock
 from tests.support import fake_herdr as fh
-from tests.support.run import clear_fakes, run
-
-REPO = Path(__file__).resolve().parent.parent
-sys.path.append(str(REPO / "skills" / "lead" / "scripts"))
-import roles  # noqa: E402
-import seat  # noqa: E402
+from tests.support.run import clear_fakes, fake_env, run
 
 # 「真实数据的样子」里的字段名。
 AGENT_KEYS = {
@@ -37,6 +32,11 @@ PANE_KEYS = {
     "agent", "agent_session", "agent_status", "cwd", "focused", "foreground_cwd", "pane_id", "revision", "scroll",
     "tab_id", "terminal_id", "terminal_title", "terminal_title_stripped", "workspace_id",
 }
+# 没有 AI 的窗格：真 herdr 0.9.5 不带 `agent`、`agent_session` 两个键（#97）。
+NO_AGENT_PANE_KEYS = {
+    "agent_status", "cwd", "focused", "foreground_cwd", "pane_id", "revision", "scroll", "tab_id", "terminal_id",
+    "terminal_title", "terminal_title_stripped", "workspace_id",
+}
 SESSION_KEYS = {"agent", "kind", "source", "value"}
 SCROLL_KEYS = {"max_offset_from_bottom", "offset_from_bottom", "viewport_rows"}
 TAB_KEYS = {"agent_status", "focused", "label", "number", "pane_count", "tab_id", "workspace_id"}
@@ -52,10 +52,6 @@ MACHINE_KEYS = {"id", "label", "target", "session", "enabled", "selected"}
 
 # exec 用：把标准输入写进第一个参数指的文件。
 WRITE_STDIN = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').write(sys.stdin.read())"]
-
-
-def completed(done, argv=("herdr",)):
-    return subprocess.CompletedProcess(list(argv), done.code, done.out, done.err)
 
 
 def error_code(done):
@@ -112,14 +108,20 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertIsInstance(entry["revision"], int)
         self.assertNotIsInstance(entry["revision"], bool)
 
-    def assert_pane_entry(self, entry):
-        self.assertEqual(set(entry), PANE_KEYS)
+    def assert_pane_entry(self, entry, keys=PANE_KEYS):
+        self.assertEqual(set(entry), keys)
         self.assertEqual(set(entry["scroll"]), SCROLL_KEYS)
         self.assertIsInstance(entry["focused"], bool)
         self.assertIsInstance(entry["revision"], int)
         self.assertNotIsInstance(entry["revision"], bool)
-        if entry["agent"]:
+        if keys == PANE_KEYS:
             self.assertEqual(set(entry["agent_session"]), SESSION_KEYS)
+        else:
+            self.assertEqual(entry["agent_status"], "unknown")
+
+    def assert_world_pane_entry(self, entry):
+        """build_world 里只有 w1:p2 上没有 AI。"""
+        self.assert_pane_entry(entry, NO_AGENT_PANE_KEYS if entry["pane_id"] == "w1:p2" else PANE_KEYS)
 
     def assert_numbered(self, entry, keys):
         self.assertEqual(set(entry), keys)
@@ -152,10 +154,10 @@ class FakeHerdrTest(unittest.TestCase):
         self.assert_outer(data, "cli:pane:list", "pane_list")
         self.assertEqual(len(data["result"]["panes"]), 4)
         for entry in data["result"]["panes"]:
-            self.assert_pane_entry(entry)
+            self.assert_world_pane_entry(entry)
         data = self.ok_json("pane", "get", "w1:p2")
         self.assert_outer(data, "cli:pane:get", "pane_info")
-        self.assert_pane_entry(data["result"]["pane"])
+        self.assert_pane_entry(data["result"]["pane"], NO_AGENT_PANE_KEYS)
         self.assertEqual(self.ok("pane", "read", "w1:p3", "--source", "recent", "--lines", "2").out, "two\nthree\n")
 
         data = self.ok_json("pane", "process-info", "--pane", "w1:p1")
@@ -190,7 +192,7 @@ class FakeHerdrTest(unittest.TestCase):
         for entry in snap["agents"]:
             self.assert_agent_entry(entry, AGENT_KEYS)
         for entry in snap["panes"]:
-            self.assert_pane_entry(entry)
+            self.assert_world_pane_entry(entry)
         self.assertEqual(len(snap["layouts"]), 3)
         for layout in snap["layouts"]:
             self.assertEqual(set(layout), LAYOUT_KEYS)
@@ -210,12 +212,12 @@ class FakeHerdrTest(unittest.TestCase):
         self.ok("pane", "run", "w1:p2", "make test")
         created = self.ok_json("tab", "create", "--workspace", "w2", "--cwd", d, "--label", "orc-x8", "--no-focus")
         self.assert_outer(created, "cli:tab:create", "tab_create")
-        self.assert_pane_entry(created["result"]["root_pane"])
+        self.assert_pane_entry(created["result"]["root_pane"], NO_AGENT_PANE_KEYS)
         self.assert_numbered(created["result"]["tab"], TAB_KEYS)
         made = self.ok_json("workspace", "create", "--cwd", d, "--label", "spare", "--no-focus")
         self.assert_outer(made, "cli:workspace:create", "workspace_create")
         self.assert_numbered(made["result"]["workspace"], WORKSPACE_KEYS)
-        self.assert_pane_entry(made["result"]["root_pane"])
+        self.assert_pane_entry(made["result"]["root_pane"], NO_AGENT_PANE_KEYS)
         self.ok("workspace", "rename", "w2", "renamed")
         self.ok("pane", "close", created["result"]["root_pane"]["pane_id"])
         self.ok("tab", "close", made["result"]["workspace"]["active_tab_id"])
@@ -223,6 +225,28 @@ class FakeHerdrTest(unittest.TestCase):
         agents = self.ok_json("agent", "list")["result"]["agents"]
         self.assertEqual(sorted(a["name"] for a in agents), ["orc-lead2", "orc-x7", "orc-x8", "orc-x9"])
         self.assertEqual(fh.load(self.state)["machines"][""]["agents"]["w1:p2"]["args"], ["--model", "m"])
+
+    def test_pane_without_agent_has_no_agent_keys(self):
+        s, d = self.state, self.directory("repo")
+        fh.add_workspace(s, "w1", label="orc", cwd=d)
+        fh.add_tab(s, "w1:t1", ws="w1", label="t")
+        fh.add_pane(s, "w1:p1", tab="w1:t1", cwd=d)
+        fh.add_pane(s, "w1:p2", tab="w1:t1", cwd=d)
+        fh.add_agent(s, "w1:p1", name="orc-x1")
+
+        listed = {p["pane_id"]: p for p in self.ok_json("pane", "list")["result"]["panes"]}
+        got = self.ok_json("pane", "get", "w1:p2")["result"]["pane"]
+        snapped = {p["pane_id"]: p for p in self.ok_json("api", "snapshot")["result"]["snapshot"]["panes"]}
+        for where, without, with_agent in (("pane list", listed["w1:p2"], listed["w1:p1"]),
+                                            ("pane get", got, None),
+                                            ("api snapshot", snapped["w1:p2"], snapped["w1:p1"])):
+            with self.subTest(where):
+                self.assertEqual(set(without), NO_AGENT_PANE_KEYS)
+                self.assertEqual(without["agent_status"], "unknown")
+                if with_agent is not None:
+                    self.assertEqual(set(with_agent), PANE_KEYS)
+                    self.assertEqual(with_agent["agent"], "claude")
+        self.assertEqual(set(self.ok_json("pane", "get", "w1:p1")["result"]["pane"]), PANE_KEYS)
 
     def test_agent_read_and_pane_read_sources(self):
         self.build_world()
@@ -259,7 +283,7 @@ class FakeHerdrTest(unittest.TestCase):
 
         snap = self.ok_json("api", "snapshot")["result"]["snapshot"]
         self.assertNotIn("agent", {a["pane_id"]: a for a in snap["agents"]}["w1:p2"])
-        normal = herdr.normalize_agents(snap)
+        normal = _herdr.normalize_agents(snap)
         self.assertEqual(
             [(a["pane_id"], a["agent"], a["name"]) for a in normal["agents"]],
             [("w1:p1", "claude", ""), ("w1:p2", "agy", "orc-x2"), ("w1:p4", "claude", "orc-x4")],
@@ -267,7 +291,7 @@ class FakeHerdrTest(unittest.TestCase):
 
     # 写命令
 
-    def test_tab_create_records_env_focus_and_is_read_by_roles(self):
+    def test_tab_create_records_env_focus_and_is_read_by_base(self):
         self.build_world()
         d = self.directory("D")
         done = self.ok("tab", "create", "--workspace", "w1", "--cwd", d, "--label", "orc-x77", "--no-focus",
@@ -281,13 +305,12 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(fh.env_of(self.state, pane), {"LEAD_PRIVACY": "required", "PATH": "/a:/b"})
         self.assertEqual(fh.focused(self.state), "w1:p3")
 
-        # roles 自己的 `herdr tab create` 经同一个入口起，按它的读法读出编号。
-        coord = self.directory("coord")
-        with mock.patch.object(roles, "run_captured", lambda cmd: completed(run(cmd, cwd=self.tmp), cmd)):
-            code, info, err = roles.create_herdr_tab("w1", d, "orc-x78", coord_dir=coord)
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual([t["tab_id"] for t in fh.tabs(self.state) if t["label"] == "orc-x78"], [info["tab_id"]])
-        self.assertEqual(fh.env_of(self.state, info["pane_id"]), {})
+        # 底座的开窗口经同一个假 herdr 起，按它的读法读出编号。
+        with mock.patch.dict(os.environ, {**fake_env(), "HERDR_WORKSPACE_ID": "w1"}):
+            info = terminal.launch(terminal.LaunchSpec(
+                name="orc-x78", place=terminal.Place(), cwd=Path(d), argv=None))
+        self.assertEqual([t["tab_id"] for t in fh.tabs(self.state) if t["label"] == "orc-x78"], [info.group])
+        self.assertEqual(fh.env_of(self.state, info.ref), {})
         self.assertEqual(fh.focused(self.state), "w1:p3")
 
         done = self.ok("tab", "create", "--workspace", "w1", "--cwd", d, "--label", "orc-x79")
@@ -410,15 +433,15 @@ class FakeHerdrTest(unittest.TestCase):
         self.build_world()
         done = self.herdr("agent", "get", "orc-nobody")
         self.assertEqual((done.code, done.out), (1, ""))
-        self.assertEqual(herdr.error_message(done.err, done.code), "这个 pane 里已经没有 agent 了")
+        self.assertEqual(_herdr._parse_herdr_error(done.err, done.code)[0], "这个 pane 里已经没有 agent 了")
 
         done = self.herdr("agent", "start", "orc-x8", "--pane", "w1:p3", "--kind", "claude")
-        self.assertTrue(roles.is_agent_pane_busy(completed(done)))
+        self.assertEqual(_herdr._parse_herdr_error(done.err, done.code)[1], "agent_pane_busy")
 
         fh.add_failure(self.state, command="agent start", who="orc-x8", code="agent_name_in_use")
         done = self.herdr("agent", "start", "orc-x8", "--pane", "w1:p2", "--kind", "claude")
         self.assertEqual(done.code, 1)
-        self.assertTrue(seat.duplicate_agent_name(completed(done)))
+        self.assertEqual(_herdr._parse_herdr_error(done.err, done.code)[1], "agent_name_in_use")
         self.assertEqual(error_code(self.herdr("agent", "get", "orc-x8")), "agent_not_found")
 
         fh.add_failure(self.state, command="agent start", who="orc-x6", code="agent_not_ready", apply=True,
@@ -436,7 +459,7 @@ class FakeHerdrTest(unittest.TestCase):
         fh.set_down(self.state)
         done = self.herdr("agent", "list")
         self.assertEqual((done.code, done.out), (1, ""))
-        self.assertEqual(herdr.error_kind(done.err), "not_running")
+        self.assertEqual(_herdr._classify_error_kind(_herdr._parse_herdr_error(done.err, done.code)[1], None), "not_running")
 
     def test_failure_rule_prints_raw_output_and_expires(self):
         self.build_world()
@@ -451,6 +474,26 @@ class FakeHerdrTest(unittest.TestCase):
         self.ok("agent", "get", "orc-x7")
         self.assertEqual(error_code(self.herdr("agent", "get", "orc-x7")), "agent_not_found")
         self.ok("agent", "get", "orc-x7")
+
+    def test_failure_rule_limited_to_one_machine(self):
+        self.build_two_machines()
+        fh.add_failure(self.state, command="api snapshot", machine="m1", code="server_not_running")
+        fh.add_failure(self.state, command="agent read", machine="", code="pane_not_found")
+
+        self.assertEqual(error_code(self.herdr("--machine", "m1", "api", "snapshot")), "server_not_running")
+        self.assertEqual(self.ok_json("api", "snapshot")["result"]["type"], "api_snapshot")
+        self.assertEqual(error_code(self.herdr("agent", "read", "w1:p1")), "pane_not_found")
+        self.assertEqual(self.ok("--machine", "m1", "agent", "read", "w1:p1", "--source", "visible").out,
+                         "remote screen\n")
+
+    def test_failure_rule_without_machine_hits_every_machine(self):
+        self.build_two_machines()
+        fh.add_failure(self.state, command="api snapshot", code="server_not_running")
+
+        for argv in (("--machine", "m1", "api", "snapshot"), ("api", "snapshot")):
+            done = self.herdr(*argv)
+            self.assertEqual(done.code, 1, argv)
+            self.assertEqual(error_code(done), "server_not_running", argv)
 
     # 反应
 
@@ -598,7 +641,7 @@ class FakeHerdrTest(unittest.TestCase):
         self.assertEqual(self.ok("--version").out, "herdr 0.9.5\n")
         done = self.herdr("status")
         self.assertEqual((done.code, done.out), (1, ""))
-        self.assertEqual(herdr.error_kind(done.err), "not_running")
+        self.assertEqual(_herdr._classify_error_kind(_herdr._parse_herdr_error(done.err, done.code)[1], None), "not_running")
 
         fh.add_failure(self.state, command="--version", stdout="herdr 0.9.4\n", exit=0, times=1)
         done = self.herdr("--version")

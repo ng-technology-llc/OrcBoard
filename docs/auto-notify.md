@@ -9,7 +9,7 @@
 | 接力已停止 | `lead.health.relays.issues` 非空（接力进程已不在，工单仍未合并）；步骤为 `woken` 的，领队正在工作时除外；按停下的原因分流的几种不算（#626，见下） | `auto_notify.py` |
 | 请领队销账（#678） | 你交代的事里有「待领队确认」的事（领队记为 `doing`／`queued`、挂了工单、工单全部关闭，`group: "awaiting_lead"`），持续 `SETTLE_SECONDS`（30 分钟）（见下） | `auto_notify.py` |
 
-四类消息都以 `【看板自动消息】` 开头，都走 `herdr.prompt`，所以都写进 `sends.jsonl`（见 `send-log.md`）。后三类的 `source` 是 `auto-notify`，`project` 是领队所在的 workspace。
+四类消息都以 `【看板自动消息】` 开头，都走 `act/sendlog.py` 的 `prompt`，所以都写进 `sends.jsonl`（见 `send-log.md`）。后三类的 `source` 是 `auto-notify`，`project` 是领队所在的 workspace。
 
 ## 后三类的规则
 
@@ -44,4 +44,4 @@
 
 ## 测试
 
-目前没有测试守着，测试按工单补。补写自动通知相关测试（按原因分流、读数失败和接力叫醒领队、请领队销账等）时必须全部用桩，并把 `herdr._run` 换成一调用就判失败的桩，不会往任何真实窗格发字。冒烟用的实例要把开关关掉（`POST /api/auto-notify {"enabled": false}`）或把 `AutoNotify.send` 换成桩。
+目前没有测试守着，测试按工单补。补写自动通知相关测试（按原因分流、读数失败和接力叫醒领队、请领队销账等）时必须全部用桩，并把 `orc.base._herdr._run` 换成一调用就判失败的桩，不会往任何真实窗格发字。冒烟用的实例要把开关关掉（`POST /api/auto-notify {"enabled": false}`）或把 `AutoNotify.send` 换成桩。

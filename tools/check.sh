@@ -95,6 +95,8 @@ fi
 # 又没碰 tests/ 会读到的 ui/ 路径，才跳过；其余一律 Python 全量。没有 node 或取不到结果时不敢跳过。
 # scope 决定跑哪一组 Python 测试（#1359）：lead 只跑领队那组，without-lead 不带 tests/lead，all 两组都跑。
 PY_SCOPE="all"
+# 整组 tests/lead 这次跑不跑（计划的 python.leadSlow）；只有计划明说 false 才当不跑。
+PY_LEAD_SLOW="true"
 if [ -z "$RUN_ALL" ] && [ -n "$CHANGED_FILES" ] && [ "$SKIP_PYTHON_UNITTEST" != "yes" ]; then
   PY_NEEDED=$(printf '%s\n' "$CHANGED_FILES" | EVENT=pull_request node tools/ci-plan.mjs --files-stdin --get python.run 2>/dev/null || echo true)
   if [ "$PY_NEEDED" = "false" ]; then
@@ -102,6 +104,10 @@ if [ -z "$RUN_ALL" ] && [ -n "$CHANGED_FILES" ] && [ "$SKIP_PYTHON_UNITTEST" != 
     PY_SKIP_NOTE="本 PR 没改 Python，跳过"
   else
     PY_SCOPE=$(printf '%s\n' "$CHANGED_FILES" | EVENT=pull_request node tools/ci-plan.mjs --files-stdin --get python.scope 2>/dev/null || echo all)
+    if [ "$PY_SCOPE" != "none" ]; then
+      PY_LEAD_SLOW=$(printf '%s\n' "$CHANGED_FILES" | EVENT=pull_request node tools/ci-plan.mjs --files-stdin --get python.leadSlow 2>/dev/null || echo true)
+      [ "$PY_LEAD_SLOW" = "false" ] || PY_LEAD_SLOW="true"
+    fi
   fi
 fi
 
@@ -323,6 +329,10 @@ PYEOF
         [ -f "$f" ] || continue
         LEAD_MODULES="$LEAD_MODULES tests.$(basename "$f" .py)"
       done
+      # 整组交给 lead-slow、而它这次又不跑时（只改了名单里的流程说明），扫全仓 .md 的这一份在这里跑。
+      if lead_group_skipped && [ "$PY_LEAD_SLOW" = "false" ] && [ -f tests/lead/test_lead_test_rules.py ]; then
+        LEAD_MODULES="$LEAD_MODULES tests.lead.test_lead_test_rules"
+      fi
       # 清单为空时不能跑：不带模块的 python -m unittest 会自己去发现测试（#2825）。
       if [ -n "$LEAD_MODULES" ]; then
         run_py_tests $LEAD_MODULES -q
@@ -366,6 +376,10 @@ PYEOF
   esac
 fi
 
+if [ -f "tools/check_layers.py" ]; then
+  "$PYTHON" -I tools/check_layers.py
+fi
+
 if [ "$PY_SCOPE" = "lead" ] && [ "$SKIP_PYTHON_UNITTEST" != "yes" ]; then
   # 只改了领队技能：到这里为止，只剩 check_copy（#1359）。
   if [ -f "tools/check_copy.py" ]; then
@@ -377,10 +391,6 @@ fi
 
 if [ -f "tools/check_patch_targets.py" ]; then
   "$PYTHON" -I tools/check_patch_targets.py
-fi
-
-if [ -f "tools/check_layers.py" ]; then
-  "$PYTHON" -I tools/check_layers.py
 fi
 
 if [ -f "tools/check_move.py" ] && [ -d "tools/move_allow" ]; then

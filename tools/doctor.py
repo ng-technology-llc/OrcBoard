@@ -155,27 +155,40 @@ def check_python(version_info):
     return missing("python", f"{version} 太旧，需要 3.11 以上（用到 tomllib）；装 3.11 后重开终端")
 
 
-def check_herdr(which_fn, runner, platform="darwin"):
-    """herdr present, new enough, and its server reachable."""
+def _terminal():
+    """Import orc.base.terminal on demand so standalone copies without orc/ can still run other checks."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from orc.base import terminal
+    return terminal
+
+
+def check_herdr(which_fn, runner=None, platform="darwin", *, health_fn=None):
+    """herdr present, new enough, and its server reachable. `runner` is unused: the base runs herdr."""
     path = which_fn("herdr")
     if not path:
         return [missing("herdr", HERDR_HINT[platform])]
-    out = _call(runner, [path, "--version"])
-    if out is None:
-        return [missing("herdr", f"{path} --version 跑不起来；重装 herdr 0.9.5 以上")]
-    if out.returncode != 0:
-        return [missing("herdr", f"{path} --version 退出码 {out.returncode}；重装 herdr 0.9.5 以上")]
-    version = _version(_text(out))
+    try:
+        terminal = _terminal()
+    except ImportError:
+        return [missing("herdr", "底座导入失败，无法检查 herdr")]
+    health = (terminal.health if health_fn is None else health_fn)()
+    version = _version(health.version)
     if version is None:
-        return [missing("herdr", f"读不出版本（{path} --version 没有 x.y.z）；需要 0.9.5 以上")]
+        if health.detail == "readonly":
+            return [warn("herdr", "只读开关开着，没有查 herdr 版本和服务")]
+        reason = f"{path} --version：{health.detail}" if health.detail else f"{path} --version 没有 x.y.z"
+        return [missing("herdr", f"读不出版本（{reason}）；需要 0.9.5 以上，跑不起来就重装")]
     if version < MIN_HERDR:
         return [missing("herdr", f"{_join(version)} 太旧，需要 0.9.5 以上；运行 herdr update")]
-    status = _call(runner, [path, "status"])
-    if status is None or status.returncode != 0:
-        code = "跑不起来" if status is None else f"退出码 {status.returncode}"
-        return [ok("herdr", _join(version)),
-                missing("herdr server", f"herdr status {code}，连不上服务；先启动 Herdr（docs/setup.md 第 1 步）")]
-    return [ok("herdr", _join(version)), ok("herdr server", "herdr status 连上了")]
+    found = ok("herdr", _join(version))
+    if health.server_ok:
+        return [found, ok("herdr server", "herdr status 连上了")]
+    if health.detail == "readonly":
+        return [found, warn("herdr server", "只读开关开着，没有查 herdr 服务")]
+    return [found, missing("herdr server",
+                           f"herdr status 失败（{health.detail or '连不上'}），连不上服务；先启动 Herdr（docs/setup.md 第 1 步）")]
 
 
 def check_commands(which_fn, platform="darwin"):
@@ -228,11 +241,29 @@ def check_ui_dist(repo, runner):
     return [ok("ui dist", f"产物版本与 HEAD:ui 一致（{head_tree[:7]}）")]
 
 
-def check_gh_auth(which_fn, runner):
-    path = which_fn("gh")
-    if not path:
+def _github():
+    """Import orc.base.github on demand so standalone copies without orc/ can still run other checks."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from orc.base import github
+    return github
+
+
+def check_gh_auth(which_fn, gh_call=None):
+    if not which_fn("gh"):
         return [missing("gh auth", "先装 gh，再 gh auth login")]
-    out = _call(runner, [path, "auth", "status"])
+    try:
+        github = _github()
+    except ImportError:
+        return [missing("gh auth", "底座导入失败，无法检查 gh auth status")]
+    call = github.call if gh_call is None else gh_call
+    try:
+        out = call(["auth", "status"], timeout=TIMEOUT)
+    except github.GitHubError as exc:
+        if exc.kind == "readonly":
+            return [warn("gh auth", "只读开关开着，没有查 gh 登录")]
+        out = None
     if out is not None and out.returncode == 0:
         return [ok("gh auth", "gh auth status 通过")]
     code = "跑不起来" if out is None else f"退出码 {out.returncode}"
@@ -262,6 +293,24 @@ def check_link(home, repo, runner):
     if ours is not None and ours == theirs:
         return [ok("orcboard link", f"{link} → {linked}（同一仓库的另一个检出）")]
     return [missing("orcboard link", f"{link} 指向 {linked}，不是本仓库的 {target}；改指过来")]
+
+
+def check_path_orcboard(which_fn, repo, runner):
+    """`orcboard` on PATH must resolve to this repository's main checkout, not a worktree."""
+    path = which_fn("orcboard")
+    if not path:
+        return [warn("orcboard on PATH", "PATH 上找不到 orcboard；领队脚本会改去找家目录下的链接（docs/setup.md 第 2 步）")]
+    found = Path(os.path.realpath(path)).parent
+    ours = git_common_dir(repo, runner)
+    if ours is None or ours.name != ".git":
+        return [warn("orcboard on PATH", "算不出主检出")]
+    main_checkout = ours.parent
+    if found == main_checkout:
+        return [ok("orcboard on PATH", str(found))]
+    if git_common_dir(found, runner) == ours:
+        return [warn("orcboard on PATH",
+                     f"PATH 上的 orcboard 指向工作树 {found}，不是主检出 {main_checkout}；领队脚本会用这个工作树里的底座")]
+    return [missing("orcboard on PATH", f"PATH 上的 orcboard 指向 {found}，不是本仓库")]
 
 
 def check_hooks_path(repo, runner):
@@ -638,10 +687,11 @@ def check_all(*, home, repo, which_fn, runner, python, version_info, quiet_runne
               platform=None):
     platform = platform or PLATFORM
     results = [check_python(version_info)]
-    results += check_herdr(which_fn, runner, platform)
+    results += check_herdr(which_fn, platform=platform)
     results += check_commands(which_fn, platform)
-    results += check_gh_auth(which_fn, runner)
+    results += check_gh_auth(which_fn)
     results += check_link(home, repo, runner)
+    results += check_path_orcboard(which_fn, repo, runner)
     results += check_hooks_path(repo, runner)
     if platform == "linux":
         results += check_systemd(home, repo, python, runner, which_fn)

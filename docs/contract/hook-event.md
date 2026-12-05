@@ -109,10 +109,10 @@ Claude Code 在领队终端里逐批显示一段回复时发 `MessageDisplay`。
 
 ## 怎么装（#2225）
 
-客户端脚本 `tools/hooks/live_event_hook.py`（只用 Python 标准库）由 `orcboard hooks on|off|status` 统一管理：
+客户端脚本 `tools/hooks/live_event_hook.py`（只依赖 Python 标准库，另经仓库根目录导入同样只依赖标准库的底座 `orc.base.terminal`）由 `orcboard hooks on|off|status` 统一管理：
 
 - **脚本行为**：
-  - 从 stdin 读钩子 JSON；环境变量 `HERDR_PANE_ID` 缺失或为空时直接退出 `0`，不发起任何网络连接。
+  - 经底座 `terminal.current_ref()` 读当前窗格，读不到或去空白后为空时直接退出 `0`，不发起任何网络连接；否则从 stdin 读钩子 JSON。
   - 只转发 `hook_event_name`、`session_id`、`transcript_path`、`cwd`、`tool_name`、`tool_use_id`、`agent_id`，以及 `tool_input` 中 `_claude_what` 用得到的 6 个键（`command`、`description`、`file_path`、`notebook_path`、`url`、`query`；每个字符串按字符截到前 2000 字）；不转发 `tool_response`、`prompt`。
   - 看板地址在运行时读取：`ORCBOARD_URL`，没有时取 `http://127.0.0.1:${ORCBOARD_PORT:-7788}`。
   - 携带 `Content-Type: application/json`、`X-Herdr-Pane`、`X-Hook-Sent-At`（脚本启动时的 `time.time()`），不带 `Origin`，POST 到 `/api/hook/event`；整个请求 0.5 秒超时，**绝不往 stdout/stderr 写任何字**，任何异常都退出 `0`。
@@ -135,12 +135,12 @@ Claude Code 在领队终端里逐批显示一段回复时发 `MessageDisplay`。
 
 ### 第四类：逐字显示钩子（#2591）
 
-客户端脚本 `tools/hooks/stream_hook.py`（只用 Python 标准库）装在 `MessageDisplay` 上，把终端要显示的每批字送给看板，同样由 `orcboard hooks on|off|status` 管。
+客户端脚本 `tools/hooks/stream_hook.py`（只依赖 Python 标准库，子进程另经仓库根目录导入同样只依赖标准库的底座 `orc.base.terminal`）装在 `MessageDisplay` 上，把终端要显示的每批字送给看板，同样由 `orcboard hooks on|off|status` 管。
 
 - **为什么是「立刻返回」**：`MessageDisplay` 是同步钩子，终端等钩子返回才显示这一批；`"async": true` 对它不起作用，http 写法看板卡多久每行就晚多久。所以脚本读完输入就 fork、父进程立刻退出，子进程在后台发。
 - **脚本行为**：
-  - 父进程只做三件事：读完 stdin（最多 4 MiB，超出的整批丢掉不发）；`HERDR_PANE_ID` 去空白后为空就退出 `0`、不 fork；`os.fork()` 后父进程 `os._exit(0)`（fork 失败也退出 `0`）。父进程不 import `json`、`http.client`。
-  - 子进程：`os.setsid()`，把 0、1、2 号描述符换成 `/dev/null`；解析 JSON，只转发 `hook_event_name`、`session_id`、`transcript_path`、`turn_id`、`message_id`、`index`、`final`、`delta`、`agent_id`（不转发 `cwd`、`prompt_id`、`scratchpad_dir`）；携带 `Content-Type: application/json`、`X-Herdr-Pane`，不带 `Origin`，POST 到 `/api/hook/event`；看板地址同上（`ORCBOARD_URL`，没有时 `http://127.0.0.1:${ORCBOARD_PORT:-7788}`）；整个请求 1 秒超时，任何出错都退出 `0`，**绝不往 stdout/stderr 写任何字**。
+  - 父进程只做两件事：读完 stdin（最多 4 MiB，超出的整批丢掉不发）；`os.fork()` 后父进程 `os._exit(0)`（fork 失败也退出 `0`）。父进程不 import `json`、`http.client` 与 `orc.base.terminal`。当前窗格由子进程经底座 `terminal.current_ref()` 读取，判空后退出（不在 Herdr 内的会话多一次轻量 `fork`）。
+  - 子进程：`os.setsid()`，把 0、1、2 号描述符换成 `/dev/null`；`terminal.current_ref()` 去空白后为空就退出 `0`，不发起任何网络连接；解析 JSON，只转发 `hook_event_name`、`session_id`、`transcript_path`、`turn_id`、`message_id`、`index`、`final`、`delta`、`agent_id`（不转发 `cwd`、`prompt_id`、`scratchpad_dir`）；携带 `Content-Type: application/json`、`X-Herdr-Pane`，不带 `Origin`，POST 到 `/api/hook/event`；看板地址同上（`ORCBOARD_URL`，没有时 `http://127.0.0.1:${ORCBOARD_PORT:-7788}`）；整个请求 1 秒超时，任何出错都退出 `0`，**绝不往 stdout/stderr 写任何字**。
 - **设置条目**：`MessageDisplay` 一组（不设 `matcher`），条目恰为（`-I -S` 让 Python 启动快：本机 `python3 -c pass` 中位 9.1 ms，加 `-I -S` 3.7 ms；不写 `async`）：
 
 ```json

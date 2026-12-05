@@ -16,13 +16,16 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 # capacity.py sits beside this file. Put this directory first so the import works
 # even when this file is loaded by path from another directory (wake.py does that).
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base import terminal  # noqa: E402
+from orc.base.screen import find_trust_folder_dialog  # noqa: E402
 import capacity  # noqa: E402
 import coordfile  # noqa: E402
 
@@ -1906,12 +1909,9 @@ def record_agent_quota(
 
 def herdr_agent_present(name: str) -> bool:
     try:
-        proc = subprocess.run(
-            ["herdr", "agent", "get", name], text=True, capture_output=True
-        )
-    except OSError:
+        return terminal.get(name) is not None
+    except terminal.TerminalError:
         return False
-    return proc.returncode == 0
 
 
 def stop_stuck_agent(name: str) -> None:
@@ -1920,12 +1920,8 @@ def stop_stuck_agent(name: str) -> None:
         if not herdr_agent_present(name):
             return
         try:
-            subprocess.run(
-                ["herdr", "agent", "send-keys", name, "ctrl+c"],
-                text=True,
-                capture_output=True,
-            )
-        except OSError:
+            terminal.press(name, "ctrl+c")
+        except terminal.TerminalError:
             return
         if not herdr_agent_present(name):
             return
@@ -2525,13 +2521,19 @@ def parse_issue_number(name: str) -> int | None:
         return None
 
 
-def close_worker_pane(pane: str) -> None:
+def _format_terminal_error(error: terminal.TerminalError) -> str:
+    return f"{error.code}: {error}" if error.code else str(error)
+
+
+def _close_terminal(pane: str, *, whole_group: bool = False) -> None:
     try:
-        subprocess.run(
-            ["herdr", "pane", "close", pane], text=True, capture_output=True
-        )
-    except OSError:
+        terminal.close(pane, whole_group=whole_group)
+    except terminal.TerminalError:
         pass
+
+
+def close_worker_pane(pane: str) -> None:
+    _close_terminal(pane)
 
 
 HERDR_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -2541,65 +2543,19 @@ def is_valid_herdr_name(name: str) -> bool:
     return bool(HERDR_NAME_RE.match(name))
 
 
-def get_tab_workspace(tab: dict) -> str:
-    ws = tab.get("workspace_id")
-    if ws:
-        return str(ws).strip()
-    tab_id = str(tab.get("tab_id") or tab.get("id") or "").strip()
-    if ":" in tab_id:
-        return tab_id.split(":")[0]
-    return ""
-
-
-def find_tab_in_workspace(label: str, workspace_id: str) -> dict | None:
-    proc = subprocess.run(["herdr", "tab", "list"], text=True, capture_output=True)
-    if proc.returncode != 0:
-        raise RuntimeError(
-            proc.stderr.strip()
-            or proc.stdout.strip()
-            or f"exit code {proc.returncode}"
-        )
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as error:
-        raise RuntimeError("invalid JSON from herdr tab list") from error
-
-    tabs = []
-    if isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], dict):
-            tabs = data["result"].get("tabs", [])
-        else:
-            tabs = data.get("tabs", [])
-    elif isinstance(data, list):
-        tabs = data
-
-    for tab in tabs:
-        if not isinstance(tab, dict):
-            continue
-        tab_label = str(tab.get("label") or tab.get("name") or "").strip()
-        if tab_label != label:
-            continue
-        tab_ws = get_tab_workspace(tab)
-        if tab_ws and tab_ws != workspace_id:
-            continue
-        return tab
-    return None
-
-
 def check_tab_availability(name: str) -> tuple[int, str, str]:
     if not is_valid_herdr_name(name):
         return 4, "", f"bad name {name}"
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
-    if not workspace_id:
-        return 4, "", "missing HERDR_WORKSPACE_ID"
     try:
-        existing = find_tab_in_workspace(name, workspace_id)
-    except (OSError, RuntimeError) as error:
+        place = terminal.current_place()
+        if place is None:
+            return 4, "", "missing HERDR_WORKSPACE_ID"
+        for term in terminal.list_terms(here=True):
+            if term.group_name == name:
+                return 4, "", f"tab exists {term.group}"
+    except terminal.TerminalError as error:
         return 4, "", str(error)
-    if existing:
-        tab_id = str(existing.get("tab_id") or existing.get("id") or "")
-        return 4, "", f"tab exists {tab_id}"
-    return 0, workspace_id, ""
+    return 0, place, ""
 
 
 PRIVACY_VALUES = ("off", "required")
@@ -2646,81 +2602,30 @@ def privacy_guard_env(coord_dir: Path | str | None = None) -> dict[str, str]:
     return {"LEAD_PRIVACY": "required", "PATH": os.pathsep.join([str(shim_dir), *rest])}
 
 
-def open_herdr_tab(
-    workspace_id: str,
-    cwd: str,
-    label: str,
-    guard_env: dict[str, str],
-    run: Callable[[list[str]], "subprocess.CompletedProcess[str]"],
-) -> "subprocess.CompletedProcess[str]":
-    """The only `herdr tab create` of the lead scripts; callers keep their own error texts."""
-    cmd = [
-        "herdr", "tab", "create",
-        "--workspace", workspace_id,
-        "--cwd", str(cwd),
-        "--label", label,
-        "--no-focus",
-    ]
-    for key, value in guard_env.items():
-        cmd.extend(["--env", f"{key}={value}"])
-    return run(cmd)
-
-
-def run_captured(cmd: list[str]) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(cmd, text=True, capture_output=True)
-
-
-def create_herdr_tab(
-    workspace_id: str, cwd: str, label: str, coord_dir: Path | str | None = None
-) -> tuple[int, dict[str, str], str]:
-    try:
-        guard_env = privacy_guard_env(coord_dir)
-        proc = open_herdr_tab(workspace_id, cwd, label, guard_env, run_captured)
-    except (OSError, PrivacyGuardError) as err:
-        return 4, {}, str(err)
-    if proc.returncode != 0:
-        detail = (
-            proc.stderr.strip()
-            or proc.stdout.strip()
-            or f"exit code {proc.returncode}"
-        )
-        return 4, {}, detail
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return 4, {}, "invalid JSON from herdr tab create"
-
-    res_data = data.get("result", data) if isinstance(data, dict) else {}
-    if not isinstance(res_data, dict):
-        return 4, {}, "tab create returned no pane"
-    root_pane = res_data.get("root_pane", {})
-    pane_id = (
-        root_pane.get("pane_id")
-        if isinstance(root_pane, dict)
-        else res_data.get("pane_id")
-    )
-    tab = res_data.get("tab")
-    tab_id = (
-        tab.get("tab_id")
-        if isinstance(tab, dict)
-        else res_data.get("tab_id") or data.get("tab_id")
-    )
-    if not pane_id or not tab_id:
-        return 4, {}, "tab create returned no pane"
-    return 0, {"tab_id": str(tab_id), "pane_id": str(pane_id)}, ""
+def open_tab(
+    name: str,
+    cwd: str | Path,
+    coord_dir: Path | str | None,
+    argv: list[str] | None = None,
+) -> terminal.TermInfo:
+    """Open a tab in the current workspace, carrying the project's guard environment."""
+    guard_env = privacy_guard_env(coord_dir)
+    return terminal.launch(terminal.LaunchSpec(
+        name=name, place=terminal.Place(), cwd=Path(cwd), argv=argv, env=guard_env))
 
 
 def command_tab(options: argparse.Namespace) -> int:
     name = f"{options.prefix}-q{options.issue}"
-    code, workspace_id, err = check_tab_availability(name)
+    code, _, err = check_tab_availability(name)
     if code != 0:
         print(f"failed: {err}")
         return code
-    code, info, err = create_herdr_tab(workspace_id, options.cwd, name)
-    if code != 0:
-        print(f"failed: {err}")
-        return code
-    print(f"tab: {info['tab_id']} pane: {info['pane_id']}")
+    try:
+        info = open_tab(name, options.cwd, None)
+    except (PrivacyGuardError, terminal.TerminalError) as error:
+        print(f"failed: {error}")
+        return 4
+    print(f"tab: {info.group} pane: {info.ref}")
     return 0
 
 
@@ -2791,68 +2696,34 @@ def run_relay_in_new_tab(
     cwd: Path,
     launch_args: list[str],
 ) -> tuple[int, dict[str, str], str]:
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
-    if not workspace_id:
+    if terminal.current_place() is None:
         return 4, {}, "missing HERDR_WORKSPACE_ID"
-    # The relay finds its settings from its checkout, so its tab does too.
-    code, info, err = create_herdr_tab(
-        workspace_id,
-        str(cwd),
-        relay_tab_name(prefix, issue),
-        coordfile.default_coord_dir(Path(cwd)),
-    )
-    if code != 0:
-        return code, {}, err
     command = [
         sys.executable,
         str(Path(__file__).resolve().with_name("relay.py")),
         *launch_args,
     ]
-    script = " ".join(shlex.quote(argument) for argument in command)
     try:
-        proc = subprocess.run(
-            ["herdr", "pane", "run", info["pane_id"], script],
-            text=True,
-            capture_output=True,
+        # The relay finds its settings from its checkout, so its tab does too.
+        info = open_tab(
+            relay_tab_name(prefix, issue),
+            cwd,
+            coordfile.default_coord_dir(Path(cwd)),
+            argv=command,
         )
-    except OSError as error:
-        close_created_tab(info["tab_id"])
+    except (PrivacyGuardError, terminal.TerminalError) as error:
         return 4, {}, str(error)
-    if proc.returncode != 0:
-        close_created_tab(info["tab_id"])
-        detail = (
-            proc.stderr.strip()
-            or proc.stdout.strip()
-            or f"exit code {proc.returncode}"
-        )
-        return 4, {}, detail
-    return 0, info, ""
+    return 0, {"tab_id": info.group, "pane_id": info.ref}, ""
 
 
-def close_created_tab(tab_id: str) -> None:
-    try:
-        subprocess.run(
-            ["herdr", "tab", "close", tab_id], text=True, capture_output=True
-        )
-    except OSError:
-        pass
-
-
-TRUST_FOLDER_PROMPT = re.compile(
-    r"\b(?:trust this folder|trust the contents of this project)\b",
+TRUST_FOLDER_DECLINE = re.compile(
+    r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?No,\s*exit\s*$",
     re.IGNORECASE,
 )
-TRUST_FOLDER_CHOICE = re.compile(
-    r"\btrust and continue\b|\byes, i trust this folder\b",
+TRUST_FOLDER_ACCEPT = re.compile(
+    r"^\s*(?P<cursor>\u276f|>)?\s*(?:\d+\.\s*)?Yes,\s*I\s+trust\s+this\s+folder\s*$",
     re.IGNORECASE,
 )
-
-
-def find_trust_folder_dialog(pane_text: str) -> bool:
-    return bool(
-        TRUST_FOLDER_PROMPT.search(pane_text)
-        and TRUST_FOLDER_CHOICE.search(pane_text)
-    )
 
 
 # Claude Code 2.1.326 asks separately about every --add-dir directory it has not
@@ -3016,42 +2887,20 @@ def cwd_is_git_main_or_worktree(cwd: str) -> bool:
 
 def read_pane_text(pane: str, source: str = "visible") -> str | None:
     try:
-        pane_proc = subprocess.run(
-            ["herdr", "pane", "read", pane, "--source", source],
-            text=True,
-            capture_output=True,
-        )
-    except OSError:
+        return terminal.read(pane, source=source)
+    except terminal.TerminalError:
         return None
-    if pane_proc.returncode != 0:
-        return None
-    return pane_proc.stdout
 
 
 def read_pane_cwd(pane: str) -> str | None:
-    """Read a pane's working directory via `herdr pane get`."""
+    """Read a pane's working directory."""
     try:
-        proc = subprocess.run(
-            ["herdr", "pane", "get", pane],
-            text=True,
-            capture_output=True,
-        )
-    except OSError:
+        info = terminal.get(pane)
+    except terminal.TerminalError:
         return None
-    if proc.returncode != 0:
+    if info is None:
         return None
-    try:
-        data = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    result = data.get("result")
-    pane_info = result.get("pane") if isinstance(result, dict) else data.get("pane")
-    if not isinstance(pane_info, dict):
-        return None
-    for key in ("cwd", "foreground_cwd"):
-        value = pane_info.get(key)
+    for value in (info.pane_cwd, info.cwd):
         if isinstance(value, str) and value.strip():
             return value
     return None
@@ -3075,26 +2924,24 @@ def prepare_agy_swap_pane(pane: str, worker_name: str) -> str | None:
         return None
     line = agy_swap_shell_line(os.path.abspath(agy_swap))
     try:
-        proc = subprocess.run(
-            ["herdr", "pane", "run", pane, line],
-            text=True,
-            capture_output=True,
-        )
-    except OSError as error:
-        return f"没法在窗格 {pane} 里设好 agy-swap 启动（{error}）"
-    if proc.returncode != 0:
-        detail = " ".join(
-            (proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}").split()
-        )
-        return f"没法在窗格 {pane} 里设好 agy-swap 启动（{detail}）"
+        terminal.run_line(pane, line)
+    except terminal.TerminalError as error:
+        return str(error)
     return None
 
 
-def trusted_idle_wait_cmd(name: str) -> list[str]:
-    return [
-        "herdr", "agent", "wait", name,
-        "--until", "idle", "--timeout", "60000",
-    ]
+def _wait_for_idle(name: str) -> tuple[str | None, terminal.TerminalError | None]:
+    try:
+        return terminal.wait_status(name, until=("idle",), timeout=60), None
+    except terminal.TerminalError as error:
+        return None, error
+
+
+def _wait_status_is(name: str, expected: str, *, timeout: float) -> bool:
+    try:
+        return terminal.wait_status(name, until=(expected,), timeout=timeout) == expected
+    except terminal.TerminalError:
+        return False
 
 
 # A startup may chain several dialogs (a new worktree's folder trust, then the
@@ -3148,21 +2995,14 @@ def wait_for_dialog_cleared(pane: str, key: str) -> str | None:
     return text
 
 
-def idle_wait_proc(name: str) -> subprocess.CompletedProcess[str]:
-    wait_cmd = trusted_idle_wait_cmd(name)
-    try:
-        return subprocess.run(wait_cmd, text=True, capture_output=True)
-    except OSError as error:
-        return subprocess.CompletedProcess(wait_cmd, 1, "", str(error))
-
-
 def answer_startup_dialogs(
     name: str,
     pane: str,
     pane_text: str | None,
     cwd: str | None,
     args: list[str],
-    start_cmd: list[str],
+    kind: str,
+    launch_args: list[str],
 ) -> tuple[bool, str, str]:
     """Answer the startup dialogs dispatch recognises, then wait for the agent.
 
@@ -3194,33 +3034,46 @@ def answer_startup_dialogs(
         if not answered:
             return False, text or "", detail
 
-        wait_proc = idle_wait_proc(name)
-        output = wait_proc.stderr + wait_proc.stdout
-        if wait_proc.returncode != 0 and "agent_not_found" in output:
+        status, wait_error = _wait_for_idle(name)
+        if wait_error is not None and wait_error.code == "agent_not_found":
             # A Herdr that drops the name: start once more, then wait.
             try:
-                restarted = subprocess.run(start_cmd, text=True, capture_output=True)
-            except OSError as error:
-                return False, text or "", str(error)
-            if restarted.returncode != 0:
-                return False, text or "", (
-                    restarted.stderr.strip()
-                    or restarted.stdout.strip()
-                    or f"exit code {restarted.returncode}"
-                )
-            wait_proc = idle_wait_proc(name)
-        if wait_proc.returncode == 0:
+                terminal.start_agent(pane, name=name, kind=kind, argv=launch_args)
+            except terminal.TerminalError as error:
+                return False, text or "", _format_terminal_error(error)
+            status, wait_error = _wait_for_idle(name)
+        if wait_error is None and status == "idle":
             return True, text or "", ""
-        detail = (
-            (wait_proc.stderr + wait_proc.stdout).strip()
-            or f"exit code {wait_proc.returncode}"
-        )
+        detail = _format_terminal_error(wait_error) if wait_error is not None else "timeout"
         retry_text = read_pane_text(pane)
         next_key = dialog_key(retry_text)
         if not next_key or next_key in answered:
             # Nothing dispatch can answer is left; report the pane as it is.
             return False, retry_text or text or "", detail
         text = retry_text
+
+
+def folder_trust_keys(dialog_text: str) -> list[str] | None:
+    """Return keys to confirm a folder-trust dialog, or None if cursor is unclear.
+
+    Claude Code places `No, exit` immediately above `Yes, I trust this folder`
+    with the cursor on `No, exit`. Only for that layout does dispatch inspect
+    the cursor marker; any other layout keeps pressing `enter`.
+    """
+    lines = [BOX_DRAWING.sub(" ", line) for line in plain_dialog_lines(dialog_text)]
+    for i in range(len(lines) - 2, -1, -1):
+        decline = TRUST_FOLDER_DECLINE.match(lines[i])
+        accept = TRUST_FOLDER_ACCEPT.match(lines[i + 1])
+        if decline is None or accept is None:
+            continue
+        decline_selected = bool(decline.group("cursor"))
+        accept_selected = bool(accept.group("cursor"))
+        if decline_selected and not accept_selected:
+            return ["down", "enter"]
+        if accept_selected and not decline_selected:
+            return ["enter"]
+        return None
+    return ["enter"]
 
 
 def answer_folder_trust(
@@ -3231,15 +3084,12 @@ def answer_folder_trust(
         return False, dialog_text or ""
     if not cwd or not cwd_is_git_main_or_worktree(cwd):
         return False, dialog_text
-    try:
-        keys_proc = subprocess.run(
-            ["herdr", "agent", "send-keys", name, "enter"],
-            text=True,
-            capture_output=True,
-        )
-    except OSError:
+    keys = folder_trust_keys(dialog_text)
+    if keys is None:
         return False, dialog_text
-    if keys_proc.returncode != 0:
+    try:
+        terminal.press(name, *keys)
+    except terminal.TerminalError:
         return False, dialog_text
     return True, dialog_text
 
@@ -3260,14 +3110,8 @@ def answer_add_dir_dialog(
     if not any(same_directory(shown, target) for target in add_dir_arguments(args)):
         return False, dialog_text
     try:
-        keys_proc = subprocess.run(
-            ["herdr", "agent", "send-keys", name, "down", "enter"],
-            text=True,
-            capture_output=True,
-        )
-    except OSError:
-        return False, dialog_text
-    if keys_proc.returncode != 0:
+        terminal.press(name, "down", "enter")
+    except terminal.TerminalError:
         return False, dialog_text
     return True, dialog_text
 
@@ -3345,8 +3189,40 @@ def pane_busy_seconds(env_name: str, default: float) -> float:
         return default
 
 
-def is_agent_pane_busy(proc: subprocess.CompletedProcess[str]) -> bool:
-    return "agent_pane_busy" in (proc.stderr or "") or "agent_pane_busy" in (proc.stdout or "")
+def _start_agent_with_busy_retry(
+    pane: str, *, name: str, kind: str, argv: list[str]
+) -> terminal.TerminalError | None:
+    try:
+        terminal.start_agent(pane, name=name, kind=kind, argv=argv)
+        return None
+    except terminal.TerminalError as error:
+        start_error = error
+    if start_error.code != "agent_pane_busy":
+        return start_error
+    busy_timeout = pane_busy_seconds(
+        PANE_BUSY_TIMEOUT_ENV, PANE_BUSY_TIMEOUT_SECONDS
+    )
+    busy_interval = pane_busy_seconds(
+        PANE_BUSY_INTERVAL_ENV, PANE_BUSY_POLL_INTERVAL
+    )
+    start_time = time.monotonic()
+    elapsed_sleep = 0.0
+    while (
+        start_error.code == "agent_pane_busy"
+        and (time.monotonic() - start_time) < busy_timeout
+        and elapsed_sleep < busy_timeout
+    ):
+        remaining = busy_timeout - (time.monotonic() - start_time)
+        sleep_time = min(busy_interval, remaining) if busy_interval > 0 else 0.0
+        time.sleep(sleep_time)
+        step = busy_interval if busy_interval > 0 else 1.0
+        elapsed_sleep += step
+        try:
+            terminal.start_agent(pane, name=name, kind=kind, argv=argv)
+            return None
+        except terminal.TerminalError as error:
+            start_error = error
+    return start_error
 
 
 CODEX_INPUT_BOX_LINE = re.compile(r"^›\s+\S")
@@ -3386,14 +3262,8 @@ def close_codex_hooks_review(name: str, pane: str, pane_text: str | None) -> str
         if find_codex_hooks_review(text) is None:
             return None
         try:
-            keys_proc = subprocess.run(
-                ["herdr", "agent", "send-keys", name, "esc"],
-                text=True,
-                capture_output=True,
-            )
-        except OSError:
-            return "esc did not close the dialog"
-        if keys_proc.returncode != 0:
+            terminal.press(name, "esc")
+        except terminal.TerminalError:
             return "esc did not close the dialog"
         deadline = time.monotonic() + codex_hooks_seconds(
             CODEX_HOOKS_CLOSE_ENV, CODEX_HOOKS_CLOSE_SECONDS
@@ -3408,19 +3278,12 @@ def close_codex_hooks_review(name: str, pane: str, pane_text: str | None) -> str
     return "esc did not close the dialog"
 
 
-def resend_codex_prompt(
-    name: str, pane: str, prompt: str, prompt_cmd: list[str], wait_cmd: list[str]
-) -> str | None:
+def resend_codex_prompt(name: str, pane: str, prompt: str) -> str | None:
     """Send the prompt again after the dialog closed; confirm it reached the screen."""
     rejected = "prompt not accepted after closing the dialog"
     try:
-        prompt_proc = subprocess.run(prompt_cmd, text=True, capture_output=True)
-        if prompt_proc.returncode != 0:
-            return rejected
-        wait_proc = subprocess.run(wait_cmd, text=True, capture_output=True)
-    except OSError:
-        return rejected
-    if wait_proc.returncode != 0:
+        terminal.send(name, prompt, confirm=True, timeout=60)
+    except terminal.TerminalError:
         return rejected
     recent = read_pane_text(pane, source="recent")
     if recent is None or find_codex_hooks_review(recent) is not None:
@@ -3432,9 +3295,7 @@ def resend_codex_prompt(
 
 
 def fail_codex_hooks(pane: str, created_tab_info: dict[str, str] | None, reason: str) -> int:
-    close_worker_pane(pane)
-    if created_tab_info:
-        close_created_tab(created_tab_info["tab_id"])
+    _close_terminal(pane, whole_group=bool(created_tab_info))
     print(f"failed: codex hooks need review; {reason}")
     return 4
 
@@ -4166,7 +4027,6 @@ def _dispatch_worker_impl(
 
     name = ""
     pane = ""
-    workspace_id = ""
     queued_note = ""
     if getattr(options, "new_tab", False):
         if not options.prefix or not options.cwd:
@@ -4186,7 +4046,7 @@ def _dispatch_worker_impl(
         waited, queued_note = capacity_gate(options, table, role, name)
         if waited is not None:
             return waited
-        code, workspace_id, err = check_tab_availability(name)
+        code, _, err = check_tab_availability(name)
         if code != 0:
             print(f"failed: {err}")
             return code
@@ -4562,17 +4422,16 @@ def _dispatch_worker_impl(
     prompt = options.prompt
     created_tab_info: dict[str, str] | None = None
     if getattr(options, "new_tab", False):
-        code, info, err = create_herdr_tab(
-            workspace_id, options.cwd, name, getattr(options, "coord_dir", None)
-        )
-        if code != 0:
+        try:
+            info = open_tab(name, options.cwd, getattr(options, "coord_dir", None))
+        except (PrivacyGuardError, terminal.TerminalError) as error:
             if lock:
                 release_pool_lock(pool_script, lock)
                 lock = None
-            print(f"failed: {err}")
-            return code
-        pane = info["pane_id"]
-        created_tab_info = info
+            print(f"failed: {error}")
+            return 4
+        pane = info.ref
+        created_tab_info = {"tab_id": info.group, "pane_id": info.ref}
 
     # #2387: a static agy that times out on its quota screen is recorded, stopped,
     # and replaced by the next candidate in the same pane under the same name.
@@ -4591,8 +4450,7 @@ def _dispatch_worker_impl(
                     release_pool_lock(pool_script, lock)
                     lock = None
                 if created_tab_info:
-                    close_worker_pane(pane)
-                    close_created_tab(created_tab_info["tab_id"])
+                    _close_terminal(pane, whole_group=True)
                 print(f"failed: {launcher_error}")
                 return 4
 
@@ -4600,54 +4458,15 @@ def _dispatch_worker_impl(
         launch_args = list(args)
         if resume_id and kind == "claude":
             launch_args.extend(["--resume", resume_id])
-        start_cmd = ["herdr", "agent", "start", name, "--pane", pane, "--kind", kind, "--", *launch_args]
-        try:
-            start_proc = subprocess.run(start_cmd, text=True, capture_output=True)
-        except OSError as error:
-            if lock:
-                release_pool_lock(pool_script, lock)
-                lock = None
-            if created_tab_info:
-                close_worker_pane(pane)
-                close_created_tab(created_tab_info["tab_id"])
-            print(f"failed: {error}")
-            return 4
+        start_error = _start_agent_with_busy_retry(
+            pane, name=name, kind=kind, argv=launch_args
+        )
 
-        if start_proc.returncode != 0 and is_agent_pane_busy(start_proc):
-            busy_timeout = pane_busy_seconds(
-                PANE_BUSY_TIMEOUT_ENV, PANE_BUSY_TIMEOUT_SECONDS
-            )
-            busy_interval = pane_busy_seconds(
-                PANE_BUSY_INTERVAL_ENV, PANE_BUSY_POLL_INTERVAL
-            )
-            start_time = time.monotonic()
-            elapsed_sleep = 0.0
-            while (
-                start_proc.returncode != 0
-                and is_agent_pane_busy(start_proc)
-                and (time.monotonic() - start_time) < busy_timeout
-                and elapsed_sleep < busy_timeout
-            ):
-                remaining = busy_timeout - (time.monotonic() - start_time)
-                sleep_time = min(busy_interval, remaining) if busy_interval > 0 else 0.0
-                time.sleep(sleep_time)
-                step = busy_interval if busy_interval > 0 else 1.0
-                elapsed_sleep += step
-                try:
-                    start_proc = subprocess.run(start_cmd, text=True, capture_output=True)
-                except OSError as error:
-                    start_proc = subprocess.CompletedProcess(start_cmd, 1, "", str(error))
-                    break
-
-        if start_proc.returncode != 0:
-            start_detail = (
-                start_proc.stderr.strip()
-                or start_proc.stdout.strip()
-                or f"exit code {start_proc.returncode}"
-            )
+        if start_error is not None:
+            start_detail = _format_terminal_error(start_error)
             dialog_text = ""
             if (
-                "timeout" in start_detail
+                (start_error.code == "timeout" or start_error.kind == "timeout")
                 and kind == "agy"
                 and not pinned_agent
                 and account == "none"
@@ -4684,8 +4503,7 @@ def _dispatch_worker_impl(
                                 print(f"warn: 没法核对 agy 模型名（{warn_reason}）", file=sys.stderr)
                             elif not allowed:
                                 if created_tab_info:
-                                    close_worker_pane(pane)
-                                    close_created_tab(created_tab_info["tab_id"])
+                                    _close_terminal(pane, whole_group=True)
                                 detail = (
                                     f"agy 没有模型 {next_model}；agy models 列出："
                                     f"{', '.join(listed_models)}"
@@ -4696,7 +4514,7 @@ def _dispatch_worker_impl(
                                 )
                                 return 4
                         continue
-            if "agent_not_ready" in start_detail:
+            if start_error.code == "agent_not_ready":
                 pane_text = read_pane_text(pane)
                 settings_detail = (
                     find_settings_warning(pane_text) if pane_text is not None else None
@@ -4706,8 +4524,7 @@ def _dispatch_worker_impl(
                         release_pool_lock(pool_script, lock)
                         lock = None
                     if created_tab_info:
-                        close_worker_pane(pane)
-                        close_created_tab(created_tab_info["tab_id"])
+                        _close_terminal(pane, whole_group=True)
                     print(f"failed: settings-warning {settings_detail}")
                     return 4
                 ready, dialog_text, wait_detail = answer_startup_dialogs(
@@ -4716,25 +4533,25 @@ def _dispatch_worker_impl(
                     pane_text,
                     getattr(options, "cwd", None),
                     args,
-                    start_cmd,
+                    kind,
+                    launch_args,
                 )
                 if ready:
                     # Herdr keeps the name after agent_not_ready, so waiting on the
                     # agent that is up replaces starting it again.
-                    start_proc = subprocess.CompletedProcess(start_cmd, 0, "", "")
+                    start_error = None
                 else:
                     # #1004: the dialog, not the wait, explains the failure; keep the
                     # agent_not_ready code so the relay still recognises the failure.
                     start_detail = "agent_not_ready"
                     if wait_detail:
                         start_detail = f"{start_detail} {wait_detail}"
-            if start_proc.returncode != 0:
+            if start_error is not None:
                 if lock:
                     release_pool_lock(pool_script, lock)
                     lock = None
                 if created_tab_info:
-                    close_worker_pane(pane)
-                    close_created_tab(created_tab_info["tab_id"])
+                    _close_terminal(pane, whole_group=True)
                 if dialog_text:
                     dialog_line = re.sub(r"\s+", " ", dialog_text).strip()
                     start_detail = f"{start_detail} {dialog_line}".rstrip()
@@ -4754,27 +4571,16 @@ def _dispatch_worker_impl(
             if reason is not None:
                 return fail_codex_hooks(pane, created_tab_info, reason)
 
-    prompt_cmd = ["herdr", "agent", "prompt", name, prompt]
     try:
-        prompt_proc = subprocess.run(prompt_cmd, text=True, capture_output=True)
-    except OSError as error:
+        terminal.send(name, prompt)
+    except terminal.TerminalError as error:
         print(f"failed: {error}")
         return 4
 
-    if prompt_proc.returncode != 0:
-        detail = prompt_proc.stderr.strip() or prompt_proc.stdout.strip() or f"exit code {prompt_proc.returncode}"
-        print(f"failed: {detail}")
-        return 4
-
-    wait_cmd = ["herdr", "agent", "wait", name, "--until", "working", "--timeout", "60000"]
-    try:
-        wait_proc = subprocess.run(wait_cmd, text=True, capture_output=True)
-    except OSError as error:
-        print(f"failed: {error}")
-        return 4
+    working = _wait_status_is(name, "working", timeout=60)
 
     codex_resent = False
-    if wait_proc.returncode != 0 and kind == "codex":
+    if not working and kind == "codex":
         # The retry below would type the prompt onto the dialog; close it first.
         retry_text = read_pane_text(pane)
         if find_codex_hooks_review(retry_text) is not None:
@@ -4782,46 +4588,24 @@ def _dispatch_worker_impl(
             codex_resent = True
             reason = close_codex_hooks_review(name, pane, retry_text)
             if reason is None:
-                reason = resend_codex_prompt(name, pane, prompt, prompt_cmd, wait_cmd)
+                reason = resend_codex_prompt(name, pane, prompt)
             if reason is not None:
                 return fail_codex_hooks(pane, created_tab_info, reason)
-            wait_proc = subprocess.CompletedProcess(wait_cmd, 0)
+            working = True
 
-    if wait_proc.returncode != 0:
+    if not working:
         try:
-            prompt_proc = subprocess.run(prompt_cmd, text=True, capture_output=True)
-        except OSError as error:
+            terminal.send(name, prompt)
+        except terminal.TerminalError as error:
             print(f"failed: {error}")
             return 4
 
-        if prompt_proc.returncode != 0:
-            detail = prompt_proc.stderr.strip() or prompt_proc.stdout.strip() or f"exit code {prompt_proc.returncode}"
-            print(f"failed: {detail}")
-            return 4
-
-        try:
-            wait_proc = subprocess.run(wait_cmd, text=True, capture_output=True)
-        except OSError as error:
-            print(f"failed: {error}")
-            return 4
-
-        if wait_proc.returncode != 0:
+        if not _wait_status_is(name, "working", timeout=60):
             print("failed: not working")
             return 4
 
-    wait_done_cmd = [
-        "herdr", "agent", "wait", name, "--until", "done", "--timeout", "15000"
-    ]
     while True:
-        try:
-            wait_done_proc = subprocess.run(
-                wait_done_cmd, text=True, capture_output=True
-            )
-        except OSError as error:
-            print(f"failed: {error}")
-            return 4
-
-        worker_ended_early = (wait_done_proc.returncode == 0)
+        worker_ended_early = _wait_status_is(name, "done", timeout=15)
 
         pane_text = None
         if worker_ended_early or kind in ("agy", "codex"):
@@ -4835,7 +4619,7 @@ def _dispatch_worker_impl(
         options.codex_hooks_seen = True
         reason = close_codex_hooks_review(name, pane, pane_text)
         if reason is None:
-            reason = resend_codex_prompt(name, pane, prompt, prompt_cmd, wait_cmd)
+            reason = resend_codex_prompt(name, pane, prompt)
         if reason is not None:
             return fail_codex_hooks(pane, created_tab_info, reason)
 
@@ -5194,6 +4978,15 @@ def command_set(options: argparse.Namespace) -> int:
         return 0
 
 
+def can_reset_role(
+    role: str, base_roles: dict[str, Any], local_roles: Any
+) -> bool:
+    """Whether `role` can be targeted by a reset (present in default or local roles)."""
+    return role in base_roles or (
+        isinstance(local_roles, dict) and role in local_roles
+    )
+
+
 def command_reset(options: argparse.Namespace) -> int:
     local_path = get_local_table_path()
     with local_table_write_lock(getattr(options, "expect_sha256", None)):
@@ -5203,10 +4996,12 @@ def command_reset(options: argparse.Namespace) -> int:
             return 0
 
         base_table, _ = read_valid_base_table(options.table)
-        if options.role not in base_table.get("roles", {}):
+        local_data = read_editable_local(local_path)
+        if not can_reset_role(
+            options.role, base_table.get("roles", {}), local_data.get("roles")
+        ):
             print(f"unknown role {options.role!r}", file=sys.stderr)
             return 2
-        local_data = read_editable_local(local_path)
         reset_role_override(local_data, options.role)
         validate_merged_candidate(base_table, local_data, options.table)
         save_and_snapshot_local(local_path, local_data, options.command_text)
@@ -5218,7 +5013,11 @@ APPLY_MAX_CHANGES = 40
 APPLY_FIELD_KEYS = ("agent", "model", "effort", "fallback")
 
 
-def parse_apply_changes(text: str, roles: dict[str, Any]) -> list[dict[str, Any]] | str:
+def parse_apply_changes(
+    text: str,
+    roles: dict[str, Any],
+    local_roles: Any = None,
+) -> list[dict[str, Any]] | str:
     """The --changes JSON array checked item by item; a string is the reason to refuse the batch."""
     try:
         changes = json.loads(text)
@@ -5235,12 +5034,16 @@ def parse_apply_changes(text: str, roles: dict[str, Any]) -> list[dict[str, Any]
         role = item.get("role")
         if not isinstance(role, str) or not role:
             return f"{where}: needs a role"
-        if role not in roles:
+        is_reset = item.get("reset") is True and set(item) == {"role", "reset"}
+        allowed = (
+            can_reset_role(role, roles, local_roles) if is_reset else role in roles
+        )
+        if not allowed:
             return f"{where}: unknown role {role!r}"
         if role == "relay":
             return f"{where}: role 'relay' is a process and takes no agent"
         if "reset" in item:
-            if item["reset"] is not True or set(item) != {"role", "reset"}:
+            if not is_reset:
                 return f'{where}: a reset item is exactly {{"role": ..., "reset": true}}'
             continue
         extra = sorted(set(item) - {"role", "risk", *APPLY_FIELD_KEYS})
@@ -5281,14 +5084,17 @@ def command_apply(options: argparse.Namespace) -> int:
     """Several role changes as one write: one lock, one hash check, one validation, one history record."""
     base_table, _ = read_valid_base_table(options.table)
     agents = base_table.get("agents", {})
-    changes = parse_apply_changes(options.changes, base_table.get("roles", {}))
-    if isinstance(changes, str):
-        print(f"apply: {changes}", file=sys.stderr)
-        return 2
-
     local_path = get_local_table_path()
     with local_table_write_lock(options.expect_sha256):
         local_data = read_editable_local(local_path)
+        changes = parse_apply_changes(
+            options.changes,
+            base_table.get("roles", {}),
+            local_data.get("roles"),
+        )
+        if isinstance(changes, str):
+            print(f"apply: {changes}", file=sys.stderr)
+            return 2
         for item in changes:
             if item.get("reset"):
                 reset_role_override(local_data, item["role"])
@@ -6061,7 +5867,6 @@ WORKER_WAITING_ROLES: dict[str, tuple[str, ...]] = {
     "waiting_fixer": ("fixer", "implement"),
     "waiting_merge_main": ("merge-main",),
 }
-WORKER_PROMPT_TIMEOUT_SECONDS = 30
 
 
 def _wake_stamp_key(stamp: str) -> tuple[datetime, str]:
@@ -6130,23 +5935,10 @@ def prompt_blocked_worker_after_restart(
         print(f"worker-not-prompted: {worker_name} 不是本接力派的工人")
         return
     try:
-        proc = subprocess.run(
-            ["herdr", "agent", "prompt", worker_name, BLOCKED_RULING_PROMPT],
-            text=True,
-            capture_output=True,
-            timeout=WORKER_PROMPT_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        reason = " ".join(str(error).split()) or error.__class__.__name__
+        terminal.send(worker_name, BLOCKED_RULING_PROMPT)
+    except terminal.TerminalError as err:
+        reason = " ".join(str(err).split()) or err.__class__.__name__
         print(f"worker-not-prompted: {worker_name} {reason}")
-        return
-    if proc.returncode != 0:
-        detail = (
-            " ".join((proc.stderr or "").split())
-            or " ".join((proc.stdout or "").split())
-            or f"exit code {proc.returncode}"
-        )
-        print(f"worker-not-prompted: {worker_name} {detail}")
 
 
 def command_relay_restart(options: argparse.Namespace) -> int:
@@ -6202,8 +5994,7 @@ def command_relay_restart(options: argparse.Namespace) -> int:
         print("failed: no launch args")
         return 4
 
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
-    if not workspace_id:
+    if terminal.current_place() is None:
         print("failed: missing HERDR_WORKSPACE_ID")
         return 4
     repo_argument = launch_argument_value(launch_args, "--repo")
@@ -6215,26 +6006,15 @@ def command_relay_restart(options: argparse.Namespace) -> int:
         return 4
     name = relay_tab_name(options.prefix, options.issue)
     try:
-        existing = find_tab_in_workspace(name, workspace_id)
-    except (OSError, RuntimeError) as error:
+        existing = next(
+            (term for term in terminal.list_terms(here=True) if term.group_name == name),
+            None,
+        )
+        if existing is not None:
+            terminal.close(existing.ref, whole_group=True)
+    except terminal.TerminalError as error:
         print(f"failed: {error}")
         return 4
-    if existing:
-        tab_id = str(existing.get("tab_id") or existing.get("id") or "")
-        if tab_id:
-            proc = subprocess.run(
-                ["herdr", "tab", "close", tab_id],
-                text=True,
-                capture_output=True,
-            )
-            if proc.returncode != 0:
-                detail = (
-                    proc.stderr.strip()
-                    or proc.stdout.strip()
-                    or f"exit code {proc.returncode}"
-                )
-                print(f"failed: {detail}")
-                return 4
 
     if forget_names:
         try:

@@ -51,6 +51,11 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base.procs import SHELL_NAMES, is_worker_process  # noqa: E402
+from orc.base.projects import coord_dir_for, split_worktree_path, workspace_repos  # noqa: E402
+from orc.base import github, terminal  # noqa: E402
+from orc.base.procs import process_info_dict  # noqa: E402
 import owed  # noqa: E402
 
 GH_TIMEOUT_SECONDS = 60
@@ -170,6 +175,7 @@ class Decision:
     issue_evidence: str | None = None
 
 
+# 收不带 "gh" 的参数列表与 cwd，返回 subprocess.CompletedProcess[str]。
 Gh = Callable[..., "subprocess.CompletedProcess[str]"]
 
 _lock = threading.Lock()
@@ -350,7 +356,7 @@ def _judge(
             return Verdict(False, "relay-pending", (), "relay")
 
     # Rule 2: without a relay file (or under --self exemption), the issue and its issue-<n> PRs decide.
-    issue_res = _call(run, ["gh", "issue", "view", issue, "--json", "state,url"], repo)
+    issue_res = _call(run, ["issue", "view", issue, "--json", "state,url"], repo)
     if issue_res is None:
         return Verdict(None, "issue-state-unavailable", (), "unknown")
     if issue_res.returncode != 0:
@@ -377,7 +383,7 @@ def _judge(
     if not prs and is_self and relay_data:
         pr_num = relay_data.get("pr")
         if pr_num and not isinstance(pr_num, bool):
-            pr_res = _call(run, ["gh", "pr", "view", str(pr_num), "--json", "state,mergedAt,headRefOid"], repo)
+            pr_res = _call(run, ["pr", "view", str(pr_num), "--json", "state,mergedAt,headRefOid"], repo)
             if pr_res is not None and pr_res.returncode == 0:
                 item = _json_object(pr_res.stdout)
                 if item:
@@ -397,7 +403,7 @@ def _judge(
 
 
 def _judge_pr_number(number: str, repo: Path, run: Gh) -> Verdict:
-    res = _call(run, ["gh", "pr", "view", number, "--json", "state,mergedAt,headRefOid"], repo)
+    res = _call(run, ["pr", "view", number, "--json", "state,mergedAt,headRefOid"], repo)
     if res is None:
         return Verdict(None, "pr-state-unavailable", (), "unknown")
     if res.returncode != 0:
@@ -428,7 +434,7 @@ def _relay_heads(issue: str, repo: Path, data: dict, run: Gh) -> list[str] | Non
             return heads
     pr = data.get("pr")
     if isinstance(pr, (int, str)) and not isinstance(pr, bool) and str(pr).isdigit():
-        res = _call(run, ["gh", "pr", "view", str(pr), "--json", "state,mergedAt,headRefOid"], repo)
+        res = _call(run, ["pr", "view", str(pr), "--json", "state,mergedAt,headRefOid"], repo)
         if res is not None and res.returncode == 0:
             item = _json_object(res.stdout)
             if item is not None and _is_merged(item):
@@ -444,7 +450,7 @@ def _relay_heads(issue: str, repo: Path, data: dict, run: Gh) -> list[str] | Non
 def _query_branch_prs(issue: str, repo: Path, run: Gh) -> list[dict] | None:
     res = _call(
         run,
-        ["gh", "pr", "list", "--head", f"issue-{issue}", "--state", "all", "--json", "state,mergedAt,headRefOid"],
+        ["pr", "list", "--head", f"issue-{issue}", "--state", "all", "--json", "state,mergedAt,headRefOid"],
         repo,
     )
     if res is None or res.returncode != 0:
@@ -515,19 +521,13 @@ def _pid_alive(pid: int) -> bool:
 def _call(run: Gh, argv: list[str], repo: Path) -> subprocess.CompletedProcess | None:
     try:
         return run(argv, cwd=repo)
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    except (OSError, subprocess.TimeoutExpired, ValueError, github.GitHubError):
         return None
 
 
 def _run_gh(argv: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        argv,
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        timeout=GH_TIMEOUT_SECONDS,
-        check=False,
-    )
+    res = github.call(argv, cwd=cwd, timeout=GH_TIMEOUT_SECONDS)
+    return subprocess.CompletedProcess(["gh"] + list(res.argv), res.returncode, res.stdout, res.stderr)
 
 
 def _resolved(path: Path) -> str:
@@ -1342,22 +1342,10 @@ def _target_ref(path: Path, target: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# #824: the shared pane helpers. cleanup.py and audit.py read these from here.
+# #824: the shared pane helpers. SHELL_NAMES and the worker process helpers
+# now live in orc/base/procs.py and are re-exported at the top of this file;
+# cleanup.py and audit.py still read them and the regexes below from here.
 # ---------------------------------------------------------------------------
-
-SHELL_NAMES = frozenset({
-    "bash",
-    "zsh",
-    "sh",
-    "fish",
-    "-zsh",
-    "-bash",
-    "-sh",
-    "csh",
-    "tcsh",
-})
-
-CHARTER_PREFIX_RE = re.compile(r"^Worker prefix:\s*([a-z][a-z0-9]*)\b", re.MULTILINE)
 
 LABEL_NAME_RE = re.compile(r"^([a-z][a-z0-9]*)-[a-z0-9]*[0-9][a-z0-9]*$")
 
@@ -1365,104 +1353,10 @@ TERMINAL_PREFIX_RE = re.compile(r"^([a-z][a-z0-9]*)-")
 
 FAST_LANE_TAB_RE = re.compile(r"^([a-z][a-z0-9]*)-xfast$")
 
-def find_repo(path: Path) -> Path | None:
-    current = path if path.is_dir() else path.parent
-    for candidate in (current, *current.parents):
-        marker = candidate / ".git"
-        if marker.is_dir():
-            return candidate
-        if not marker.is_file():
-            continue
-        main = find_main_checkout(candidate)
-        if main is not None and (main / ".git").exists():
-            return main
-        project, _ = split_worktree_path(candidate)
-        if project is not None:
-            return project
-    return None
-
-def split_worktree_path(cwd: Path) -> tuple[Path | None, str]:
-    """Return the project checkout and workspace from a worktree path."""
-    parts = cwd.parts
-    for index, part in enumerate(parts):
-        if part == ".claude" and index + 2 < len(parts) and parts[index + 1] == "worktrees":
-            return Path(*parts[:index]), parts[index + 2]
-        if part.endswith("-wt") and index + 1 < len(parts):
-            project = Path(*parts[:index]) / part[:-3]
-            return project, parts[index + 1]
-    return None, "unknown"
-
-def find_main_checkout(worktree: Path) -> Path | None:
-    git_marker = worktree / ".git"
-    if git_marker.is_dir():
-        return worktree
-    if not git_marker.is_file():
-        return None
-    try:
-        content = git_marker.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not content.startswith("gitdir:"):
-        project, _ = split_worktree_path(worktree)
-        return project or worktree
-    git_dir = Path(content.split(":", 1)[1].strip())
-    if not git_dir.is_absolute():
-        git_dir = (worktree / git_dir).resolve()
-    try:
-        common = (git_dir / "commondir").read_text(encoding="utf-8").strip()
-        common_path = Path(common)
-        if not common_path.is_absolute():
-            common_path = (git_dir / common_path).resolve()
-        return common_path.parent
-    except OSError:
-        if git_dir.parent.name == "worktrees":
-            return git_dir.parent.parent.parent
-    return None
-
-def coord_dir_for(repo: Path) -> Path:
-    claude = repo / ".claude" / "coord"
-    if claude.is_dir():
-        return claude
-    return repo / ".scratch" / "coord"
-
-def workspace_repos(cwd: Path) -> list[Path]:
-    """The repo that contains cwd plus its sibling checkouts, where lead charters live."""
-    repo = find_repo(cwd)
-    if repo is None:
-        return []
-    try:
-        siblings = sorted(repo.parent.iterdir())
-    except OSError:
-        siblings = []
-    repos = [repo]
-    repos.extend(item for item in siblings if item != repo and (item / ".git").is_dir())
-    return repos
-
-def charter_prefixes(repos: list[Path]) -> dict[str, Path]:
-    """Map each worker prefix a lead charter names to its repo; a prefix claimed twice is not guessed."""
-    claims: dict[str, set[Path]] = {}
-    for repo in repos:
-        prefix = charter_prefix(repo)
-        if prefix is not None:
-            claims.setdefault(prefix, set()).add(repo)
-    return {
-        prefix: next(iter(owners))
-        for prefix, owners in claims.items()
-        if len(owners) == 1
-    }
-
-def charter_prefix(repo: Path) -> str | None:
-    try:
-        text = (coord_dir_for(repo) / "lead.md").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    match = CHARTER_PREFIX_RE.search(text)
-    return match.group(1) if match else None
-
 def lead_pane_ids(repos: list[Path]) -> set[str]:
     """Lead panes recorded in seat files, plus the caller's own pane."""
     found: set[str] = set()
-    caller = os.environ.get("HERDR_PANE_ID", "").strip()
+    caller = (terminal.current_ref() or "").strip()
     if caller:
         found.add(caller)
     for repo in repos:
@@ -1928,7 +1822,7 @@ def issue_comments(issue: str, repo: Path, gh: Gh | None = None) -> list[dict] |
 
 
 def _query_comments(issue: str, repo: Path, run: Gh) -> list[dict] | None:
-    res = _call(run, ["gh", "issue", "view", issue, "--json", "comments"], repo)
+    res = _call(run, ["issue", "view", issue, "--json", "comments"], repo)
     if res is None or res.returncode != 0:
         return None
     data = _json_object(res.stdout)
@@ -1966,7 +1860,7 @@ def pane_started_at(pane_id: str) -> datetime | None:
     every agent after a Herdr restart) starts later than its conclusion; rule 6a
     then goes by a reading a restart does not move (#2391, _steady_started_at).
     """
-    pinfo = _herdr_process_info(pane_id)
+    pinfo = pane_process_info(pane_id)
     if pinfo is None:
         return None
     pid = next((_pid(proc.get("pid")) for proc in non_shell_foreground(pinfo) if _pid(proc.get("pid")) is not None), None)
@@ -1977,30 +1871,15 @@ def pane_started_at(pane_id: str) -> datetime | None:
     return pid_started_at(pid)
 
 
-def _herdr_process_info(pane_id: str) -> dict | None:
-    return pane_round_memo(("info", pane_id), lambda: _read_herdr_process_info(pane_id))
+def pane_process_info(pane_id: str) -> dict | None:
+    return pane_round_memo(("info", pane_id), lambda: read_pane_process_info(pane_id))
 
 
-def _read_herdr_process_info(pane_id: str) -> dict | None:
+def read_pane_process_info(pane_id: str) -> dict | None:
     try:
-        res = subprocess.run(
-            ["herdr", "pane", "process-info", "--pane", pane_id],
-            capture_output=True,
-            text=True,
-            timeout=PANE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        return process_info_dict(terminal.processes(pane_id))
+    except terminal.TerminalError:
         return None
-    if res.returncode != 0:
-        return None
-    data = _json_object(res.stdout)
-    if data is None:
-        return None
-    result = data.get("result")
-    if isinstance(result, dict):
-        data = result.get("process_info", result)
-    return data if isinstance(data, dict) else None
 
 
 def _conclusion_delivered(
@@ -2094,29 +1973,7 @@ def _herdr_agent_session(agent_name: str) -> str | None:
 
 
 def _read_herdr_agent_session(agent_name: str) -> str | None:
-    try:
-        res = subprocess.run(
-            ["herdr", "agent", "get", agent_name],
-            capture_output=True,
-            text=True,
-            timeout=PANE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if res.returncode != 0:
-        return None
-    data = _json_object(res.stdout)
-    if data is None:
-        return None
-    result = data.get("result")
-    agent = (result if isinstance(result, dict) else data).get("agent")
-    if not isinstance(agent, dict):
-        return None
-    session = agent.get("agent_session")
-    if isinstance(session, dict):
-        session = session.get("value")
-    return str(session).strip() if isinstance(session, str) and session.strip() else None
+    return owed.herdr_agent_session(agent_name)
 
 
 def _dispatched_at(agent_name: str, issue: str, coord_dir: Path | None) -> datetime | None:
@@ -2179,35 +2036,6 @@ DATABASE_CONTAINER_RE = re.compile(
     re.IGNORECASE,
 )
 
-WORKER_PROCESS_NAMES = frozenset({
-    "python",
-    "node",
-    "npm",
-    "npx",
-    "pnpm",
-    "bun",
-    "deno",
-    "vite",
-    "workerd",
-    "wrangler",
-    "esbuild",
-    "sh",
-    "bash",
-    "zsh",
-    "tail",
-    "sleep",
-    "grep",
-    "ugrep",
-    "egrep",
-    "fgrep",
-    "playwright",
-    "chrome",
-    "chromium",
-    "google-chrome",
-    "chrome-headless-shell",
-    "headless_shell",
-})
-
 
 def command_name(command_line: str) -> str:
     """Return the executable name from a process command line."""
@@ -2218,48 +2046,6 @@ def command_name(command_line: str) -> str:
     if not parts:
         return ""
     return Path(parts[0]).name.lower()
-
-
-def worker_name(command_line: str) -> str:
-    """Return the worker executable name, including paths with spaces."""
-    try:
-        parts = shlex.split(command_line)
-    except ValueError:
-        parts = command_line.split()
-    if not parts:
-        return ""
-    executable = parts[0].strip("\"'")
-    name = Path(executable).name.lower()
-    if is_worker_name(name):
-        return name
-    if not executable.startswith("/"):
-        return ""
-
-    # A macOS app executable path can contain spaces. Extend only through
-    # that leading path, never through later arguments.
-    candidate = executable
-    for part in parts[1:]:
-        if part.startswith(("/", "-")):
-            break
-        candidate = f"{candidate} {part}"
-        if ".app/Contents/MacOS/" not in candidate:
-            continue
-        name = Path(candidate).name.lower()
-        if is_worker_name(name):
-            return name
-    return ""
-
-
-def is_worker_name(name: str) -> bool:
-    return bool(name) and (
-        name in WORKER_PROCESS_NAMES
-        or name.startswith(("python", "chrome", "chromium"))
-        or name.startswith("google chrome")
-    )
-
-
-def is_worker_process(command_line: str) -> bool:
-    return bool(worker_name(command_line))
 
 
 def is_pane_shell(command_line: str) -> bool:

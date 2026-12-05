@@ -121,6 +121,14 @@ custom launch commands or manage account locks manually.
 - If output has `notice: codex-hooks-need-review` (after `started:` or
   `failed:`), tell the Owner that Codex has hooks waiting for
   the Owner's trust; the lead and the worker never trust hooks for the Owner. A relay-dispatched worker's line is in the relay log.
+- 启动时目录信任框（`Yes, I trust this folder`）：`roles.py dispatch` 只在工作
+  目录是某个 git 仓库的主检出或已登记的工作树时才回答。遇到 Claude Code 的排
+  法（`No, exit` 紧挨在 `Yes, I trust this folder` 上面）时，按光标记号处理：
+  光标在 `No, exit` 上先按 ↓ 再回车，光标已在 `Yes, I trust this folder` 上
+  只按回车；答了以后 Claude Code 会记住这个目录是信任的。看不出光标、工作目录
+  不是主检出或工作树时，一个键都不按，按原样报 `failed:` 并把对话框原文带上；
+  不要手工代答，先看对话框原文。其余排法（如 `Yes, I trust this folder` 在上
+  的 `agy` 框）只按回车。
 - 启动时 Claude Code 对传进去的 `--add-dir` 目录单独问一次信任（标题
   `Adding a new directory:`、目录、`Is this a directory you created or one you
   trust?`、选项 `No, exit` / `Yes, add it`）。`roles.py dispatch` 只在这个目录正是
@@ -511,7 +519,8 @@ and `herdr pane run` remains available when needed; use the
   once the implementer has started, and closes finished `review` tabs after a
   verdict (retrying on later passes or after repair if `agent_status` is still
   `working` at verdict time), unless the worker belongs to the active role or
-  its worktree has uncommitted changes or unpushed commits. Before closing a
+  its worktree has uncommitted changes or unpushed commits (merge commits on a
+  detached HEAD do not count). Before closing a
   Claude worker tab, relay saves Herdr's `agent_session.value` in
   `workers.<role>.session_id`. When repair later hands test-only work back to a
   closed Claude `test-writer`, or when review enters round 2 on a closed round-1

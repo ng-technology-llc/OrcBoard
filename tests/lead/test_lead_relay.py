@@ -1,17 +1,18 @@
-"""外发拦截在异常情况下不放行（#3）：自动流程给工人开窗口（`relay.py:2705`）。
+"""接力给工人开窗口（`Relay.open_tab`）：拦截环境原样带进新窗口，开完拿到真的窗格和标签页编号（#3、#154）。
 
-`relay.py` 的 `load_guard_env` 调 `roles.privacy_guard_env`，接住它的拒绝后叫醒领队、不开窗口。
-这张单不改 `relay.py`，但 `privacy_guard_env` 多了「缺文件也拒绝」，这里要看到新的拒绝真的传到了。
+`relay.py` 的 `load_guard_env` 调 `roles.privacy_guard_env`，接住它的拒绝后叫醒领队、不开窗口（#3）。
+#154 起开窗口改调底座的 `terminal.launch`：要求拦截时 `LEAD_PRIVACY` 和以外壳目录打头的 `PATH` 原样带进新窗口；
+开窗口失败时叫醒的那一行不带环境的值；同一处已有同名的标签页时不再叠开一个。
 
 拦截目录经 `roles.SHIM_DIR` 注入（临时目录里的一份拷贝，`gh`、`git` 拷自检出里的 `skills/lead/scripts/shim/`）。
-接力对象是真的 `relay.Relay`，只有它跑命令的 `run_cmd` 换成桩（记下 `herdr tab create`）。
-标着「保持」的行今天就是通过的；其余的行今天不通过，等实现。
+接力对象是真的 `relay.Relay`，不换它的方法；它经底座起的 herdr 是 #55 的假 herdr，断言对着假 herdr 的结果写。
 
 文件后半是 #45：合入时转记工人交活留言里的 `测试问题：` 行，以及评审打回分类认到第 6 类。
 """
 
 import argparse
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -24,12 +25,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.support import fake_herdr, run
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "skills" / "lead" / "scripts"
 SHIM = SCRIPTS / "shim"
 
 sys.path.insert(0, str(SCRIPTS))
 import relay  # noqa: E402
+from orc.base import terminal  # noqa: E402
 
 # 钩子里 git 会设的变量；测试在钩子里跑时不能带给自己建的仓库（tools/check-fast.sh 第 11 行同一组）。
 GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR",
@@ -43,30 +47,52 @@ def names_file(name):
     return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
 
 
-def tab_env(cmd):
-    """`herdr tab create` 里用 --env 带给新窗口的变量。"""
-    env = {}
-    for index, word in enumerate(cmd[:-1]):
-        if word == "--env":
-            key, _, value = cmd[index + 1].partition("=")
-            env[key] = value
-    return env
-
-
 class WorkerTabTest(unittest.TestCase):
+    """接力给工人开窗口（`Relay.open_tab` 和 `_create_worker_tab`）：经 #55 的假 herdr 看结果（#154）。
+
+    一处 `w1`（名字 `proj`）里已有一个在干活的工人，另一处 `w2` 里有别的项目的工人；接力的窗口只开在 `w1`。
+    失败信息会进公开的检查日志：比 `PATH`、新窗口环境、叫醒的话的断言先算成真假或个数，配固定的说明文字。
+    """
+
     maxDiff = None
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
         self.made = 0
-        # 环境里和本机有关的都拿掉：已装的外壳目录、LEAD_*（含 LEAD_PRIVACY）、钩子带进来的 GIT_*。
+        self.repo = self.tmp / "storefront"
+        other = self.tmp / "other"
+        for directory in (self.repo, other):
+            directory.mkdir(parents=True)
+
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr" / "herdr-state.json")
+        fake_herdr.add_workspace(self.herdr, "w1", label="proj", cwd=self.repo)
+        fake_herdr.add_workspace(self.herdr, "w2", label="other", cwd=other)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label="orc-x7")
+        fake_herdr.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.repo)
+        fake_herdr.add_agent(self.herdr, "w1:p1", name="orc-x7", kind="claude", status="working")
+        fake_herdr.add_tab(self.herdr, "w2:t1", ws="w2", label="other-x3")
+        fake_herdr.add_pane(self.herdr, "w2:p1", tab="w2:t1", cwd=other)
+        fake_herdr.add_agent(self.herdr, "w2:p1", name="other-x3", kind="codex", status="idle")
+        fake_herdr.install_fake_herdr(self.herdr)
+
+        # 环境里和本机有关的都拿掉：已装的外壳目录、LEAD_*（含 LEAD_PRIVACY）、HERDR_*、钩子带进来的 GIT_*。
+        # PATH 换成 run 给子进程的那一串：接力按名字找 herdr，找到的必须是假的。
         env = {key: value for key, value in os.environ.items()
-               if key not in GIT_HOOK_VARS and not key.startswith("LEAD_")}
-        env["PATH"] = os.pathsep.join(["/usr/local/bin", "/usr/bin", "/bin"])
+               if key not in GIT_HOOK_VARS and not key.startswith(("LEAD_", "HERDR_"))}
+        env.update(run.fake_env())
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # 测试进程自己的 PATH，拆成一项一项（里面没有外壳目录）。
+        self.test_path = os.environ["PATH"].split(os.pathsep)
+        # 关标签页前清理脚本要读本机进程表：换成空表，不依赖本机的 ps，也不碰本机的进程。
+        table = mock.patch.object(relay.lead_cleanup, "get_process_table", return_value={})
+        table.start()
+        self.addCleanup(table.stop)
+
+    # ---- 摆东西
 
     def shim(self, drop=()):
         """临时目录里的一份拦截目录，`gh`、`git` 拷自检出；drop 里的不拷。"""
@@ -79,8 +105,14 @@ class WorkerTabTest(unittest.TestCase):
                 (directory / name).chmod(0o755)
         return directory
 
-    def relay_for_issue(self, issue):
-        """一个刚起步的接力：协调目录、仓库、工作树都在临时目录里；run_cmd 换成记账的桩。"""
+    def use_shim(self, shim):
+        """本条用例余下的部分，派工脚本认的外壳目录是 `shim`。"""
+        patcher = mock.patch.object(relay.lead_roles, "SHIM_DIR", shim)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def relay_for_issue(self, issue, settings=DISPATCH_SETTINGS):
+        """一个刚起步的接力：协调目录、仓库、工作树都在临时目录里，认的那一处是 `w1`。不换任何方法。"""
         self.made += 1
         base = self.tmp / f"relay{self.made}"
         repo = base / "storefront"
@@ -88,65 +120,211 @@ class WorkerTabTest(unittest.TestCase):
         worktrees = base / "worktrees"
         for directory in (repo, coord, worktrees / f"orc-x{issue}"):
             directory.mkdir(parents=True)
-        (coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+        (coord / "dispatch.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
         args = argparse.Namespace(
             issue=issue, prefix="orc", repo=repo, target="dev", worktree_root=worktrees, risk="high",
             impl_agent="", impl_account="", impl_model="", impl_effort="", pin=None, pick=None,
             start="test-writer", max_rounds=2, coord_dir=coord, workspace="w1", poll_interval=10.0,
             dispatch_max_retries=12,
         )
-        runner = relay.Relay(args)
-        commands = []
+        return relay.Relay(args), coord, worktrees / f"orc-x{issue}"
 
-        def run_cmd(cmd, *_args, **_kwargs):
-            commands.append([str(part) for part in cmd])
-            reply = {"result": {"tab": {"tab_id": "w1:t9"}, "root_pane": {"pane_id": "w1:p9"}}}
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(reply), "")
+    def guarded_path(self, shim):
+        """要求拦截时新窗口该收到的 PATH：外壳目录，加测试进程的 PATH 去掉外壳目录以后的整串。"""
+        return os.pathsep.join([str(shim), *[entry for entry in self.test_path if entry != str(shim)]])
 
-        runner.run_cmd = run_cmd
-        return runner, commands, coord, worktrees / f"orc-x{issue}"
+    # ---- 调接力
+
+    @staticmethod
+    def attempt(call, *args):
+        """调接力的方法：返回 (返回值, 退出时的 SystemExit 或 None, 标准输出)。"""
+        printed = io.StringIO()
+        result = stopped = None
+        with contextlib.redirect_stdout(printed):
+            try:
+                result = call(*args)
+            except SystemExit as error:
+                stopped = error
+        return result, stopped, printed.getvalue()
+
+    # ---- 读假 herdr
+
+    def tab_ids(self):
+        return {tab["tab_id"] for tab in fake_herdr.tabs(self.herdr)}
+
+    def panes_of(self, tab_id):
+        world = fake_herdr.load(self.herdr)["machines"][""]
+        return [pane for pane, entry in world["panes"].items() if entry["tab"] == tab_id]
+
+    def only_new_tab(self, before):
+        """比 before 多出来的唯一一个标签页和它唯一的窗格：(标签页, 窗格编号)。"""
+        added = [tab for tab in fake_herdr.tabs(self.herdr) if tab["tab_id"] not in before]
+        self.assertEqual(len(added), 1, f"应当恰好多出一个标签页，多出了 {len(added)} 个")
+        tab = added[0]
+        self.assertIn(tab["tab_id"], {t["tab_id"] for t in fake_herdr.tabs(self.herdr, ws="w1")},
+                      "新标签页不在接力认的那一处 w1")
+        panes = self.panes_of(tab["tab_id"])
+        self.assertEqual(len(panes), 1, f"新标签页里应当恰好一个窗格，有 {len(panes)} 个")
+        return tab, panes[0]
+
+    def closed_tabs(self):
+        return [record["tab"] for record in fake_herdr.closed(self.herdr) if record["what"] == "tab"]
+
+    def woke(self, printed):
+        return [line for line in printed.splitlines() if line.startswith("wake: error")]
+
+    # ---- 改写的三条（今天绿、改完也绿）
 
     def test_worker_tab_is_not_opened_when_a_shim_file_is_missing(self):
-        """验收：拦截目录缺文件时，自动流程给工人开窗口这一处也被拒。
-        不开窗口，叫醒领队（`wake: error …`，退出非 0），叫醒的话里有缺的文件名。"""
+        """拦截目录缺文件时不开窗口，叫醒领队；拦截目录完整时窗口带着拦截环境开在 w1。"""
         for issue, name in ((7, "gh"), (8, "git")):
             with self.subTest(拦截目录=f"缺 {name}"):
-                runner, commands, coord, worktree = self.relay_for_issue(issue)
+                runner, coord, worktree = self.relay_for_issue(issue)
                 shim = self.shim(drop=(name,))
-                printed = io.StringIO()
-                stopped = None
-                with mock.patch.object(relay.lead_roles, "SHIM_DIR", shim), contextlib.redirect_stdout(printed):
-                    try:
-                        runner.open_tab(f"orc-t{issue}", worktree)
-                    except SystemExit as error:
-                        stopped = error
-                opened = [cmd for cmd in commands if cmd[:3] == ["herdr", "tab", "create"]]
-                self.assertEqual(len(opened), 0, f"缺 {name}：拦截目录不起作用，工人的窗口不许开")
+                before = self.tab_ids()
+                with mock.patch.object(relay.lead_roles, "SHIM_DIR", shim):
+                    _, stopped, printed = self.attempt(runner.open_tab, f"orc-t{issue}", worktree)
+                shown = printed.replace(str(shim), "<拦截目录>")
+                self.assertEqual(self.tab_ids(), before, f"缺 {name}：拦截目录不起作用，工人的窗口不许开")
                 self.assertIsNotNone(stopped, f"缺 {name}：接力要停下来叫醒领队")
                 self.assertNotIn(stopped.code, (0, None))
-                woke = [line for line in printed.getvalue().splitlines() if line.startswith("wake: error")]
-                self.assertEqual(len(woke), 1, f"要有一行 wake: error；输出：{printed.getvalue()!r}")
-                self.assertRegex(woke[0].replace(str(shim), "<拦截目录>"), names_file(name),
-                                 f"叫醒的话里要有文件名 {name}")
+                woke = self.woke(shown)
+                self.assertEqual(len(woke), 1, f"要恰好一行 wake: error；输出：{shown!r}")
+                self.assertRegex(woke[0], names_file(name), f"叫醒的话里要有文件名 {name}")
                 state = json.loads((coord / f"relay-{issue}.json").read_text(encoding="utf-8"))
                 self.assertEqual(state.get("step"), "woken")
 
-        # 保持：拦截目录完整时窗口照开，带上 LEAD_PRIVACY，PATH 以拦截目录开头且只出现一次。
-        with self.subTest(拦截目录="完整（保持）"):
-            runner, commands, _coord, worktree = self.relay_for_issue(9)
+        with self.subTest(拦截目录="完整"):
+            runner, _coord, worktree = self.relay_for_issue(9)
             shim = self.shim()
-            already = os.pathsep.join(["/usr/local/bin", str(shim), "/usr/bin", "/bin"])
+            # 测试进程的 PATH 里已经夹着一份外壳目录（工人窗口里再起接力就是这样）：新窗口里它只能出现一次。
+            already = os.pathsep.join([self.test_path[0], str(shim), *self.test_path[1:]])
+            expected = os.pathsep.join([str(shim), *self.test_path])
+            before = self.tab_ids()
             with mock.patch.dict(os.environ, {"PATH": already}), \
                     mock.patch.object(relay.lead_roles, "SHIM_DIR", shim):
-                done = runner.open_tab("orc-t9", worktree)
-            self.assertEqual(done.returncode, 0)
-            opened = [cmd for cmd in commands if cmd[:3] == ["herdr", "tab", "create"]]
-            self.assertEqual(len(opened), 1)
-            self.assertEqual(tab_env(opened[0]), {
-                "LEAD_PRIVACY": "required",
-                "PATH": os.pathsep.join([str(shim), "/usr/local/bin", "/usr/bin", "/bin"]),
-            })
+                _, stopped, _printed = self.attempt(runner.open_tab, "orc-t9", worktree)
+            self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+            tab, pane = self.only_new_tab(before)
+            self.assertEqual((tab["label"], tab["cwd"]), ("orc-t9", str(worktree)))
+            env = fake_herdr.env_of(self.herdr, pane)
+            self.assertEqual(list(env), ["LEAD_PRIVACY", "PATH"], "新窗口的环境只能是 LEAD_PRIVACY、PATH 两项")
+            self.assertEqual(env["LEAD_PRIVACY"], "required")
+            self.assertTrue(env["PATH"] == expected,
+                            "新窗口的 PATH 不是外壳目录加测试进程 PATH 去掉外壳目录以后的整串")
+            self.assertEqual(env["PATH"].split(os.pathsep).count(str(shim)), 1, "外壳目录在新窗口的 PATH 里不止一次")
 
+    def test_off_opens_without_guard(self):
+        """项目不要求拦截（`dispatch.json` 是 `{}`）：新窗口照开，不带 LEAD_PRIVACY，也不带 PATH。"""
+        runner, _coord, worktree = self.relay_for_issue(8, settings={})
+        before = self.tab_ids()
+        _, stopped, _printed = self.attempt(runner.open_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "不要求拦截时接力不该停下")
+        _tab, pane = self.only_new_tab(before)
+        env = fake_herdr.env_of(self.herdr, pane)
+        self.assertFalse("LEAD_PRIVACY" in env, "不要求拦截时新窗口的环境里有 LEAD_PRIVACY")
+        self.assertFalse("PATH" in env, "不要求拦截时新窗口的环境里有 PATH")
+
+    # ---- 今天红
+
+    def test_open_tab_returns_terminal(self):
+        """`open_tab` 返回底座的终端信息：`ref` 是新窗口的窗格，`group` 是新标签页。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        info, stopped, _printed = self.attempt(runner.open_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, pane = self.only_new_tab(before)
+        # 不用 assertIsInstance：它的失败信息会把返回值整个打出来，今天的返回值里有 --env PATH=<整串>。
+        self.assertTrue(isinstance(info, terminal.TermInfo), "open_tab 要返回底座的 TermInfo")
+        self.assertEqual(info.ref, pane)
+        self.assertEqual(info.group, tab["tab_id"])
+
+    def test_create_worker_tab_gives_tab_id(self):
+        """`_create_worker_tab` 返回的标签页编号不空，就是假 herdr 里新开的那个标签页。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        made, stopped, _printed = self.attempt(runner._create_worker_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, pane = self.only_new_tab(before)
+        pane_id, tab_id = made
+        self.assertNotEqual(tab_id, "", "开窗口拿到的标签页编号是空的")
+        self.assertEqual(tab_id, tab["tab_id"])
+        self.assertEqual(pane_id, pane)
+
+    def test_unstarted_tab_is_closed(self):
+        """派工报 agent_not_ready 时，`close_unstarted_tab` 用开窗口拿到的编号收走刚开的标签页，别的标签页不动。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        made, stopped, _printed = self.attempt(runner._create_worker_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, _pane = self.only_new_tab(before)
+        _pane_id, tab_id = made
+        runner.close_unstarted_tab(tab_id, "agent_not_ready")
+        self.assertIn(tab["tab_id"], self.closed_tabs(), "刚开的标签页没有被收走")
+        self.assertEqual(self.tab_ids(), before, "收走以后应当只剩开窗口以前就有的标签页")
+
+    def test_same_name_refused(self):
+        """w1 里已有一个叫 orc-t9、上面没有 AI 的标签页：不再开同名的，叫醒领队，报错里说名字已有。"""
+        fake_herdr.add_tab(self.herdr, "w1:t5", ws="w1", label="orc-t9")
+        fake_herdr.add_pane(self.herdr, "w1:p5", tab="w1:t5", cwd=self.repo)
+        runner, coord, worktree = self.relay_for_issue(9)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        _, stopped, printed = self.attempt(runner._create_worker_tab, "orc-t9", worktree)
+        self.assertEqual(len(self.tab_ids()), len(before), "同名的标签页已在，不许再开一个同名的")
+        self.assertIsNotNone(stopped, "名字重了要停下来叫醒领队")
+        self.assertNotIn(stopped.code, (0, None))
+        woke = self.woke(printed)
+        self.assertEqual(len(woke), 1, f"要恰好一行 wake: error，有 {len(woke)} 行")
+        self.assertTrue(woke[0].startswith("wake: error tab _create_worker_tab: herdr tab create failed: "),
+                        "叫醒的那一行开头不是 tab _create_worker_tab: herdr tab create failed:")
+        self.assertIn("already exists", woke[0])
+        state = json.loads((coord / "relay-9.json").read_text(encoding="utf-8"))
+        self.assertEqual(state.get("step"), "woken")
+
+    def test_failure_does_not_echo_env(self):
+        """herdr 开窗口失败、报错里回显了 `--env PATH=<整串>`：叫醒的话和接力日志里都没有这串，也没有外壳目录。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        shim = self.shim()
+        self.use_shim(shim)
+        full_path = self.guarded_path(shim)
+        echoed = (f"tab create --workspace w1 --cwd {worktree} --label orc-f8 --no-focus "
+                  f"--env LEAD_PRIVACY=required --env PATH={full_path}")
+        stderr = json.dumps({"error": {"code": "invalid_request", "message": echoed}, "id": "cli:tab:create"})
+        fake_herdr.add_failure(self.herdr, command="tab create", stderr=stderr + "\n", exit=1)
+        before = self.tab_ids()
+        _, stopped, printed = self.attempt(runner._create_worker_tab, "orc-f8", worktree)
+        self.assertEqual(self.tab_ids(), before, "开窗口失败了，不该多出标签页")
+        self.assertIsNotNone(stopped, "开窗口失败要停下来叫醒领队")
+        woke = self.woke(printed)
+        self.assertEqual(len(woke), 1, f"要恰好一行 wake: error，有 {len(woke)} 行")
+        line = woke[0]
+        self.assertTrue(line.startswith("wake: error tab _create_worker_tab: herdr tab create failed: "),
+                        "叫醒的那一行开头不是 tab _create_worker_tab: herdr tab create failed:")
+        self.assertFalse(full_path in line, "叫醒的话里带了新窗口 PATH 的整串")
+        self.assertFalse(str(shim) in line, "叫醒的话里带了外壳目录的路径")
+        self.assertTrue("<env>" in line, "叫醒的话里没有把环境的值换成 <env>")
+        log = runner.log_file.read_text(encoding="utf-8")
+        self.assertFalse(full_path in log, "接力日志里带了新窗口 PATH 的整串")
+        self.assertFalse(str(shim) in log, "接力日志里带了外壳目录的路径")
+
+    def test_open_tab_log_has_no_env(self):
+        """开窗口成功时接力日志记一行 `opened tab <名字> pane=<窗格> tab=<标签页>`，不写环境的值。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        shim = self.shim()
+        self.use_shim(shim)
+        before = self.tab_ids()
+        _, stopped, _printed = self.attempt(runner.open_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, pane = self.only_new_tab(before)
+        log = runner.log_file.read_text(encoding="utf-8")
+        self.assertFalse(self.guarded_path(shim) in log, "接力日志里带了新窗口 PATH 的整串")
+        self.assertFalse(str(shim) in log, "接力日志里带了外壳目录的路径")
+        opened = [line for line in log.splitlines() if f"opened tab orc-f8 pane={pane} tab={tab['tab_id']}" in line]
+        self.assertEqual(len(opened), 1, f"接力日志里 opened tab orc-f8 那一行应当恰好一行，有 {len(opened)} 行")
 
 
 # ---- #45：合入时把工人交活留言里的「测试问题：」行转记进统计 ----
@@ -167,7 +345,7 @@ class TestDefectRelayTest(unittest.TestCase):
     """接力合入时（`finish_merged`，`relay.py:4087` 记交付统计的同一处）读这张单上工人交活留言里的
     `测试问题：` 行，逐行交给 `stats.py record-test-defect`，在统计里追加 `kind` 为 `test-defect` 的记录。
 
-    接力对象是真的 `relay.Relay`；它跑命令的 `run_cmd` 换成桩：`gh` 读留言时回桩出的留言，`stats.py`
+    接力对象是真的 `relay.Relay`；它跑命令的 `run_cmd` 和 `gh` 换成桩：`gh` 读留言时回桩出的留言，`stats.py`
     照真的跑（`LEAD_STATE_DIR` 指到临时目录），别的命令一律回成功。只断言统计文件里的记录和接力日志。
     """
 
@@ -215,6 +393,7 @@ class TestDefectRelayTest(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         runner.run_cmd = run_cmd
+        runner.gh = lambda args, **_kwargs: run_cmd(["gh", *args])
         return runner
 
     def merge(self, runner, pr):
@@ -312,6 +491,698 @@ class FailCategoryParseTest(unittest.TestCase):
         for name, body, expected in cases:
             with self.subTest(情形=name):
                 self.assertEqual(relay.parse_review_fail_categories(body), expected)
+
+
+class RelayReadsTest(unittest.TestCase):
+    """接力只读 herdr 与当前工作区查找改调底座终端口子（#153）。"""
+
+    maxDiff = None
+    SCREEN_LINE = "fixed screen line for orc-x7"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-reads-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
+
+        self.repo = self.tmp / "storefront"
+        self.coord = self.tmp / "coord"
+        self.worktrees = self.tmp / "worktrees"
+        self.other = self.tmp / "other"
+        for directory in (self.repo, self.coord, self.worktrees / "orc-x7", self.other):
+            directory.mkdir(parents=True)
+        (self.coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr" / "herdr-state.json")
+        fake_herdr.add_workspace(self.herdr, "w1", label="proj", cwd=self.repo)
+        fake_herdr.add_workspace(self.herdr, "w2", label="other", cwd=self.other)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label="orc-x7")
+        fake_herdr.add_pane(
+            self.herdr,
+            "w1:p1",
+            tab="w1:t1",
+            cwd=self.worktrees / "orc-x7",
+            screen=self.SCREEN_LINE,
+        )
+        fake_herdr.add_agent(
+            self.herdr,
+            "w1:p1",
+            name="orc-x7",
+            kind="claude",
+            status="working",
+            completion_seq=3,
+        )
+        fake_herdr.add_tab(self.herdr, "w1:t2", ws="w1", label="orc-r7")
+        fake_herdr.add_pane(self.herdr, "w1:p2", tab="w1:t2", cwd=self.repo)
+        fake_herdr.add_tab(self.herdr, "w2:t1", ws="w2", label="orc-t7")
+        fake_herdr.add_pane(self.herdr, "w2:p1", tab="w2:t1", cwd=self.other)
+        fake_herdr.add_agent(self.herdr, "w2:p1", name="orc-f7", kind="codex", status="idle")
+        fake_herdr.install_fake_herdr(self.herdr)
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_"))
+        }
+        env.update(run.fake_env())
+        env["HERDR_WORKSPACE_ID"] = "w1"
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.runner = self._make_relay(workspace=None)
+
+    def _make_relay(self, *, workspace=None, coord=None):
+        args = argparse.Namespace(
+            issue=7,
+            prefix="orc",
+            repo=self.repo,
+            target="dev",
+            worktree_root=self.worktrees,
+            risk="normal",
+            impl_agent="",
+            impl_account="",
+            impl_model="",
+            impl_effort="",
+            pin=None,
+            pick=None,
+            start="implement",
+            max_rounds=2,
+            coord_dir=coord or self.coord,
+            workspace=workspace,
+            poll_interval=10.0,
+            dispatch_max_retries=12,
+        )
+        runner = relay.Relay(args)
+        now = [1000.0]
+        sleeps = [0]
+
+        def fake_clock():
+            return now[0]
+
+        def fake_sleep(seconds):
+            sleeps[0] += 1
+            if sleeps[0] > 500:
+                raise AssertionError(f"fake_sleep exceeded 500 calls (last={seconds})")
+            now[0] += max(0.0, float(seconds))
+
+        runner.clock = fake_clock
+        runner.sleep = fake_sleep
+        return runner
+
+    def test_workspace_from_place(self):
+        self.assertEqual(self.runner.workspace, "w1")
+        with self.subTest("无环境变量与 seat.json 时退回 default"):
+            no_ws_coord = self.tmp / "coord-default"
+            no_ws_coord.mkdir()
+            with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": ""}):
+                os.environ.pop("HERDR_WORKSPACE_ID", None)
+                self.assertEqual(self._make_relay(coord=no_ws_coord).workspace, "default")
+        with self.subTest("seat.json 覆盖环境变量，--workspace 覆盖 seat.json"):
+            seat_coord = self.tmp / "coord-seat"
+            seat_coord.mkdir()
+            (seat_coord / "seat.json").write_text(json.dumps({"workspace_id": "w2"}), encoding="utf-8")
+            self.assertEqual(self._make_relay(coord=seat_coord).workspace, "w2")
+            self.assertEqual(self._make_relay(workspace="w9", coord=seat_coord).workspace, "w9")
+
+    def test_worker_status(self):
+        self.assertEqual(self.runner.worker_status("orc-x7"), (True, "working", 3))
+        self.assertEqual(self.runner.worker_status("orc-missing"), (False, "", None))
+        with self.subTest("herdr 不可用时返回停用三元组"):
+            fake_herdr.set_down(self.herdr, True)
+            self.addCleanup(fake_herdr.set_down, self.herdr, False)
+            self.assertEqual(self.runner.worker_status("orc-x7"), (False, "", None))
+
+    def test_worker_kind(self):
+        self.assertEqual(self.runner.worker_agent_kind("orc-f7"), "codex")
+        self.assertEqual(self.runner.worker_agent_kind("orc-missing"), "")
+
+    def test_resolve_pane(self):
+        self.assertEqual(self.runner.resolve_worker_pane("implement", "orc-missing"), (None, "orc-missing"))
+        self.assertEqual(self.runner.resolve_worker_pane("implement", "orc-x7"), ("w1:p1", "w1:p1"))
+        self.assertEqual(self.runner.state["workers"]["implement"]["pane"], "w1:p1")
+        saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["workers"]["implement"]["pane"], "w1:p1")
+        self.assertEqual(self.runner.resolve_worker_pane("implement", "orc-missing"), ("w1:p1", "w1:p1"))
+
+    def test_screen(self):
+        by_pane = self.runner.get_pane_content(pane_id="w1:p1")
+        by_name = self.runner.get_pane_content(name="orc-x7")
+        self.assertIn(self.SCREEN_LINE, by_pane)
+        self.assertIn(self.SCREEN_LINE, by_name)
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertNotIn(self.SCREEN_LINE, log_text)
+        self.assertIn("bytes", log_text)
+        self.assertIn("lines", log_text)
+        with self.subTest("目标不存在时返回空串"):
+            self.assertEqual(self.runner.get_pane_content(pane_id="w1:p999"), "")
+            self.assertEqual(self.runner.get_pane_content(name="orc-missing"), "")
+
+    def test_tab_of_worker(self):
+        self.assertEqual(self.runner.worker_tab_id("orc-x7"), "w1:t1")
+        self.assertEqual(self.runner.worker_tab_id("orc-r7"), "w1:t2")
+        self.assertIsNone(self.runner.worker_tab_id("orc-f7"))
+        self.assertIsNone(self.runner.worker_tab_id("orc-t7"))
+
+    def test_worker_tab_id_recorded_tab_must_exist_in_workspace(self):
+        with self.subTest("第 1 步记录的标签页仍在当前工作区时直接返回"):
+            self.runner.state["workers"] = {"review": {"name": "orc-r7", "tab_id": "w1:t2"}}
+            self.assertEqual(self.runner.worker_tab_id("orc-r7"), "w1:t2")
+        with self.subTest("第 1 步记录了已不存在的标签页编号时不直接返回它"):
+            self.runner.state["workers"] = {"implement": {"name": "orc-ghost", "tab_id": "w1:t999"}}
+            self.assertIsNone(self.runner.worker_tab_id("orc-ghost"))
+        with self.subTest("第 1 步记录了别处工作区的标签页编号时不返回"):
+            self.runner.state["workers"] = {"fixer": {"name": "orc-t7", "tab_id": "w2:t1"}}
+            self.assertIsNone(self.runner.worker_tab_id("orc-t7"))
+
+    def test_other_claude_stuck(self):
+        other_states = {}
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+        self.assertFalse(self.runner._poll_other_claude_working("orc-r7", None, 1000.0, other_states))
+        fake_herdr.set_status(self.herdr, "orc-x7", "working")
+        self.assertFalse(self.runner._poll_other_claude_working("orc-r7", None, 1001.0, other_states))
+        self.assertTrue(
+            self.runner._poll_other_claude_working(
+                "orc-r7",
+                None,
+                1001.0 + relay.QUOTA_WAIT_STUCK_SECONDS,
+                other_states,
+            )
+        )
+
+    def test_probe_agy(self):
+        fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-a7")
+        fake_herdr.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-x7")
+        fake_herdr.add_agent(self.herdr, "w1:p3", name="orc-a7", kind="agy", status="idle")
+        probed = self.runner._probe_pane_agy("w1:p3")
+        self.assertIsNotNone(probed)
+        self.assertEqual(probed.kind, "agy")
+        self.assertEqual(probed.ref, "w1:p3")
+        self.assertIsNone(self.runner._probe_pane_agy("w1:p1"))
+        with self.subTest("别处工作区的 agy 窗格返回 None"):
+            fake_herdr.add_tab(self.herdr, "w2:t2", ws="w2", label="other-agy")
+            fake_herdr.add_pane(self.herdr, "w2:p2", tab="w2:t2", cwd=self.other)
+            fake_herdr.add_agent(self.herdr, "w2:p2", name="other-agy", kind="agy", status="idle")
+            self.assertIsNone(self.runner._probe_pane_agy("w2:p2"))
+
+    def test_term_here_follows_workspace_rename(self):
+        runner = self._make_relay(workspace="w1")
+        self.assertEqual(runner.worker_tab_id("orc-x7"), "w1:t1")
+        # 模拟工作区标签在运行期间被改名，且 w2 改成了旧名字；不应命中缓存的旧名字。
+        run.run(["herdr", "workspace", "rename", "w1", "proj-renamed"], cwd=self.repo)
+        run.run(["herdr", "workspace", "rename", "w2", "proj"], cwd=self.repo)
+        self.assertEqual(runner.worker_tab_id("orc-x7"), "w1:t1")
+        self.assertIsNone(runner.worker_tab_id("orc-f7"))
+
+    def test_close_worker_tab_status_skips_other_workspace_and_handles_herdr_down(self):
+        self.assertEqual(
+            self.runner._close_worker_tab_status("orc-f7", check_active=False, check_dirty=False),
+            (False, False),
+        )
+        self.assertIn("w2:t1", {t["tab_id"] for t in fake_herdr.tabs(self.herdr)})
+
+        fake_herdr.set_down(self.herdr, True)
+        self.addCleanup(fake_herdr.set_down, self.herdr, False)
+        self.assertEqual(
+            self.runner._close_worker_tab_status("orc-x7", check_active=False, check_dirty=False),
+            (False, False),
+        )
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("keeping orc-x7 tab: worker status unavailable", log_text)
+
+    def test_close_worker_tab_status_checks_dirty_pane_cwd(self):
+        dirty_wt = self.tmp / "dirty-wt"
+        dirty_wt.mkdir()
+        subprocess.run(["git", "-C", str(dirty_wt), "init", "-q"], check=True)
+        (dirty_wt / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")
+
+        fake_herdr.add_tab(self.herdr, "w1:t4", ws="w1", label="orc-d7")
+        fake_herdr.add_pane(self.herdr, "w1:p4", tab="w1:t4", cwd=dirty_wt)
+        fake_herdr.add_agent(
+            self.herdr,
+            "w1:p4",
+            name="orc-d7",
+            kind="claude",
+            status="idle",
+            foreground_cwd=self.repo,
+        )
+        self.runner.state["workers"] = {"implement": {"name": "orc-d7", "tab_id": "w1:t4"}}
+
+        self.assertEqual(
+            self.runner._close_worker_tab_status("orc-d7", check_dirty=True),
+            (False, True),
+        )
+        self.assertIn("w1:t4", {t["tab_id"] for t in fake_herdr.tabs(self.herdr)})
+        self.assertIn("uncommitted changes", self.runner.log_file.read_text(encoding="utf-8"))
+
+    def test_close_worker_tab_status_records_claude_session_id(self):
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+        self.runner.state["workers"] = {"implement": {"name": "orc-x7", "tab_id": "w1:t1"}}
+
+        fake_herdr.add_tab(self.herdr, "w1:t5", ws="w1", label="orc-c7")
+        fake_herdr.add_pane(self.herdr, "w1:p5", tab="w1:t5", cwd=self.repo)
+        fake_herdr.add_agent(self.herdr, "w1:p5", name="orc-c7", kind="codex", status="idle")
+        self.runner.state["workers"]["review"] = {"name": "orc-c7", "tab_id": "w1:t5"}
+        self.runner.save_state()
+
+        real_get = terminal.get
+        sessions = {"orc-x7": "sess-claude-42", "orc-c7": "sess-codex-99"}
+
+        def get_with_session(target):
+            term = real_get(target)
+            if term is not None and term.name in sessions:
+                return dataclasses.replace(term, session_id=sessions[term.name])
+            return term
+
+        with mock.patch.object(terminal, "get", side_effect=get_with_session):
+            with self.subTest("claude 工人带非空 session_id 时记下并保存"):
+                self.assertEqual(
+                    self.runner._close_worker_tab_status("orc-x7", check_active=False, check_dirty=False),
+                    (True, False),
+                )
+                self.assertEqual(self.runner.state["workers"]["implement"].get("session_id"), "sess-claude-42")
+                saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved["workers"]["implement"].get("session_id"), "sess-claude-42")
+                self.assertNotIn("w1:t1", {t["tab_id"] for t in fake_herdr.tabs(self.herdr)})
+
+            with self.subTest("非 claude 工人带 session_id 时不记"):
+                self.assertEqual(
+                    self.runner._close_worker_tab_status("orc-c7", check_active=False, check_dirty=False),
+                    (True, False),
+                )
+                self.assertNotIn("session_id", self.runner.state["workers"]["review"])
+                saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
+                self.assertNotIn("session_id", saved["workers"]["review"])
+
+    def test_reclaim_agy_swap_worker_reads_term_ref_and_pane_cwd(self):
+        agy_wt = self.tmp / "agy-wt"
+        agy_wt.mkdir()
+        subprocess.run(["git", "-C", str(agy_wt), "init", "-q"], check=True)
+        fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-a7")
+        fake_herdr.add_pane(
+            self.herdr,
+            "w1:p3",
+            tab="w1:t3",
+            cwd=agy_wt,
+            screen="Do you trust this folder?\n1. Yes, I trust this folder\n",
+        )
+        fake_herdr.add_agent(self.herdr, "w1:p3", name=None, kind="agy", status="idle")
+        self.runner.state["workers"] = {"implement": {"name": "orc-x7", "pane": "w1:p3"}}
+        self.assertTrue(self.runner.reclaim_agy_swap_worker("implement", "orc-x7-hop", "w1:p3"))
+        self.assertEqual(self.runner.state["workers"]["implement"]["pane"], "w1:p3")
+        self.assertEqual(fake_herdr.keys(self.herdr, "orc-x7-hop"), ["enter"])
+
+    def test_handoff_fixer_to_test_writer_checks_workspace(self):
+        wt = self.worktrees / "orc-x7"
+        self.runner.state["workers"] = {"test-writer": {"name": "orc-x7", "pane": "w1:p1", "tab_id": "w1:t1"}}
+        with mock.patch.object(self.runner, "_post_test_writer_handoff_note"):
+            name, pane, detail = self.runner.handoff_fixer_to_test_writer(
+                test_files=["tests/test_demo.py"],
+                old_worker_name="",
+                old_role="fixer",
+                worktree=wt,
+                review_link="https://example.invalid/pr/12",
+                curr_round=1,
+            )
+        self.assertEqual((name, pane, detail), ("orc-x7", "w1:p1", "w1:p1"))
+        self.assertEqual(len(fake_herdr.received(self.herdr, "orc-x7")), 1)
+
+        with self.subTest("别处工作区的测试写手不算活着"):
+            self.runner.state["workers"] = {"test-writer": {"name": "orc-f7", "pane": "w2:p1"}}
+            with mock.patch.object(
+                self.runner, "_create_worker_tab", side_effect=RuntimeError("dispatched-fresh")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "dispatched-fresh"):
+                    self.runner.handoff_fixer_to_test_writer(
+                        test_files=["tests/test_demo.py"],
+                        old_worker_name="",
+                        old_role="fixer",
+                        worktree=wt,
+                        review_link="https://example.invalid/pr/12",
+                        curr_round=1,
+                        post_note=False,
+                    )
+            self.assertEqual(fake_herdr.received(self.herdr, "orc-f7"), [])
+
+    def test_prompt_or_dispatch_repair_worker_prompts_live_impl(self):
+        wt = self.worktrees / "orc-x7"
+        self.runner.state["workers"] = {"implement": {"name": "orc-x7", "pane": "w1:p1", "worktree": str(wt)}}
+        role, name, pane, detail = self.runner._prompt_or_dispatch_repair_worker(
+            worktree=wt,
+            review_link="https://example.invalid/pr/12",
+        )
+        self.assertEqual((role, name, pane, detail), ("implement", "orc-x7", "w1:p1", "w1:p1"))
+        self.assertEqual(len(fake_herdr.received(self.herdr, "orc-x7")), 1)
+
+    def test_step_merge_detects_other_workspace_and_live_merge_main_worker(self):
+        head = "a" * 40
+        (self.worktrees / "orc-m7").mkdir(parents=True)
+
+        def setup_step_merge(runner):
+            runner.state["pr"] = 12
+            runner.state["merge_update_done"] = True
+            runner.current_pr_head_and_state = lambda pr, rev: (head, "OPEN")
+            runner.get_trial_merge_conflicts = lambda target, cur: ["memory/note.md"]
+            runner.read_check_rollup = lambda pr: []
+
+            def fake_gh(args, **_kw):
+                if "--json" in args and "isDraft" in args:
+                    return subprocess.CompletedProcess(["gh", *args], 0, json.dumps({"isDraft": False}), "")
+                if "--json" in args and "mergeable" in args:
+                    return subprocess.CompletedProcess(["gh", *args], 0, json.dumps({"mergeable": "CONFLICTING"}), "")
+                return subprocess.CompletedProcess(["gh", *args], 0, "", "")
+
+            runner.gh = fake_gh
+
+        with self.subTest("合并工人在别处工作区时唤醒"):
+            fake_herdr.add_tab(self.herdr, "w2:t2", ws="w2", label="orc-m7")
+            fake_herdr.add_pane(self.herdr, "w2:p2", tab="w2:t2", cwd=self.other)
+            fake_herdr.add_agent(self.herdr, "w2:p2", name="orc-m7", kind="claude", status="working")
+            setup_step_merge(self.runner)
+
+            def fail_handle(reviewed_head, mm_name, mm_pane):
+                self.fail(f"别处工作区的合并工人不应接上 handle_merge_main: {mm_name} ({mm_pane})")
+
+            def fail_dispatch(*_args, **_kwargs):
+                self.fail("别处工作区的合并工人不应新开 merge-main 窗口")
+
+            self.runner.handle_merge_main = fail_handle
+            self.runner.dispatch_worker_new_tab = fail_dispatch
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                with self.assertRaises(SystemExit) as stopped:
+                    self.runner.step_merge(head)
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertIn("wake: no-start", printed.getvalue())
+
+        with self.subTest("合并工人在本工作区干活时直接接上"):
+            # 改换新世界让 orc-m7 改放在 w1（同一个名字不能在 w2 和 w1 冲突时被 herdr get 认成两个）
+            herdr2 = fake_herdr.new_world(self.tmp / "herdr2" / "herdr-state.json")
+            fake_herdr.add_workspace(herdr2, "w1", label="proj", cwd=self.repo)
+            fake_herdr.add_tab(herdr2, "w1:t3", ws="w1", label="orc-m7")
+            fake_herdr.add_pane(herdr2, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-m7")
+            fake_herdr.add_agent(herdr2, "w1:p3", name="orc-m7", kind="claude", status="working")
+            fake_herdr.install_fake_herdr(herdr2)
+            env2 = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_"))
+            }
+            env2.update(run.fake_env())
+            env2["HERDR_WORKSPACE_ID"] = "w1"
+            with mock.patch.dict(os.environ, env2, clear=True):
+                coord2 = self.tmp / "coord2"
+                coord2.mkdir()
+                (coord2 / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+                runner2 = self._make_relay(coord=coord2)
+                setup_step_merge(runner2)
+                seen = []
+
+                def stop_handle(reviewed_head, mm_name, mm_pane):
+                    seen.append((reviewed_head, mm_name, mm_pane))
+                    raise RuntimeError("handled-live-mm")
+
+                runner2.handle_merge_main = stop_handle
+                with self.assertRaisesRegex(RuntimeError, "handled-live-mm"):
+                    runner2.step_merge(head)
+            self.assertEqual(seen, [(head, "orc-m7", "w1:p3")])
+
+    def test_heal_prompt_arrives(self):
+        self.runner._send_heal_prompt("orc-x7", "继续")
+        self.assertEqual(fake_herdr.received(self.herdr, "orc-x7")[-1], "继续")
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("send orc-x7: 继续", log_text)
+        self.assertIn("send orc-x7: ok", log_text)
+
+    def test_send_reports_failure(self):
+        self.assertFalse(self.runner._send("orc-z7", "继续"))
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("send orc-z7: failed", log_text)
+        with self.subTest("AI 被权限弹窗拦住时 _send 返回假不抛"):
+            fake_herdr.set_status(self.herdr, "orc-x7", "blocked")
+            self.assertFalse(self.runner._send("orc-x7", "继续"))
+
+    def test_wait_reports_done(self):
+        fake_herdr.set_status(self.herdr, "orc-x7", "done")
+        self.runner.poll_interval = 1.0
+        status, pane_text = self.runner.wait_worker("orc-x7", "w1:p1")
+        self.assertEqual(status, "done")
+        self.assertIn(self.SCREEN_LINE, pane_text)
+        with self.subTest("blocked 与 idle 状态原样返回"):
+            for wanted in ("blocked", "idle"):
+                fake_herdr.set_status(self.herdr, "orc-x7", wanted)
+                got_status, got_pane = self.runner.wait_worker("orc-x7", "w1:p1")
+                self.assertEqual(got_status, wanted)
+                self.assertIn(self.SCREEN_LINE, got_pane)
+
+    def test_wait_times_out_while_working(self):
+        self.runner.poll_interval = 0.5
+        status, pane_text = self.runner.wait_worker("orc-x7", "w1:p1")
+        self.assertEqual(status, "working")
+        self.assertIn(self.SCREEN_LINE, pane_text)
+
+    def test_wait_gone_worker(self):
+        status, pane_text = self.runner.wait_worker("orc-z7", None)
+        self.assertEqual(status, "timeout")
+        self.assertEqual(pane_text, "")
+
+    def test_leave_working(self):
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+        self.runner.worker_loop_esc_timeout = 0.5
+        status, _elapsed = self.runner.wait_worker_leave_working("orc-x7")
+        self.assertEqual(status, "idle")
+        with self.subTest("仍在 working 或已不在时返回 working"):
+            fake_herdr.set_status(self.herdr, "orc-x7", "working")
+            self.assertEqual(self.runner.wait_worker_leave_working("orc-x7")[0], "working")
+            self.assertEqual(self.runner.wait_worker_leave_working("orc-z7")[0], "working")
+
+    def test_rename_after_agy_hop(self):
+        fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-m7")
+        fake_herdr.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-m7")
+        fake_herdr.add_agent(self.herdr, "w1:p3", name="agy-tmp", kind="agy", status="idle")
+        self.runner.state["workers"]["merge-main"] = {"name": "orc-m7", "pane": "w1:p3"}
+        self.assertTrue(self.runner.reclaim_agy_swap_worker("merge-main", "orc-m7", "w1:p3"))
+        self.assertEqual(self.runner.worker_agent_kind("orc-m7"), "agy")
+        with self.subTest("改名失败时记错并在宽限期满后返回假"):
+            self.assertFalse(self.runner.reclaim_agy_swap_worker("merge-main", "orc-x7", "w1:p3"))
+            log_text = self.runner.log_file.read_text(encoding="utf-8")
+            self.assertIn("already taken", log_text)
+
+    def test_interrupt_presses_esc(self):
+        self.runner._interrupt("orc-x7")
+        self.assertEqual(fake_herdr.keys(self.herdr, "orc-x7")[-1], "esc")
+        with self.subTest("目标不存在时记日志且不抛"):
+            self.runner._interrupt("orc-z7")
+            self.assertIn("interrupt orc-z7: failed", self.runner.log_file.read_text(encoding="utf-8"))
+
+
+class CheckOutcomeTest(unittest.TestCase):
+    """#205：conclusion 非空时只按 conclusion 判，不再因 status 仍写着在跑而返回 pending。"""
+
+    def setUp(self):
+        self.runner = relay.Relay.__new__(relay.Relay)
+
+    def test_01_in_progress_with_success_conclusion_passes(self):
+        cases = (
+            ("大写", {"name": "test", "status": "IN_PROGRESS", "conclusion": "SUCCESS"}),
+            ("小写", {"name": "test", "status": "in_progress", "conclusion": "success"}),
+        )
+        for label, check in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), ("passed", "test"))
+
+    def test_02_in_progress_with_empty_conclusion_is_pending(self):
+        cases = (
+            ("空串", {"name": "test", "status": "IN_PROGRESS", "conclusion": ""}, ("pending", "test:IN_PROGRESS")),
+            ("None", {"name": "test", "status": "IN_PROGRESS", "conclusion": None}, ("pending", "test:IN_PROGRESS")),
+            ("缺字段", {"name": "test", "status": "IN_PROGRESS"}, ("pending", "test:IN_PROGRESS")),
+            ("空白串", {"name": "test", "status": "QUEUED", "conclusion": "   "}, ("pending", "test:QUEUED")),
+        )
+        for label, check, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), expected)
+
+    def test_03_in_progress_with_failure_conclusion_fails(self):
+        cases = (
+            ("FAILURE", {"name": "test", "status": "IN_PROGRESS", "conclusion": "FAILURE"}, ("failed", "test:FAILURE")),
+            ("CANCELLED", {"name": "test", "status": "QUEUED", "conclusion": "CANCELLED"}, ("failed", "test:CANCELLED")),
+            ("TIMED_OUT", {"name": "test", "status": "IN_PROGRESS", "conclusion": "TIMED_OUT"}, ("failed", "test:TIMED_OUT")),
+        )
+        for label, check, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), expected)
+
+    def test_04_skipped_conclusion_rules(self):
+        check = {"name": "lead-slow", "status": "COMPLETED", "conclusion": "SKIPPED"}
+        cases = (
+            ("required_checks 为 None", None, None, ("passed", "lead-slow")),
+            ("required_checks 为空列表", [], [], ("passed", "lead-slow")),
+            ("在必需里且不在可跳过里", ["lead-slow"], [], ("failed", "lead-slow:SKIPPED")),
+            ("配置了必需项且可跳过为 None", ["test"], None, ("failed", "lead-slow:SKIPPED")),
+            ("在可跳过里", ["test"], ["lead-slow"], ("passed", "lead-slow")),
+        )
+        for label, req, skip, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(
+                    self.runner._check_outcome(check, required_checks=req, skippable_checks=skip),
+                    expected,
+                )
+
+    def test_05_legacy_state_only(self):
+        cases = (
+            ("PENDING", {"context": "ci/legacy", "state": "PENDING"}, ("pending", "ci/legacy:PENDING")),
+            ("SUCCESS", {"context": "ci/legacy", "state": "SUCCESS"}, ("passed", "ci/legacy")),
+            ("ERROR", {"context": "ci/legacy", "state": "ERROR"}, ("failed", "ci/legacy:ERROR")),
+            ("失败 state 优先于在跑 status", {"context": "ci/legacy", "status": "IN_PROGRESS", "state": "ERROR"}, ("failed", "ci/legacy:ERROR")),
+        )
+        for label, check, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), expected)
+
+    def test_06_non_dict_input_fails(self):
+        for bad in (None, "not-a-dict", 42, ["check"]):
+            with self.subTest(输入=bad):
+                self.assertEqual(self.runner._check_outcome(bad), ("failed", "unreadable"))
+
+    def test_07_non_empty_conclusions_ignore_status_and_empty_completed_fails(self):
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "IN_PROGRESS", "conclusion": "NEUTRAL"}),
+            ("passed", "test"),
+        )
+        skipped_in_progress = {"name": "lead-slow", "status": "IN_PROGRESS", "conclusion": "SKIPPED"}
+        self.assertEqual(
+            self.runner._check_outcome(skipped_in_progress, required_checks=[]),
+            ("passed", "lead-slow"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome(skipped_in_progress, required_checks=["lead-slow"], skippable_checks=[]),
+            ("failed", "lead-slow:SKIPPED"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "IN_PROGRESS", "conclusion": "UNKNOWN_NEW"}),
+            ("failed", "test:UNKNOWN_NEW"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "COMPLETED", "conclusion": "UNKNOWN_NEW"}),
+            ("failed", "test:UNKNOWN_NEW"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "COMPLETED", "conclusion": ""}),
+            ("failed", "test:COMPLETED"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({}),
+            ("failed", "check:unknown"),
+        )
+
+
+class RelayWorkspaceTrimTest(unittest.TestCase):
+    """接力认的工作区（`Relay.workspace`）：底座报的当前工作区裁掉两头空白，全空白时退回 seat.json 或 `default`（#210）。
+
+    优先次序不变：`--workspace` 最先，其次协作目录 seat.json 的 `workspace_id`（有且非空），再次底座报的当前工作区，
+    兜底 `default`。都不给底座打桩，用 `mock.patch.dict(os.environ, …)` 设好 `HERDR_WORKSPACE_ID`，经真的底座读；
+    改动前底座原样交回 `"  w9  "`、`"   "`，接力不裁，所以今天红。构造接力不起 herdr。
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-ws-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.repo = self.tmp / "storefront"
+        self.worktrees = self.tmp / "worktrees"
+        for directory in (self.repo, self.worktrees / "orc-x7"):
+            directory.mkdir(parents=True)
+        self.made = 0
+        # 环境里和本机有关的都拿掉：LEAD_*、HERDR_*、钩子带进来的 GIT_*。
+        env = {key: value for key, value in os.environ.items()
+               if key not in GIT_HOOK_VARS and not key.startswith(("LEAD_", "HERDR_"))}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def coord(self, seat=None):
+        """一个新的协作目录；seat 给了就写成 seat.json。"""
+        self.made += 1
+        coord = self.tmp / f"coord{self.made}"
+        coord.mkdir()
+        (coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+        if seat is not None:
+            (coord / "seat.json").write_text(json.dumps(seat), encoding="utf-8")
+        return coord
+
+    def workspace(self, *, coord, flag=None):
+        args = argparse.Namespace(
+            issue=7, prefix="orc", repo=self.repo, target="dev", worktree_root=self.worktrees, risk="normal",
+            impl_agent="", impl_account="", impl_model="", impl_effort="", pin=None, pick=None, start="implement",
+            max_rounds=2, coord_dir=coord, workspace=flag, poll_interval=10.0, dispatch_max_retries=12,
+        )
+        return relay.Relay(args).workspace
+
+    def test_current_workspace_with_spaces_is_trimmed(self):
+        """没给 `--workspace`、没有 seat.json，`HERDR_WORKSPACE_ID="  w9  "`：接力认 `w9`。"""
+        with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
+            self.assertEqual(self.workspace(coord=self.coord()), "w9")
+        with self.subTest("seat.json 的 workspace_id 是空串：退回当前工作区，也裁成 w9"):
+            coord = self.coord(seat={"pane_id": "w2:p1", "workspace_id": ""})
+            with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
+                self.assertEqual(self.workspace(coord=coord), "w9")
+        with self.subTest("保持：给了 --workspace w5 就用它，seat.json 和当前工作区都不看"):
+            coord = self.coord(seat={"pane_id": "w2:p1", "workspace_id": "w2"})
+            with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
+                self.assertEqual(self.workspace(coord=coord, flag="w5"), "w5")
+
+    def test_blank_current_workspace_falls_back(self):
+        """`HERDR_WORKSPACE_ID="   "`：没有 seat.json 时退回 `default`；有 seat.json 时用它的 `workspace_id`。"""
+        with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "   "}):
+            self.assertEqual(self.workspace(coord=self.coord()), "default")
+            with self.subTest("seat.json 记着 w2"):
+                self.assertEqual(self.workspace(coord=self.coord(seat={"pane_id": "w2:p1", "workspace_id": "w2"})),
+                                 "w2")
+            with self.subTest("seat.json 的 workspace_id 是空串：仍退回 default"):
+                self.assertEqual(self.workspace(coord=self.coord(seat={"pane_id": "w2:p1", "workspace_id": ""})),
+                                 "default")
+
+
+class RunCmdGuardEnvTest(unittest.TestCase):
+    """#212：`Relay.run_cmd` 拆掉 `gh` 限额分支后，别的命令照旧叠上拦截环境、记 `RUN:` 和 `EXIT`。"""
+
+    # 子进程把收到的三样原样打出来。
+    PROBE = ("import json, os; print(json.dumps([os.environ.get('LEAD_PRIVACY'), os.environ.get('PROBE_MARK'), "
+             "os.environ.get('PATH', '').split(os.pathsep)[0]]))")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-cmd-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        env = {key: value for key, value in os.environ.items()
+               if key not in GIT_HOOK_VARS and not key.startswith(("LEAD_", "HERDR_"))}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def runner(self):
+        repo, worktrees, coord = self.tmp / "storefront", self.tmp / "worktrees", self.tmp / "coord"
+        for directory in (repo, worktrees / "orc-x7", coord):
+            directory.mkdir(parents=True)
+        (coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+        args = argparse.Namespace(
+            issue=7, prefix="orc", repo=repo, target="dev", worktree_root=worktrees, risk="normal",
+            impl_agent="", impl_account="", impl_model="", impl_effort="", pin=None, pick=None, start="implement",
+            max_rounds=2, coord_dir=coord, workspace="w1", poll_interval=10.0, dispatch_max_retries=12,
+        )
+        return relay.Relay(args)
+
+    def test_non_gh_command_carries_guard_env_and_is_logged(self):
+        runner = self.runner()
+        logged = []
+        runner.log = logged.append
+        runner.load_guard_env()
+        cases = (("继承当前进程", None, None), ("调用方给了环境", {"PROBE_MARK": "given"}, "given"))
+        for label, env, mark in cases:
+            with self.subTest(label):
+                logged.clear()
+                done = runner.run_cmd([sys.executable, "-c", self.PROBE], env=env)
+                self.assertEqual(done.returncode, 0, "子进程没有跑成")
+                self.assertTrue(json.loads(done.stdout) == ["required", mark, str(SHIM)],
+                                "子进程收到的不是调用方环境叠上拦截环境")
+                self.assertEqual([line.split()[0] for line in logged], ["RUN:", "EXIT"])
 
 
 if __name__ == "__main__":

@@ -98,6 +98,10 @@ if args[:2] == ["agent", "get"]:
         sys.exit(1)
     print(json.dumps({"id": "cli", "result": {"agent": agent}}))
     sys.exit(0)
+if args[:2] == ["api", "snapshot"]:
+    agents = list(state.get("agents", {}).values())
+    print(json.dumps({"id": "cli", "result": {"snapshot": {"agents": agents, "panes": [], "tabs": [], "workspaces": []}}}))
+    sys.exit(0)
 print(json.dumps({"id": "cli", "result": {"agents": [], "tabs": [], "panes": []}}))
 '''
 
@@ -268,6 +272,7 @@ class OwedCase(unittest.TestCase):
     def herdr(self, session, down=False):
         """假的 `herdr` 接下来怎么答：领队窗格的会话号是 session（None 表示没有会话号）；down 时一律失败。"""
         agent = {"name": "lead-storefront", "pane_id": self.PANE, "workspace_id": "w1", "cwd": str(self.repo),
+                 "agent": "claude",
                  "agent_session": None if session is None else {"value": session}}
         state = {"down": down, "agents": {self.PANE: agent}}
         self.herdr_state.write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -533,6 +538,72 @@ class LocalOnlyTest(OwedCase):
                 sent = json.dumps(call, ensure_ascii=False)
                 for opening in openings:
                     self.assertNotIn(opening, sent, f"{call['tool']} 的调用里出现了草稿开头")
+
+
+class HerdrAgentSessionTest(OwedCase):
+    """按 AI 名字从 herdr 取会话号（#156）。"""
+
+    def test_looks_up_session_by_agent_name(self):
+        state = json.loads(self.herdr_state.read_text(encoding="utf-8"))
+        worker_pane = "w1:p2"
+        worker_name = "sf-worker-1"
+        state["agents"][worker_pane] = {
+            "name": worker_name,
+            "pane_id": worker_pane,
+            "workspace_id": "w1",
+            "cwd": str(self.repo),
+            "agent": "claude",
+            "agent_session": {"value": SESSION_B},
+        }
+        self.herdr_state.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+        code = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import owed\n"
+            "print(json.dumps(owed.herdr_agent_session(sys.argv[2])))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(SCRIPTS), worker_name],
+            cwd=self.repo,
+            env=self.env(pane=None),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=TIMEOUT,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""), self.shown(result))
+        self.assertEqual(json.loads(result.stdout), SESSION_B, self.shown(result))
+
+
+class BlankPaneTest(OwedCase):
+    """窗格环境变量全是空白时按没设处理（#208）。"""
+
+    def test_blank_pane_is_not_matched_against_any_agent(self):
+        blank = "   "
+        # 放一个名字正好是三个空格的 AI：只要拿空白去匹配，就会取到它的会话号。
+        state = {"down": False, "agents": {"w1:p2": {
+            "name": blank, "pane_id": "w1:p2", "workspace_id": "w1", "cwd": str(self.repo),
+            "agent": "claude", "agent_session": {"value": SESSION_B}}}}
+        self.herdr_state.write_text(json.dumps(state), encoding="utf-8")
+
+        code = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import owed\n"
+            "print(json.dumps(owed.herdr_agent_session()))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(SCRIPTS)],
+            cwd=self.repo,
+            env=self.env(pane=blank),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=TIMEOUT,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""), self.shown(result))
+        self.assertIsNone(json.loads(result.stdout), self.shown(result))
 
 
 if __name__ == "__main__":

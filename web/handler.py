@@ -14,20 +14,24 @@ from urllib.parse import parse_qs, urlparse
 
 from act.errors import AnswerConflict, AnswerNotFound, AnswerStale, HeldGone, SendRefused
 import act.roles_edit
+import act.sendlog
 from act import web_push
+import act.window
 import board
 import ci_queue
 import collect.roles_now
 import domain.remote
 from domain.workers import NO_FACTS
-import herdr
 import infer
+from orc.base import terminal
+from orc.base.terminal import TerminalError
 import pastes
 import perf
 import readonly
 import resources
 import roles_view
 import common.presence
+from common.remote_ids import REMOTE_PANE_ID
 from common.timefmt import _parse_ts
 import store.push_subs
 import store.state
@@ -47,6 +51,7 @@ TIDY_TIMEOUT_SECONDS = 30
 REPO = re.compile(r"^[\w.-]+/[\w.-]+$")
 ASCII_NUMBER = re.compile(r"[0-9]{1,18}")  # issue numbers; str.isdigit() also takes "²" and friends
 EPOCH_SECONDS = re.compile(r"[0-9]{1,11}(\.[0-9]+)?")  # 13 digits would be Date.now() milliseconds: refused
+PANE_ID = re.compile(r"^[A-Za-z0-9]+:[A-Za-z0-9]+$")
 
 
 # #2080: /api/issues 在看板启动后首轮慢采集完成前回 503 和这句说明（同 `/` 在页面未构建好时回 503），
@@ -94,7 +99,7 @@ def _parse_asks_query(query):
     if not panes_vals or len(panes_vals) != 1 or query_vals is None or len(query_vals) != 1:
         return None
     panes = panes_vals[0].split(",")
-    if any(not herdr.PANE_ID.fullmatch(p) for p in panes):
+    if any(not PANE_ID.fullmatch(p) for p in panes):
         return None
     return panes, query_vals[0]
 
@@ -104,7 +109,7 @@ def _parse_peek_query(query):
     params = parse_qs(query, keep_blank_values=True)
     pane_vals = params.get("pane")
     if (not pane_vals or len(pane_vals) != 1
-            or not (herdr.PANE_ID.fullmatch(pane_vals[0]) or herdr.REMOTE_PANE_ID.fullmatch(pane_vals[0]))):
+            or not (PANE_ID.fullmatch(pane_vals[0]) or REMOTE_PANE_ID.fullmatch(pane_vals[0]))):
         return None, "not a pane id"
     screen_vals = params.get("screen")
     if screen_vals is not None:
@@ -314,8 +319,8 @@ class Handler(BaseHTTPRequestHandler):
             state = next((row.get("state") for row in rows if row.get("label") == machine), None)
             if state == "online":
                 try:
-                    screen = herdr.read(pane, "visible")
-                except herdr.HerdrError as e:
+                    screen = terminal.read(pane, source="visible")
+                except TerminalError as e:
                     screen = infer.redact(f"读不到屏幕：{e}")
             else:
                 screen = f"读不到屏幕：{machine} {REMOTE_NOT_READ.get(state, '不在机器名单里')}"
@@ -516,7 +521,7 @@ class Handler(BaseHTTPRequestHandler):
             if pane is None:
                 self._send(400, {"error": read_screen})
                 return
-            remote = herdr.REMOTE_PANE_ID.fullmatch(pane)
+            remote = REMOTE_PANE_ID.fullmatch(pane)
             if remote:
                 self._send(200, self._peek_remote(pane, remote.group(1), read_screen))
                 return
@@ -525,8 +530,8 @@ class Handler(BaseHTTPRequestHandler):
             screen = ""
             if read_screen:
                 try:
-                    screen = herdr.read(pane, "visible")
-                except herdr.HerdrError as e:
+                    screen = terminal.read(pane, source="visible")
+                except TerminalError as e:
                     screen = infer.redact(f"读不到屏幕：{e}")
             self._send(200, {
                 "text": board.tail_text(screen),
@@ -538,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/reply-summary":
             q = parse_qs(url.query)
             pane = q.get("pane", [""])[0]
-            if not herdr.PANE_ID.match(pane):
+            if not PANE_ID.match(pane):
                 self._send(400, {"error": "not a pane id"})
                 return
             self._send(200, self.poller.reply_summary(pane))
@@ -764,7 +769,7 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("compose tidy: draft not used: %s", "; ".join(problems)[:300])
             return 200, {"text": "\n".join(item.strip() for item in items), "kept_original": True}
         text = infer.join_image_marks(text, marks)
-        if len(text) > herdr.MAX_PROMPT:
+        if len(text) > act.sendlog.MAX_PROMPT:
             return 400, {"error": "整理稿过长，未截断"}
         return 200, {"text": text}
 
@@ -894,13 +899,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403, {"error": LOCAL_ONLY_ERROR})
                 return
             if path == "/api/focus":
-                if isinstance(body.get("pane"), str) and herdr.REMOTE_PANE_ID.match(body["pane"]):
+                pane = body.get("pane")
+                if isinstance(pane, str) and REMOTE_PANE_ID.match(pane):
                     # Herdr's focus switches the remote machine's own terminal, where the Owner is not (#2617).
                     self._send(400, {"error": "远程机器上的窗格不能从看板切过去", "code": "BadRequest"})
                     return
-                herdr.focus(body.get("pane"))
+                if not PANE_ID.fullmatch(pane or ""):
+                    raise TerminalError(f"not a pane id: {pane!r}", kind="invalid")
+                act.window.focus(pane)
                 try:
-                    herdr.raise_terminal()
+                    act.window.raise_terminal()
                 except Exception as e:
                     LOG.warning("could not raise terminal: %s", e)
             elif path == "/api/reply":
@@ -1099,7 +1107,7 @@ class Handler(BaseHTTPRequestHandler):
             HeldGone,
             KeyError,
             ValueError,
-            herdr.HerdrError,
+            TerminalError,
             readonly.ReadOnlyRefused,
         ) as e:
             code, payload = web.errors.map_action_exception(e)

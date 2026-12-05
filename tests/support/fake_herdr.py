@@ -210,13 +210,11 @@ def _session_of(agent):
 
 
 def _pane_common(world, pane_id):
-    """窗格和 AI 共有的那些字段。"""
+    """窗格和 AI 共有的那些字段。窗格上没有 AI 时不带 `agent`、`agent_session` 两个键（真 herdr 0.9.5 如此）。"""
     pane = world["panes"][pane_id]
     tab = world["tabs"][pane["tab"]]
     agent = _agent_on(world, pane_id)
     entry = {
-        "agent": agent["kind"] if agent else None,
-        "agent_session": _session_of(agent) if agent else None,
         "agent_status": agent["status"] if agent else "unknown",
         "cwd": pane["cwd"],
         "focused": world["focused"] == pane_id,
@@ -229,6 +227,9 @@ def _pane_common(world, pane_id):
         "terminal_title_stripped": _strip(agent["title"]) if agent else "",
         "workspace_id": tab["ws"],
     }
+    if agent:
+        entry["agent"] = agent["kind"]
+        entry["agent_session"] = _session_of(agent)
     return entry
 
 
@@ -542,12 +543,14 @@ def _targets(world, call):
     return names
 
 
-def _match_failure(state, world, call):
-    """命中的失败规则，或 None。匹配的规则都记一次「第几次」。"""
+def _match_failure(state, world, call, machine):
+    """命中的失败规则，或 None。匹配的规则都记一次「第几次」。限定了机器的规则只认那台机器（本机是 `""`）的调用。"""
     targets = None
     hit = None
     for rule in state["failures"]:
         if rule["command"] != call.name:
+            continue
+        if rule.get("machine") is not None and rule["machine"] != machine:
             continue
         if rule.get("times") is not None and rule.get("hits", 0) >= rule["times"]:
             continue
@@ -978,7 +981,7 @@ def _answer(path, argv):
             world = state["machines"][machine]
             if state.get("down") and call.group != "--version":  # `--version` 不找服务
                 raise Failure("server_not_running", "herdr server is not running")
-            rule = _match_failure(state, world, call)
+            rule = _match_failure(state, world, call, machine)
             if rule is not None and not rule.get("apply"):
                 _failure_output(rule, call, effect)
             else:
@@ -1226,13 +1229,14 @@ def add_reaction(path, *, on, who, then, key=None):
 
 
 def add_failure(path, *, command, who=None, nth=None, code=None, stdout=None, stderr=None, exit=1, apply=False,
-                times=None):
+                times=None, machine=None):
     """加失败规则：按子命令（如 `agent start`）、对象、第几次调用匹配。给了 `code` 就照真 herdr 的样子报这个码；
-    不给就原样打出 `stdout`、`stderr`，以 `exit` 退出。`apply` 时先做完这条命令的效果；`times` 命中几次后失效。"""
+    不给就原样打出 `stdout`、`stderr`，以 `exit` 退出。`apply` 时先做完这条命令的效果；`times` 命中几次后失效。
+    `machine` 给了就只对那台机器（本机是 `""`）的调用生效，别的机器的调用不算「第几次」；不给对所有机器生效。"""
     with _locked(path) as state:
         state["failures"].append({"command": command, "who": who, "nth": nth, "code": code, "stdout": stdout,
                                   "stderr": stderr, "exit": exit, "apply": bool(apply), "times": times,
-                                  "seen": 0, "hits": 0})
+                                  "machine": machine, "seen": 0, "hits": 0})
 
 
 def set_down(path, down=True):

@@ -128,11 +128,13 @@ function isFullRun({ event, full, baseRef, headRef }) {
 // 领队技能（#1359）：tests/lead 约 6 万行，只在改动碰到领队的那几处时才跑。
 //   scope 决定 tools/check.sh 跑哪一组 Python 测试：
 //   - "lead"：只改了领队的文件（技能、领队测试），只跑领队那一组；
-//   - "all"：改了合约（docs/contract/、tools/contract_check.py），或领队的文件和别的文件混在一起：两组都跑；
+//   - "all"：改了合约（docs/contract/、tools/contract_check.py）、改了共用的测试工具或底座（tests/support/、tests/__init__.py、tests/_*.py、orc/），或领队的文件和别的文件混在一起：两组都跑；
 //   - "without-lead"：其余 PR 照常决定跑不跑 Python，跑的时候不带 tests/lead；
 //   - "none"：不跑 Python。
-const LEAD_RES = [/^skills\/lead\//, /^tests\/lead\//];
+// 领队脚本的分层基线（tools/layers_baseline/skills/lead/）跟着脚本一起改，也算领队的文件。
+const LEAD_RES = [/^skills\/lead\//, /^tests\/lead\//, /^tools\/layers_baseline\/skills\/lead\//];
 const CONTRACT_RES = [/^docs\/contract\//, /^tools\/contract_check\.py$/];
+const SHARED_RES = [/^tests\/support\//, /^tests\/__init__\.py$/, /^tests\/_[^/]*\.py$/, /^orc\//];
 const isLeadFile = (file) => LEAD_RES.some((re) => re.test(file.path));
 
 function planPython(mode, files) {
@@ -142,11 +144,33 @@ function planPython(mode, files) {
   if (files.some((file) => CONTRACT_RES.some((re) => re.test(file.path)))) {
     return { run: true, scope: "all", reason: "改了合约，领队和看板两组 Python 都跑" };
   }
+  if (files.some((file) => SHARED_RES.some((re) => re.test(file.path)))) {
+    return { run: true, scope: "all", reason: "改了领队和看板共用的测试工具或底座，两组 Python 都跑" };
+  }
   const leadCount = files.filter(isLeadFile).length;
   if (leadCount === files.length) return { run: true, scope: "lead", reason: "只改了领队技能，只跑领队那组 Python" };
   if (leadCount) return { run: true, scope: "all", reason: "领队技能和别的文件一起改，Python 全量" };
   const plain = planPlainPython(files);
   return { ...plain, scope: plain.run ? "without-lead" : "none" };
+}
+
+//   leadSlow 决定整组 tests/lead 要不要跑（CI 的 lead-slow 任务）：scope 为 all 时跑；scope 为 lead 时，只有改动
+//   全在下面这份名单里才不跑。名单只收没有专门单测读取的流程说明和任务书；别的 .md、新增的 .md 一律照跑。
+//   不跑整组时，tools/check.sh 仍在 test 任务里跑扫全仓 .md 的 tests/lead/test_lead_test_rules.py。
+//   tests/lead 新增读下面某一份的测试时，把它从这里去掉。
+const LEAD_SLOW_SKIP_DOCS = new Set([
+  "skills/lead/MANUAL-RELAY.md",
+  "skills/lead/REQUESTS.md",
+  "skills/lead/briefs/plan.md",
+  "skills/lead/briefs/plan-review.md",
+  "skills/lead/briefs/research.md",
+  "skills/lead/briefs/prod-evidence.md",
+  "skills/lead/briefs/merge-main.md",
+]);
+
+function needsLeadSlow(files, scope) {
+  if (scope !== "lead") return scope === "all";
+  return !(files.length > 0 && files.every((file) => LEAD_SLOW_SKIP_DOCS.has(file.path)));
 }
 
 function planPlainPython(files) {
@@ -157,8 +181,12 @@ function planPlainPython(files) {
 }
 
 const DOC_ONLY_RE = /\.(?:md|txt|scratch)$/i;
+// 分层基线是 .txt，但它是 tools/check_layers.py 的输入，不算文档（同 tools/check_fast_runner.py）。
 const isDocOnlyFile = (file) =>
-  DOC_ONLY_RE.test(file.path) && !file.path.startsWith("ui/") && !file.path.startsWith("docs/contract/");
+  DOC_ONLY_RE.test(file.path) &&
+  !file.path.startsWith("ui/") &&
+  !file.path.startsWith("docs/contract/") &&
+  !file.path.startsWith("tools/layers_baseline/");
 
 // #2702：后台闲置上限检查（ci.yml 的 idle 任务）。
 // PR 改了后台 Python（python.scope 为 without-lead 或 all）或 ui/ 时跑；只改领队技能、只改文档时不跑；
@@ -605,7 +633,8 @@ export function planChecks(input) {
     .map((file) => file.path)
     .sort();
 
-  const python = planPython(mode, files);
+  const scoped = planPython(mode, files);
+  const python = { ...scoped, leadSlow: needsLeadSlow(files, scoped.scope) };
   const idle = planIdle({ mode, files, python, fixtureWorld: input.fixtureWorld !== false });
   const drive = planDrive({ mode, files, allE2e, maxShards, headChangedE2e });
   // 按用时把文件分到各份（#1285）。drive.commands 是全部份的命令（只为查看与对照）；

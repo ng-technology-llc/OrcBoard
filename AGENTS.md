@@ -35,6 +35,7 @@
 
 ## 交付设定
 
+- 所有改动都先进 `dev`，一批做完由领队整批发布到 `main`；一张单可以同时改领队技能和看板代码。急修可以直接对 `main` 提合并请求，只限两种：修隐私或安全的口子；修坏了 Owner 日常使用的毛病。急修照样要评审和检查，合入后当天把 `main` 合回 `dev`。
 - 实现者只跑和改动相关的检查，完整 drive 交给 CI。该跑哪些，用 `node tools/ci-plan.mjs` 从改动里列出受影响的检查。
 - 审查员只采信 PR head 上 CI 的 `drive` job 结果，不在本机重跑完整 drive，只复核和 diff 相关的项。
 - 合入后以 `main` 上 push 触发的 CI 为准；main 推送的合并树已在 PR 上整套（full 模式）测过时会跳过 drive，这时以那次 PR 上的整套 drive 结果为准。
@@ -57,7 +58,7 @@
 
 ## 领队技能 `skills/lead/`
 
-- 领队技能的改动和别的改动一样先进 `dev`，随整批发布进 `main`；一张单不同时改领队技能和看板代码。
+- 领队技能的改动和别的改动一样先进 `dev`，随整批发布进 `main`（见「交付设定」第一条）。
 - 只用标准库，不加依赖；测试不读已投递副本。
 - 「完成」= 合入 `dev`；随下一次整批发布进 `main` 后，才到达已投递副本（`.ng-managed.json` 的 `repository_commit` 到了那次发布的合并提交）。
 - 改 `.gitleaks.toml` 要在同一个提交里把它原样拷到 `skills/lead/scripts/gitleaks.toml`：两份逐字节相同，由 `tests/test_contract_gitleaks_copy.py` 比对。
@@ -67,10 +68,11 @@
 
 检查怎么分流（`tools/ci-plan.mjs`、`tools/check.sh`、`tools/check-fast.sh` 里的同一条规则）：
 
-- 改动只在 `skills/lead/`、`tests/lead/` 里：`test` 任务只跑 `tests/test_contract_*.py` 和 `check_copy`；`tests/lead` 整组由 `lead-slow` 任务跑（和 `test` 并行）；`drive 1/4` 到 `drive 4/4` 由 `plan` 任务判定没活，整个跳过（SKIPPED），不起测试机。
+- 改动只在 `skills/lead/`、`tests/lead/` 里：`test` 任务只跑 `tests/test_contract_*.py`、`check_copy` 和分层检查；`tests/lead` 整组由 `lead-slow` 任务跑（和 `test` 并行）；`drive 1/4` 到 `drive 4/4` 由 `plan` 任务判定没活，整个跳过（SKIPPED），不起测试机。
 - 改动不碰上面那些路径、也不碰 `docs/contract/` 和 `tools/contract_check.py`：不跑 `tests/lead`；PR 上 `lead-slow` 由 `plan` 任务判定没活，整个跳过（SKIPPED），不起测试机。
 - 碰了 `docs/contract/` 或 `tools/contract_check.py`：两边都跑。
+- 改了两边共用的测试工具和底座（`tests/support/`、`tests/__init__.py`、`tests/_*.py`、`orc/`）：两边都跑。
 - 领队路径和别的文件一起改：两边都跑（拿不准一律多跑）。
-- `main` 的 push 和每天的兜底整套：全跑；`dev`、`ui-a` 的 push 不跑 `lead-slow`。
-- 提交前快检：`skills/lead/scripts/<x>.py` 对到 `tests/lead/test_lead_<x>.py`，对不上的跑整个 `tests/lead`。
+- `main` 的 push 和每天的兜底整套：全跑；`dev`、`ui-a` 的 push 不跑 `lead-slow`（进 `dev` 的每个合并请求已经按改动跑过）。
+- 提交前快检：`skills/lead/scripts/<x>.py` 对到 `tests/lead/test_lead_<x>.py`，对不上的跑整个 `tests/lead`；改了 `tests/support/`、`tests/__init__.py`、`tests/_*.py` 的，也跑整个 `tests/lead`（改 `orc/` 的提交前不跑整组，由合并请求上的 CI 跑）。
 - 清理沙盒（`tests/test_cleanup_sandbox*.py`）看板和领队两边的 PR 都跑：领队那边由 `test` 任务的 lead 分支跑（`tools/check.sh` 的 `LEAD_MODULES`），看板这边照常在根下的测试里跑；CI 上终端例也跑，不跳过。

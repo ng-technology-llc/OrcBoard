@@ -111,7 +111,9 @@ function needsLead() {
   if (event !== "pull_request") return true;
   try {
     const input = git(["diff", "--name-only", "HEAD^1", "HEAD"]);
-    const scope = ciPlan(["--files-stdin"], { drop: ["BASE_REF", "HEAD_REF", "FULL", "REF_NAME"], input }).python?.scope;
+    const python = ciPlan(["--files-stdin"], { drop: ["BASE_REF", "HEAD_REF", "FULL", "REF_NAME"], input }).python;
+    if (typeof python?.leadSlow === "boolean") return python.leadSlow;
+    const scope = python?.scope;
     if (!scope) throw new Error("计划里没有 python.scope");
     return scope === "lead" || scope === "all";
   } catch (error) {

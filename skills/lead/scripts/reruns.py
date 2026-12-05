@@ -72,8 +72,14 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-import cisignal
-from coordfile import default_coord_dir
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _product  # noqa: E402
+from orc.base import github  # noqa: E402
+
+import cisignal  # noqa: E402
+from coordfile import default_coord_dir  # noqa: E402
 
 RERUN_LIMIT = 1
 CI_RERUNS_FILE = "ci-reruns.json"
@@ -88,6 +94,7 @@ INCIDENT_KEY = "incident"
 RESTORE_KEY = "restore"
 
 RunCmd = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
+RunGh = Callable[[list[str]], Any]
 # A rerun is the (run id, attempt) it opened; attempt is None for an old record.
 Rerun = tuple[int, "int | None"]
 
@@ -101,6 +108,13 @@ def _default_run_cmd(cmd: list[str]) -> "subprocess.CompletedProcess[str]":
         return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(cmd, 1, "", str(exc))
+
+
+def _default_run_gh(args: list[str]) -> github.Result | subprocess.CompletedProcess[str]:
+    try:
+        return github.call(args, timeout=120)
+    except github.GitHubError as exc:
+        return subprocess.CompletedProcess(list(args), 1, "", str(exc))
 
 
 def _as_int(value: Any) -> int | None:
@@ -269,17 +283,17 @@ def finished_before_yield(jobs: list[Any]) -> bool:
     return False
 
 
-def attempt_ran(run_cmd: RunCmd, run_id: int, attempt: int) -> bool:
+def attempt_ran(run_gh: RunGh, run_id: int, attempt: int) -> bool:
     """False only when GitHub proves the attempt was cancelled before anything started.
 
     Anything else is True: an attempt that was not cancelled, one with a
     cancelled job that started, one with no cancelled job to judge by, and one
     GitHub cannot be read for.
     """
-    return _attempt_ran(run_cmd, run_id, attempt, finished_counts=False)
+    return _attempt_ran(run_gh, run_id, attempt, finished_counts=False)
 
 
-def earlier_attempt_ran(run_cmd: RunCmd, run_id: int, attempt: int) -> bool:
+def earlier_attempt_ran(run_gh: RunGh, run_id: int, attempt: int) -> bool:
     """attempt_ran, and also True when a job finished before CI was yielded (#2138).
 
     Used for the attempts before the one being judged: an attempt whose real
@@ -287,11 +301,11 @@ def earlier_attempt_ran(run_cmd: RunCmd, run_id: int, attempt: int) -> bool:
     attempt reruns that failure and is not a restore. Whether the attempt
     being judged ran stays attempt_ran.
     """
-    return _attempt_ran(run_cmd, run_id, attempt, finished_counts=True)
+    return _attempt_ran(run_gh, run_id, attempt, finished_counts=True)
 
 
-def _attempt_ran(run_cmd: RunCmd, run_id: int, attempt: int, *, finished_counts: bool) -> bool:
-    res = run_cmd(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/attempts/{attempt}"])
+def _attempt_ran(run_gh: RunGh, run_id: int, attempt: int, *, finished_counts: bool) -> bool:
+    res = run_gh(["api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/attempts/{attempt}"])
     if res.returncode != 0:
         return True
     try:
@@ -300,7 +314,7 @@ def _attempt_ran(run_cmd: RunCmd, run_id: int, attempt: int, *, finished_counts:
         return True
     if not isinstance(parsed, dict) or parsed.get("conclusion") != "cancelled":
         return True
-    jobs = _attempt_jobs(run_cmd, run_id, attempt)
+    jobs = _attempt_jobs(run_gh, run_id, attempt)
     if jobs is None:
         return True
     cancelled = [job for job in jobs if isinstance(job, dict) and job.get("conclusion") == "cancelled"]
@@ -311,11 +325,10 @@ def _attempt_ran(run_cmd: RunCmd, run_id: int, attempt: int, *, finished_counts:
     return finished_counts and finished_before_yield(jobs)
 
 
-def _attempt_jobs(run_cmd: RunCmd, run_id: int, attempt: int) -> list[Any] | None:
+def _attempt_jobs(run_gh: RunGh, run_id: int, attempt: int) -> list[Any] | None:
     """The jobs of one attempt, or None when GitHub cannot be read."""
-    res = run_cmd(
+    res = run_gh(
         [
-            "gh",
             "api",
             f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100",
         ]
@@ -330,14 +343,14 @@ def _attempt_jobs(run_cmd: RunCmd, run_id: int, attempt: int) -> list[Any] | Non
     return jobs if isinstance(jobs, list) else None
 
 
-def attempt_job_runners(run_cmd: RunCmd, run_id: int, attempt: int) -> list[dict[str, Any]] | None:
+def attempt_job_runners(run_gh: RunGh, run_id: int, attempt: int) -> list[dict[str, Any]] | None:
     """Each job of one attempt as `{conclusion, labels, runner_name}`; None when unreadable.
 
     The same jobs endpoint attempt_ran reads; `gh run view --json jobs` has no
     labels or runner names. cisignal.py matches failed jobs to incident lights
     with these (#1520).
     """
-    jobs = _attempt_jobs(run_cmd, run_id, attempt)
+    jobs = _attempt_jobs(run_gh, run_id, attempt)
     if jobs is None:
         return None
     return [
@@ -362,11 +375,10 @@ def ran_before(ran: Callable[[int, int], bool], run_id: int, attempt: int) -> bo
     return any(ran(run_id, earlier) for earlier in range(1, attempt))
 
 
-def list_runs(head: str, run_cmd: RunCmd) -> list[dict[str, Any]]:
+def list_runs(head: str, run_gh: RunGh) -> list[dict[str, Any]]:
     """Every run of the commit, with the latest `attempt` of each."""
-    res = run_cmd(
+    res = run_gh(
         [
-            "gh",
             "run",
             "list",
             "--commit",
@@ -420,7 +432,7 @@ def _job_scopes(job: dict[str, Any], hosts: dict[str, list[str]]) -> list[str]:
 
 
 def attempt_incident(
-    run_cmd: RunCmd, run_id: int, attempt: int, hosts: dict[str, list[str]]
+    run_gh: RunGh, run_id: int, attempt: int, hosts: dict[str, list[str]]
 ) -> str | None:
     """The scope of the incident a failed job of this attempt ran into, or None (#1521).
 
@@ -428,7 +440,7 @@ def attempt_incident(
     `completed_at` in the jobs API) overlaps an incident of a scope it ran
     under in this machine's incident history (cisignal.in_incident).
     """
-    jobs = _attempt_jobs(run_cmd, run_id, attempt)
+    jobs = _attempt_jobs(run_gh, run_id, attempt)
     for job in jobs or []:
         if not isinstance(job, dict) or job.get("conclusion") not in cisignal.FAILED_CONCLUSIONS:
             continue
@@ -441,7 +453,7 @@ def attempt_incident(
 def count(
     head: str,
     coord_dir: Path,
-    run_cmd: RunCmd | None = None,
+    run_gh: RunGh | None = None,
     runs: list[dict[str, Any]] | None = None,
 ) -> tuple[int, "tuple[int, int, str] | None"]:
     """(reruns used, the exempt rerun) of this commit, from the records and from GitHub.
@@ -453,7 +465,7 @@ def count(
     the signal's `hosts` table). `runs` is the run list of the commit when the
     caller has it already. Raises RerunsError when a source cannot be read.
     """
-    command = run_cmd or _default_run_cmd
+    command = run_gh or _default_run_gh
     from_records = reruns_in_records(read_records(coord_dir / CI_RERUNS_FILE), head)
     listed = runs if runs is not None else list_runs(head, command)
     verdicts: dict[tuple[int, int], bool] = {}
@@ -504,7 +516,7 @@ def count(
 def reruns_used(
     head: str,
     coord_dir: Path,
-    run_cmd: RunCmd | None = None,
+    run_gh: RunGh | None = None,
     runs: list[dict[str, Any]] | None = None,
 ) -> int:
     """How many reruns this commit has used, from the records and from GitHub.
@@ -512,17 +524,17 @@ def reruns_used(
     A rerun whose attempt ran into a CI incident is not counted, once per
     commit (see count). Raises RerunsError when a source cannot be read.
     """
-    return count(head, coord_dir, run_cmd, runs)[0]
+    return count(head, coord_dir, run_gh, runs)[0]
 
 
 def limit_used(
     head: str,
     coord_dir: Path,
-    run_cmd: RunCmd | None = None,
+    run_gh: RunGh | None = None,
     runs: list[dict[str, Any]] | None = None,
 ) -> bool:
     """True when this commit has no rerun left."""
-    return reruns_used(head, coord_dir, run_cmd, runs) >= RERUN_LIMIT
+    return reruns_used(head, coord_dir, run_gh, runs) >= RERUN_LIMIT
 
 
 # --- command line -----------------------------------------------------------

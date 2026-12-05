@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Sequence
 import fcntl
 import hashlib
 import hmac
@@ -40,6 +41,8 @@ import cleanup as lead_cleanup
 import roles as lead_roles
 import reruns as lead_reruns
 import stats as lead_stats
+import _product
+from orc.base import github, screen, terminal
 
 SETTLE_RETRY_INTERVAL = 60.0
 SETTLE_QUIET_DEADLINE = 1800.0  # 30 minutes
@@ -209,7 +212,6 @@ RE_CLOCK_TIME = re.compile(r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?", re.IGNOREC
 RE_AGY_QUOTA = re.compile(r"^Individual quota reached", re.IGNORECASE)
 RE_WARNING_PREFIX = re.compile(r"^([⚠■])(?:\s+|$)")
 RE_ERROR_PREFIX = re.compile(r"^Error:\s*", re.IGNORECASE)
-RE_GITHUB_RATE_LIMIT = re.compile(r"API rate limit", re.IGNORECASE)
 RE_HTTP_STATUS_LINE = re.compile(r"^HTTP/\S+\s+(\d{3})\b")
 
 
@@ -751,19 +753,6 @@ def parse_only_tests_blocked(body: str) -> list[str]:
 CONCLUSION_CLOCK_SKEW = timedelta(seconds=10)
 
 
-def parse_comment_time(value: Any) -> datetime | None:
-    """Parse an ISO-8601 timestamp (a comment's createdAt, a wake's woken_at)."""
-    if not value or not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
 def _comment_first_line(comment: dict[str, Any]) -> str:
     body = comment.get("body")
     if not isinstance(body, str):
@@ -807,7 +796,7 @@ def conclusion_inputs(
     }
     wake_times = [
         t
-        for t in (parse_comment_time(v) for v in (state.get("wake_comment_at") or {}).values())
+        for t in (github.comment_time(v) for v in (state.get("wake_comment_at") or {}).values())
         if t is not None
     ]
     # Deliberately across roles: conclusion_inputs does not know which role posted
@@ -818,7 +807,7 @@ def conclusion_inputs(
     failure_times: list[datetime] = []
     for wake in (state.get("stage_times") or {}).get("wakes") or []:
         if isinstance(wake, dict) and wake.get("reason") == "checks-failed":
-            woken = parse_comment_time(wake.get("woken_at"))
+            woken = github.comment_time(wake.get("woken_at"))
             if woken is not None:
                 failure_times.append(woken + CONCLUSION_CLOCK_SKEW)
 
@@ -828,7 +817,7 @@ def conclusion_inputs(
             continue
         cid = c.get("id")
         body = c.get("body", "").strip() if isinstance(c.get("body"), str) else ""
-        created = parse_comment_time(c.get("createdAt"))
+        created = github.comment_time(c.get("createdAt"))
         if (
             (cid and str(cid) in wake_ids)
             or (not cid and body and body in wake_bodies)
@@ -888,7 +877,7 @@ def conclusion_order(
     fails = [t for t in (failure_times or ()) if isinstance(t, datetime)]
     for c in pr_comments:
         if _comment_first_line(c).startswith("REVIEW FAIL"):
-            created = parse_comment_time(c.get("createdAt"))
+            created = github.comment_time(c.get("createdAt"))
             if created is not None:
                 fails.append(created)
     latest_fail = max(fails) if fails else None
@@ -901,7 +890,7 @@ def conclusion_order(
         if not any(_sha_matches(parts[1], known) is True for known in chain_heads):
             continue
         if latest_fail is not None:
-            created = parse_comment_time(c.get("createdAt"))
+            created = github.comment_time(c.get("createdAt"))
             # A comment without a usable time is read as fresh, as everywhere else.
             if created is not None and created <= latest_fail:
                 continue
@@ -913,7 +902,7 @@ def conclusion_order(
             continue
         if latest_done is not None:
             done_index, done = latest_done
-            done_time, blocked_time = parse_comment_time(done.get("createdAt")), parse_comment_time(c.get("createdAt"))
+            done_time, blocked_time = github.comment_time(done.get("createdAt")), github.comment_time(c.get("createdAt"))
             if done_time is not None and blocked_time is not None and done_time != blocked_time:
                 if blocked_time < done_time:
                     continue
@@ -922,7 +911,7 @@ def conclusion_order(
         latest_blocked = c
 
     if latest_blocked is not None:
-        blocked_time = parse_comment_time(latest_blocked.get("createdAt"))
+        blocked_time = github.comment_time(latest_blocked.get("createdAt"))
         later_fail = latest_fail is not None and blocked_time is not None and latest_fail > blocked_time
         kind = "review_fail" if later_fail else "blocked"
     elif latest_done is not None:
@@ -941,7 +930,7 @@ def conclusion_order(
 
 def comment_is_later(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Whether comment *a* is strictly later than *b*; unknown times are not later."""
-    a_time, b_time = parse_comment_time(a.get("createdAt")), parse_comment_time(b.get("createdAt"))
+    a_time, b_time = github.comment_time(a.get("createdAt")), github.comment_time(b.get("createdAt"))
     return a_time is not None and b_time is not None and a_time > b_time
 
 
@@ -1179,26 +1168,6 @@ def find_script(name: str) -> Path | None:
 _PIN_ROLE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _PIN_AGENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[a-z]+)?")
 _PINNED_WAKE_REASONS = {"exhausted", "worker-error", "no-start"}
-
-
-def _extract_claude_session_id(agent: dict[str, Any]) -> str | None:
-    """Return the Claude session ID reported by `herdr agent get`, or None."""
-    agent_type = str(agent.get("agent") or "").strip().lower()
-    if agent_type and agent_type != "claude":
-        return None
-    session = agent.get("agent_session")
-    if isinstance(session, dict):
-        session_agent = str(session.get("agent") or "").strip().lower()
-        if session_agent and session_agent != "claude":
-            return None
-        session_kind = str(session.get("kind") or "").strip().lower()
-        if session_kind and session_kind != "id":
-            return None
-        value = str(session.get("value") or "").strip()
-        return value or None
-    if isinstance(session, str):
-        return session.strip() or None
-    return None
 
 
 def _is_claude_agent_name(agent: str) -> bool:
@@ -1539,7 +1508,7 @@ def fixed_tests_in_body(body: object) -> list[str]:
 
 
 def open_fix_ticket_covering(
-    run_cmd: Callable[[list[str]], "subprocess.CompletedProcess[str]"],
+    run_gh: Callable[[list[str]], Any],
     failed: list[str],
     own_issue: int | None = None,
 ) -> int | None:
@@ -1552,9 +1521,9 @@ def open_fix_ticket_covering(
     wanted = {posixpath.normpath(path) for path in failed if path}
     if not wanted:
         return None
-    res = run_cmd(
+    res = run_gh(
         [
-            "gh", "issue", "list", "--state", "open", "--limit", FIX_ISSUE_LIST_LIMIT,
+            "issue", "list", "--state", "open", "--limit", FIX_ISSUE_LIST_LIMIT,
             "--json", "number,title,body,state",
         ]
     )
@@ -1582,7 +1551,7 @@ def open_fix_ticket_covering(
 
 
 def fix_ticket_outcome(
-    run_cmd: Callable[[list[str]], "subprocess.CompletedProcess[str]"],
+    run_gh: Callable[[list[str]], Any],
     number: int,
 ) -> str:
     """Where a fix ticket stands: open, merged, closed (closed, nothing merged) or unknown.
@@ -1593,8 +1562,8 @@ def fix_ticket_outcome(
     they close it (a merge into a branch other than the default one closes no
     ticket by itself).
     """
-    res = run_cmd(
-        ["gh", "issue", "view", str(number), "--json", "state,closedByPullRequestsReferences"]
+    res = run_gh(
+        ["issue", "view", str(number), "--json", "state,closedByPullRequestsReferences"]
     )
     if res.returncode != 0:
         return "unknown"
@@ -1614,7 +1583,7 @@ def fix_ticket_outcome(
         pr_number = _workflow_run_id(ref.get("number")) if isinstance(ref, dict) else None
         if pr_number is None:
             continue
-        view = run_cmd(["gh", "pr", "view", str(pr_number), "--json", "state,mergedAt"])
+        view = run_gh(["pr", "view", str(pr_number), "--json", "state,mergedAt"])
         if view.returncode != 0:
             return "unknown"
         try:
@@ -1623,9 +1592,9 @@ def fix_ticket_outcome(
             return "unknown"
         if isinstance(pr, dict) and pr.get("mergedAt"):
             return "merged"
-    listed = run_cmd(
+    listed = run_gh(
         [
-            "gh", "pr", "list", "--state", "merged", "--limit", "20",
+            "pr", "list", "--state", "merged", "--limit", "20",
             "--search", f"closes #{number}",
             "--json", "number,mergedAt,body,closingIssuesReferences",
         ]
@@ -1787,9 +1756,8 @@ class Relay:
         self.prefix = args.prefix
         self.repo = args.repo.resolve()
         self.target = args.target
-        # Per REST path: the ETag of the last 200 and the update marker it carried.
-        self._github_etags: dict[str, str] = {}
-        self._github_markers: dict[str, str] = {}
+        # Per REST path: the last weak-normalized ETag this process observed (200 or 304).
+        self._github_seen_etags: dict[str, str | None] = {}
         # reruns.count per (head, failed (run, attempt)s): the incident scope or None (#2139).
         self._incident_scope_cache: dict[
             tuple[str, tuple[tuple[int, int], ...]], str | None
@@ -1976,7 +1944,7 @@ class Relay:
             if private_path.is_file():
                 os.chmod(private_path, 0o600)
 
-        self.workspace = args.workspace or os.environ.get("HERDR_WORKSPACE_ID") or "default"
+        self.workspace = args.workspace or (terminal.current_place() or "").strip() or "default"
         if not args.workspace and (self.coord_dir / "seat.json").is_file():
             try:
                 seat_data = json.loads((self.coord_dir / "seat.json").read_text(encoding="utf-8"))
@@ -2298,8 +2266,7 @@ class Relay:
             pr_comments=pr_comments,
             pr_body=pr_body,
         )
-        res = self.run_cmd(["herdr", "agent", "prompt", reviewer_name, prompt])
-        if res.returncode != 0:
+        if not self._send(reviewer_name, prompt):
             return False
         worker_info["prompted_head"] = head
         worker_info["prompted_round"] = curr_round
@@ -2457,8 +2424,8 @@ class Relay:
         ):
             return False
 
-        issue_res = self.run_cmd(
-            ["gh", "issue", "view", str(issue), "--json", "comments"]
+        issue_res = self.gh(
+            ["issue", "view", str(issue), "--json", "comments"]
         )
         comments: list[dict[str, Any]] = []
         if issue_res.returncode == 0:
@@ -2489,7 +2456,7 @@ class Relay:
         if not pr:
             return None
         head = str(self.state.get("head") or "")
-        head_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        head_res = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         if head_res.returncode == 0:
             try:
                 head = str(json.loads(head_res.stdout).get("headRefOid") or head)
@@ -2501,7 +2468,7 @@ class Relay:
             return None
         if start_head and _sha_matches(start_head, head) is True:
             return None
-        issue_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        issue_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         if issue_res.returncode != 0:
             return None
         try:
@@ -2521,7 +2488,7 @@ class Relay:
         pr = self.state.get("pr")
         if not pr:
             return []
-        res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "comments"])
+        res = self.gh(["pr", "view", str(pr), "--json", "comments"])
         if res.returncode != 0:
             return []
         try:
@@ -2536,7 +2503,7 @@ class Relay:
 
     def latest_blocked_issue_comment(self) -> dict[str, Any] | None:
         """Return the newest BLOCKED comment on the issue, or None."""
-        res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         if res.returncode != 0:
             return None
         try:
@@ -2653,43 +2620,18 @@ class Relay:
             env = {**(os.environ if env is None else env), **self.guard_env}
         cmd_str = " ".join(shlex.quote(c) for c in cmd)
         self.log(f"RUN: {cmd_str} (cwd={cwd or self.repo})")
-        is_screen_read = (
-            len(cmd) >= 3
-            and cmd[0] == "herdr"
-            and (
-                (cmd[1] == "pane" and cmd[2] == "read")
-                or (cmd[1] == "agent" and cmd[2] == "read")
-            )
+        res = subprocess.run(
+            cmd,
+            cwd=str(cwd or self.repo),
+            capture_output=True,
+            text=True,
+            env=env,
         )
-        while True:
-            res = subprocess.run(
-                cmd,
-                cwd=str(cwd or self.repo),
-                capture_output=True,
-                text=True,
-                env=env,
-            )
-            if not (
-                cmd
-                and cmd[0] == "gh"
-                and res.returncode != 0
-                and RE_GITHUB_RATE_LIMIT.search(res.stderr)
-            ):
-                break
-            if not self._wait_for_github_rate_limit():
-                break
         if summary_log:
             parsed = parse_http_response(res.stdout)
             self.log(
                 f"EXIT {res.returncode}: status={parsed.status_line!r} "
                 f"etag={parsed.headers.get('etag')!r} stderr={res.stderr.strip()!r}"
-            )
-        elif is_screen_read:
-            stdout_bytes = len(res.stdout.encode("utf-8"))
-            stdout_lines = len(res.stdout.splitlines())
-            self.log(
-                f"EXIT {res.returncode}: stdout: {stdout_bytes} bytes, "
-                f"{stdout_lines} lines; stderr={res.stderr.strip()!r}"
             )
         else:
             self.log(
@@ -2707,84 +2649,133 @@ class Relay:
         except lead_roles.PrivacyGuardError as error:
             self.wake("error", f"tab load_guard_env: {error}")
 
-    def open_tab(self, label: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    def open_tab(self, label: str, cwd: Path) -> terminal.TermInfo:
         """Open a worker tab carrying the guard environment; the caller reports a failure."""
         self.load_guard_env()
-        return lead_roles.open_herdr_tab(
-            self.workspace, str(cwd), label, self.guard_env, self.run_cmd
-        )
-
-    def _wait_for_github_rate_limit(self) -> bool:
-        """Wait out one GitHub rate limit, returning whether to retry."""
-        wait_started = self.clock()
-        while True:
-            reset = self._github_rate_limit_reset()
-            if reset is None:
-                return False
-            wait_seconds = max(reset - self.clock(), 0.0)
-            if wait_started + GITHUB_RATE_LIMIT_WAKE_SECONDS <= self.clock():
-                self.wake("github-rate-limit")
-            sleep_seconds = min(
-                wait_seconds,
-                GITHUB_RATE_LIMIT_WAKE_SECONDS - (self.clock() - wait_started),
+        info = terminal.launch(
+            terminal.LaunchSpec(
+                name=label,
+                place=terminal.Place(project=self.workspace),
+                cwd=Path(cwd),
+                argv=None,
+                env=dict(self.guard_env),
             )
-            if wait_seconds > 0:
-                wait_until = datetime.fromtimestamp(reset, timezone.utc).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ"
-                )
-                self.log(f"github rate limited, waiting until {wait_until}")
-                self.sleep(max(sleep_seconds, 0.0))
-            if wait_seconds <= 0 or self.clock() >= reset:
-                return True
+        )
+        self.log(f"opened tab {label} pane={info.ref} tab={info.group}")
+        return info
 
-    def _github_rate_limit_reset(self) -> float | None:
-        """Read GitHub's quota reset without consuming quota."""
-        res = subprocess.run(
-            ["gh", "api", "rate_limit"],
-            cwd=str(self.repo),
-            capture_output=True,
-            text=True,
+    def _gh_env(self) -> dict[str, str] | None:
+        return {**os.environ, **self.guard_env} if self.guard_env else None
+
+    def gh(
+        self,
+        args: Sequence[str],
+        *,
+        cwd: Path | str | None = None,
+        summary_log: bool = False,
+    ) -> github.Result:
+        """Run `gh` through `orc.base.github.call`, carrying `guard_env` when set."""
+        env = self._gh_env()
+        target_cwd = cwd or self.repo
+        cmd_text = "gh " + shlex.join(str(arg) for arg in args)
+        self.log(f"RUN: {cmd_text} (cwd={target_cwd})")
+        res = github.call(
+            args,
+            cwd=str(target_cwd),
+            env=env,
+            timeout=None,
+            on_rate_limit=self._github_rate_limit_waiter(args),
         )
-        self.log(f"RUN: gh api rate_limit (cwd={self.repo})")
-        self.log(
-            f"EXIT {res.returncode}: stdout={res.stdout.strip()!r} "
-            f"stderr={res.stderr.strip()!r}"
-        )
-        if res.returncode != 0:
-            return None
-        try:
-            payload = json.loads(res.stdout)
-            reset = payload["resources"]["graphql"]["reset"]
-        except (KeyError, TypeError, ValueError):
-            return None
-        if not isinstance(reset, (int, float)):
-            return None
-        return float(reset)
+        if summary_log:
+            parsed = parse_http_response(res.stdout)
+            self.log(
+                f"EXIT {res.returncode}: status={parsed.status_line!r} "
+                f"etag={parsed.headers.get('etag')!r} stderr={res.stderr.strip()!r}"
+            )
+        else:
+            self.log(
+                f"EXIT {res.returncode}: stdout={res.stdout.strip()!r} "
+                f"stderr={res.stderr.strip()!r}"
+            )
+        return res
+
+    def _github_rate_limit_waiter(
+        self, args: Sequence[str]
+    ) -> Callable[[Any], bool]:
+        """Return an `on_rate_limit` callback bound to one `gh` call's budget."""
+        started: float | None = None
+
+        def wait(_result: Any) -> bool:
+            nonlocal started
+            if started is None:
+                started = self.clock()
+            env = self._gh_env()
+            quotas: list[tuple[str, github.Quota]] = []
+            try:
+                for kind in ("core", "graphql"):
+                    quotas.append((kind, github.quota(kind, env=env)))
+            except github.GitHubError as exc:
+                self.log(f"github rate limited, quota unreadable: {exc}")
+                return False
+            now = self.clock()
+            waited = now - started
+            if waited >= GITHUB_RATE_LIMIT_WAKE_SECONDS:
+                self.wake("github-rate-limit")
+                return False
+            spent = [(kind, info) for kind, info in quotas if info.remaining <= 0]
+            if spent:
+                latest_reset = max(info.reset for _, info in spent)
+                wait_seconds = max(
+                    latest_reset - now,
+                    GITHUB_QUOTA_RETRY_INTERVAL,
+                )
+                spent_label = ",".join(kind for kind, _ in spent)
+            else:
+                wait_seconds = GITHUB_QUOTA_RETRY_INTERVAL
+                spent_label = "none"
+            wait_seconds = min(
+                wait_seconds,
+                GITHUB_RATE_LIMIT_WAKE_SECONDS - waited,
+            )
+            wait_until = datetime.fromtimestamp(
+                now + wait_seconds, timezone.utc
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.log(
+                f"github rate limited ({spent_label}), waiting until {wait_until}"
+            )
+            self.sleep(wait_seconds)
+            return True
+
+        return wait
 
     def github_conditional_get(self, path: str) -> tuple[str, str | None]:
-        """Read one REST path with its stored ETag; a 304 spends no quota.
+        """Read one REST path through `orc.base.github.rest_get`; a 304 spends no quota.
 
-        Returns ("unchanged", None) on 304, ("changed", body) on 200 and keeps the
-        response's ETag for the next call, and ("failed", None) when stdout has no
-        `HTTP/<ver> <code>` line or the status is neither 200 nor 304. The exit code
-        is not read: gh exits 1 on 304.
+        Returns ("unchanged", None) on 304 when this process has already seen the
+        same ETag (weak comparison, stripping any leading `W/`), ("changed", body)
+        on 200 or when 304 carries an ETag this process has not seen yet, and
+        ("failed", None) on recoverable `GitHubError`s (`missing` and `readonly`
+        still propagate).
         """
-        etag = self._github_etags.get(path)
-        cmd = ["gh", "api", "-i"]
-        if etag is not None:
-            cmd += ["-H", f"If-None-Match: {etag}"]
-        cmd.append(path)
-        res = self.run_cmd(cmd, summary_log=True)
-        parsed = parse_http_response(res.stdout)
-        if parsed.status == 304:
+        try:
+            res = github.rest_get(path, cwd=self.repo, env=self._gh_env())
+        except github.GitHubError as exc:
+            self.log(f"conditional get {path}: {exc.kind}")
+            if exc.kind in ("missing", "readonly"):
+                raise
+            return ("failed", None)
+        self.log(f"conditional get {path}: {res.status}")
+        etag = res.etag.removeprefix("W/") if res.etag is not None else None
+        if (
+            res.status == 304
+            and path in self._github_seen_etags
+            and etag is not None
+            and etag == self._github_seen_etags[path]
+        ):
             return ("unchanged", None)
-        if parsed.status == 200:
-            new_etag = parsed.headers.get("etag")
-            if new_etag:
-                self._github_etags[path] = new_etag
-            else:
-                self._github_etags.pop(path, None)
-            return ("changed", parsed.body)
+        if res.status in (200, 304):
+            self._github_seen_etags[path] = etag
+            return ("changed", res.body)
         return ("failed", None)
 
     def github_update_marker(
@@ -2795,24 +2786,9 @@ class Relay:
         Returns None when the read failed, so the caller falls back to its
         once-a-minute read.
         """
-        resource = "pulls" if kind == "pull" else "issues"
-        path = f"repos/{{owner}}/{{repo}}/{resource}/{number}"
-        state, body = self.github_conditional_get(path)
-        if state == "unchanged":
-            return self._github_markers.get(path)
-        if state != "changed" or body is None:
-            return None
-        try:
-            payload = json.loads(body)
-        except (TypeError, ValueError):
-            payload = None
-        updated_at = payload.get("updated_at") if isinstance(payload, dict) else None
-        if not updated_at:
-            self._github_etags.pop(path, None)
-            return None
-        marker = str(updated_at)
-        self._github_markers[path] = marker
-        return marker
+        return github.changed(
+            kind, int(number), cwd=self.repo, env=self._gh_env()
+        )
 
     def get_brief_path(self, role: str) -> Path:
         return get_brief_path(role)
@@ -2973,24 +2949,23 @@ class Relay:
             or "check"
         ).strip()
         status = str(check.get("status") or "").upper()
-        conclusion = str(check.get("conclusion") or "").upper()
+        conclusion = str(check.get("conclusion") or "").strip().upper()
         state = str(check.get("state") or "").upper()
-        if conclusion in CHECK_FAILURE_STATES or state in CHECK_FAILURE_STATES:
-            return "failed", f"{name}:{conclusion or state}"
+        # A written conclusion is final: status can still say IN_PROGRESS (#205).
+        if conclusion:
+            if conclusion == "SKIPPED" and required_checks:
+                if not skippable_checks or name not in skippable_checks:
+                    return "failed", f"{name}:SKIPPED"
+            if conclusion in CHECK_SUCCESS_CONCLUSIONS:
+                return "passed", name
+            return "failed", f"{name}:{conclusion}"
+        if state in CHECK_FAILURE_STATES:
+            return "failed", f"{name}:{state}"
         if status in CHECK_PENDING_STATES or state in CHECK_PENDING_STATES:
             return "pending", f"{name}:{status or state}"
-        if conclusion == "SKIPPED":
-            if required_checks:
-                if skippable_checks and name in skippable_checks:
-                    return "passed", name
-                return "failed", f"{name}:SKIPPED"
+        if state in CHECK_SUCCESS_STATES:
             return "passed", name
-        if (
-            conclusion in CHECK_SUCCESS_CONCLUSIONS
-            or state in CHECK_SUCCESS_STATES
-        ):
-            return "passed", name
-        return "failed", f"{name}:{status or conclusion or state or 'unknown'}"
+        return "failed", f"{name}:{status or state or 'unknown'}"
 
     def check_rollup_result(
         self,
@@ -3149,7 +3124,7 @@ class Relay:
     def _red_log_commands(self, runs: list[Any]) -> list[list[str]] | None:
         """The `gh` commands that print the failure lines of the red runs on a head.
 
-        A finished run that failed has one command: its failed log. A run that
+        返回的是不含开头 `gh` 的参数。A finished run that failed has one command: its failed log. A run that
         has not finished (`conclusion` empty: one job already red, the others
         still going) gives no `gh run view --log-failed` yet, neither for the
         run nor for a finished job of it: gh refuses both while the run is in
@@ -3169,9 +3144,9 @@ class Relay:
             if conclusion == "failure":
                 if run_id is None:
                     return None
-                commands.append(["gh", "run", "view", str(run_id), "--log-failed"])
+                commands.append(["run", "view", str(run_id), "--log-failed"])
             elif not conclusion and run_id is not None:
-                view = self.run_cmd(["gh", "run", "view", str(run_id), "--json", "jobs"])
+                view = self.gh(["run", "view", str(run_id), "--json", "jobs"])
                 if view.returncode != 0:
                     return None
                 try:
@@ -3188,7 +3163,7 @@ class Relay:
                         return None
                     commands.append(
                         [
-                            "gh", "api", "--allow-escape-sequences",
+                            "api", "--allow-escape-sequences",
                             f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs",
                         ]
                     )
@@ -3203,9 +3178,9 @@ class Relay:
         shows the failure belongs to a fix ticket, and the existing path
         answers. Reads only; it never wakes.
         """
-        list_res = self.run_cmd(
+        list_res = self.gh(
             [
-                "gh", "run", "list", "--commit", head, "--limit", lead_reruns.RUN_LIST_LIMIT,
+                "run", "list", "--commit", head, "--limit", lead_reruns.RUN_LIST_LIMIT,
                 "--json", "databaseId,conclusion,name,attempt",
             ]
         )
@@ -3227,7 +3202,7 @@ class Relay:
         all_failed: list[str] = []
         all_mentioned: list[str] = []
         for command in commands:
-            log_res = self.run_cmd(command)
+            log_res = self.gh(command)
             if log_res.returncode != 0:
                 return None
             failed = failed_paths_in_log(tracked, log_res.stdout)
@@ -3239,7 +3214,7 @@ class Relay:
             for rel_path in failed:
                 if rel_path not in all_failed:
                     all_failed.append(rel_path)
-        diff_res = self.run_cmd(["gh", "pr", "diff", str(pr), "--name-only"])
+        diff_res = self.gh(["pr", "diff", str(pr), "--name-only"])
         if diff_res.returncode != 0:
             return None
         diff_files = {line.strip() for line in diff_res.stdout.splitlines() if line.strip()}
@@ -3288,7 +3263,7 @@ class Relay:
             self._end_fix_wait("timeout")
             self.log(f"waiting_fix: PR #{pr} 等 #{issue} 超过 24 小时，叫醒")
             self.wake("checks-failed", f"PR #{pr} 等 #{issue} 超过 24 小时")
-        outcome = fix_ticket_outcome(self.run_cmd, issue)
+        outcome = fix_ticket_outcome(self.gh, issue)
         if outcome in ("open", "unknown"):
             if outcome == "unknown":
                 self.log(f"waiting_fix: PR #{pr} 读不出 #{issue} 的状态，继续等")
@@ -3341,7 +3316,7 @@ class Relay:
         failed, mentioned, diff_files = red
         if any(path in diff_files for path in mentioned):
             return False
-        issue = open_fix_ticket_covering(self.run_cmd, failed, own_issue=self.issue)
+        issue = open_fix_ticket_covering(self.gh, failed, own_issue=self.issue)
         if issue is None:
             return False
         self.state["waiting_fix"] = {
@@ -3388,7 +3363,7 @@ class Relay:
         def read_jobs(run_id: int, attempt: int) -> list[dict[str, Any]] | None:
             key = (run_id, attempt)
             if key not in self._ci_incident_jobs:
-                jobs = lead_reruns.attempt_job_runners(self.run_cmd, run_id, attempt)
+                jobs = lead_reruns.attempt_job_runners(self.gh, run_id, attempt)
                 if jobs is None:
                     return None
                 self._ci_incident_jobs[key] = jobs
@@ -3492,7 +3467,7 @@ class Relay:
                         held.append((run_id, attempt))
             if held:
                 return tuple(sorted(set(held))), None
-        listed = lead_reruns.list_runs(head, self.run_cmd)
+        listed = lead_reruns.list_runs(head, self.gh)
         failed: set[tuple[int, int]] = set()
         for run in listed:
             if str(run.get("conclusion") or "").lower() != "failure":
@@ -3522,7 +3497,7 @@ class Relay:
             key = (head, attempts)
             if key in self._incident_scope_cache:
                 return self._incident_scope_cache[key]
-            used, exempt = lead_reruns.count(head, self.coord_dir, self.run_cmd, listed)
+            used, exempt = lead_reruns.count(head, self.coord_dir, self.gh, listed)
         except lead_reruns.RerunsError as exc:
             self.log(f"Rerun count unreadable for head {head}: {exc}")
             self.wake("checks-failed", f"PR #{pr}")
@@ -3556,9 +3531,8 @@ class Relay:
         if not head:
             self._wake_checks_failed(pr, "no head")
 
-        list_res = self.run_cmd(
+        list_res = self.gh(
             [
-                "gh",
                 "run",
                 "list",
                 "--commit",
@@ -3595,8 +3569,8 @@ class Relay:
 
         logs_by_run: list[tuple[int, str]] = []
         for run_id in failed_ids:
-            log_res = self.run_cmd(
-                ["gh", "run", "view", str(run_id), "--log-failed"]
+            log_res = self.gh(
+                ["run", "view", str(run_id), "--log-failed"]
             )
             if log_res.returncode != 0:
                 self._wake_checks_failed(pr, f"run view {run_id} failed")
@@ -3622,7 +3596,7 @@ class Relay:
                 if rel_path not in all_failed:
                     all_failed.append(rel_path)
 
-        diff_res = self.run_cmd(["gh", "pr", "diff", str(pr), "--name-only"])
+        diff_res = self.gh(["pr", "diff", str(pr), "--name-only"])
         if diff_res.returncode != 0:
             self._wake_checks_failed(pr, "diff failed")
         diff_files = {line.strip() for line in diff_res.stdout.splitlines() if line.strip()}
@@ -3637,7 +3611,7 @@ class Relay:
         # One budget per commit, shared with the lead's manual reruns (#1516).
         try:
             limit_used = lead_reruns.limit_used(
-                head, self.coord_dir, self.run_cmd, runs
+                head, self.coord_dir, self.gh, runs
             )
         except lead_reruns.RerunsError as exc:
             self._wake_checks_failed(pr, f"rerun count unreadable: {exc}")
@@ -3689,8 +3663,8 @@ class Relay:
             f"Rerunning failed jobs outside the PR diff on PR #{pr} head {head}: {names}"
         )
         for run_id, _failed in per_run_failed:
-            rerun_res = self.run_cmd(
-                ["gh", "run", "rerun", str(run_id), "--failed"]
+            rerun_res = self.gh(
+                ["run", "rerun", str(run_id), "--failed"]
             )
             if rerun_res.returncode != 0:
                 self._wake_checks_failed(pr, f"rerun {run_id} failed")
@@ -3712,8 +3686,8 @@ class Relay:
     def read_check_rollup_once(self, pr: int) -> tuple[list[Any], str]:
         """One read of the PR's status rollup: (checks, "") or ([], why it failed)."""
         try:
-            res = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "statusCheckRollup"]
+            res = self.gh(
+                ["pr", "view", str(pr), "--json", "statusCheckRollup"]
             )
         except Exception as exc:
             self.log(f"Could not read configured checks for PR #{pr}: {exc}")
@@ -3999,8 +3973,8 @@ class Relay:
     def close_merged_issue(self, pr: int) -> None:
         """Close an issue left open when its PR did not merge into the default branch."""
         try:
-            state_res = self.run_cmd(
-                ["gh", "issue", "view", str(self.issue), "--json", "state"]
+            state_res = self.gh(
+                ["issue", "view", str(self.issue), "--json", "state"]
             )
         except Exception as exc:
             self.log(f"Issue close skipped: could not read #{self.issue} state: {exc}")
@@ -4017,9 +3991,8 @@ class Relay:
         if issue_state != "OPEN":
             return
         try:
-            close_res = self.run_cmd(
+            close_res = self.gh(
                 [
-                    "gh",
                     "issue",
                     "close",
                     str(self.issue),
@@ -5201,34 +5174,27 @@ class Relay:
             return False
         return agent_kind(agent) == "agy" and agent_launcher(agent) == "agy-swap-run"
 
-    def _probe_pane_agy(self, pane_id: str) -> dict[str, Any] | None:
-        """Return the live agy agent entry occupying *pane_id*, or None."""
-        res_get = self.run_cmd(["herdr", "agent", "get", pane_id])
-        if res_get.returncode != 0:
-            return None
+    def _probe_pane_agy(self, pane_id: str) -> terminal.TermInfo | None:
+        """Return the live agy terminal occupying *pane_id*, or None."""
         try:
-            agent_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-        except Exception:
+            term = terminal.get(pane_id)
+        except terminal.TerminalError:
             return None
-        if not isinstance(agent_data, dict) or not self.is_agent_in_workspace(agent_data):
+        if term is None or not self._term_here(term) or term.kind != "agy":
             return None
-        kind = str(agent_data.get("agent") or "")
-        agent_status = str(agent_data.get("agent_status") or "")
-        if kind != "agy" or agent_status in ("stopped", "dead", "exited", "killed"):
-            return None
-        return agent_data
+        return term
 
     def _answer_trust_after_reclaim(
-        self, role: str, name: str, pane_id: str, agent_data: dict[str, Any]
+        self, role: str, name: str, pane_id: str, term: terminal.TermInfo
     ) -> None:
         """Answer a folder-trust dialog shown by the restarted agy, if any."""
-        screen = self.get_pane_content(pane_id=pane_id, name=name)
-        if not screen or not lead_roles.find_trust_folder_dialog(screen):
+        pane_text = self.get_pane_content(pane_id=pane_id, name=name)
+        if not pane_text or not screen.find_trust_folder_dialog(pane_text):
             return
         worker = self.state.get("workers", {}).get(role, {})
         worktree = (
             str(worker.get("worktree") or "") if isinstance(worker, dict) else ""
-        ) or str(agent_data.get("cwd") or "")
+        ) or str(term.pane_cwd or "")
         if not worktree:
             default_wt = (
                 self.worktree_root / f"{self.prefix}-m{self.issue}"
@@ -5236,7 +5202,7 @@ class Relay:
                 else self.worktree_root / f"{self.prefix}-x{self.issue}"
             )
             worktree = str(default_wt)
-        ok, _ = lead_roles.answer_folder_trust(name, worktree, screen)
+        ok, _ = lead_roles.answer_folder_trust(name, worktree, pane_text)
         if ok:
             self.log(
                 f"wait_for_conclusion [{role}]: answered folder trust dialog for {name} after agy-swap hop"
@@ -5251,15 +5217,18 @@ class Relay:
 
         deadline = self.clock() + AGY_SWAP_HOP_GRACE
         while True:
-            agent_data = self._probe_pane_agy(pane_id)
-            if agent_data is not None:
-                res_rename = self.run_cmd(["herdr", "agent", "rename", pane_id, name])
-                if res_rename.returncode == 0:
+            term = self._probe_pane_agy(pane_id)
+            if term is not None:
+                try:
+                    terminal.set_alias(pane_id, name)
+                except terminal.TerminalError as err:
+                    self.log(f"reclaim_agy_swap_worker: rename {pane_id} to {name} failed: {err}")
+                else:
                     self.log(f"worker {name} re-claimed after agy-swap hop on {pane_id}")
-                    resolved_pane = str(agent_data.get("pane_id") or pane_id)
+                    resolved_pane = str(term.ref or pane_id)
                     self._update_worker_pane(role, resolved_pane)
                     self._worker_agent_kinds.pop(name, None)
-                    self._answer_trust_after_reclaim(role, name, resolved_pane, agent_data)
+                    self._answer_trust_after_reclaim(role, name, resolved_pane, term)
                     return True
             now = self.clock()
             remaining = deadline - now
@@ -5270,23 +5239,22 @@ class Relay:
     def resolve_worker_pane(self, role: str, name: str) -> tuple[str | None, str]:
         """Resolves (pane_id, wake_detail) for a worker.
 
-        Queries `herdr agent get <name>` first to find its current pane.
+        Queries `terminal.get(name)` first to find its current pane.
         If found:
           - if different from state workers.<role>.pane (or if pane not set),
             updates workers.<role>.pane and saves state.
           - returns (resolved_pane, resolved_pane).
-        If agent get fails or has no pane_id:
+        If terminal get fails or has no ref:
           - falls back to state's workers.<role>.pane if present, returning (pane_id, pane_id).
           - otherwise returns (None, name).
         """
-        res = self.run_cmd(["herdr", "agent", "get", name])
         resolved_pane = None
-        if res.returncode == 0:
-            try:
-                data = json.loads(res.stdout)
-                resolved_pane = data.get("result", {}).get("agent", {}).get("pane_id")
-            except Exception:
-                resolved_pane = None
+        try:
+            term = terminal.get(name)
+        except terminal.TerminalError:
+            term = None
+        if term is not None:
+            resolved_pane = term.ref
 
         if resolved_pane:
             self._update_worker_pane(role, resolved_pane)
@@ -5301,21 +5269,13 @@ class Relay:
 
     def worker_status(self, name: str) -> tuple[bool, str, int | None]:
         """Return whether a worker is alive, its Herdr status, and completion sequence."""
-        res_get = self.run_cmd(["herdr", "agent", "get", name])
-        if res_get.returncode != 0:
-            return False, "", None
         try:
-            agent_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-            agent_status = str(agent_data.get("agent_status", ""))
-            raw_seq = agent_data.get("completion_seq")
-            completion_seq = int(raw_seq) if raw_seq is not None else None
-        except Exception:
+            term = terminal.get(name)
+        except terminal.TerminalError:
             return False, "", None
-        return (
-            agent_status not in ("stopped", "dead", "exited", "killed"),
-            agent_status,
-            completion_seq,
-        )
+        if term is None:
+            return False, "", None
+        return True, term.status, term.completion_seq
 
     def worker_alive(self, name: str) -> bool:
         alive, _, _ = self.worker_status(name)
@@ -5323,86 +5283,70 @@ class Relay:
 
     def get_pane_content(self, pane_id: str | None = None, name: str | None = None) -> str:
         if pane_id:
-            res = self.run_cmd(["herdr", "pane", "read", pane_id])
-            return res.stdout
-        if name:
-            res = self.run_cmd(
-                ["herdr", "agent", "read", name, "--source", "recent-unwrapped", "--lines", "200"]
-            )
-            return res.stdout
-        return ""
+            target = pane_id
+            read_kwargs: dict[str, Any] = {"source": "recent"}
+        elif name:
+            target = name
+            read_kwargs = {"source": "recent-unwrapped", "lines": 200}
+        else:
+            return ""
+        try:
+            text = terminal.read(target, **read_kwargs)
+        except terminal.TerminalError as exc:
+            self.log(f"READ {target}: failed ({exc.kind})")
+            return ""
+        text_bytes = len(text.encode("utf-8"))
+        text_lines = len(text.splitlines())
+        self.log(f"READ {target}: {text_bytes} bytes, {text_lines} lines")
+        return text
 
-    def is_agent_in_workspace(self, agent: dict[str, Any]) -> bool:
-        if not isinstance(agent, dict):
+    def _term_here(self, term: terminal.TermInfo) -> bool:
+        """Return whether *term* belongs to this relay's workspace."""
+        try:
+            place = terminal.place_name(self.workspace)
+        except terminal.TerminalError:
             return False
-        ws = agent.get("workspace_id") or agent.get("workspace")
-        if ws:
-            return str(ws) == str(self.workspace)
-        pane_id = str(agent.get("pane_id", ""))
-        if ":" in pane_id:
-            return pane_id.split(":", 1)[0] == str(self.workspace)
-        tab_id = str(agent.get("tab_id", ""))
-        if ":" in tab_id:
-            return tab_id.split(":", 1)[0] == str(self.workspace)
-        return True
-
-    def is_tab_in_workspace(self, tab: dict[str, Any] | str) -> bool:
-        if isinstance(tab, dict):
-            ws = tab.get("workspace_id") or tab.get("workspace")
-            if ws:
-                return str(ws) == str(self.workspace)
-            tab_id = str(tab.get("tab_id", ""))
-            pane_id = str(tab.get("pane_id", ""))
-            if ":" in tab_id:
-                return tab_id.split(":", 1)[0] == str(self.workspace)
-            if ":" in pane_id:
-                return pane_id.split(":", 1)[0] == str(self.workspace)
-            return True
-        tab_id = str(tab)
-        if ":" in tab_id:
-            return tab_id.split(":", 1)[0] == str(self.workspace)
-        return True
+        if place is None:
+            return False
+        return term.project == place
 
     def worker_tab_id(self, name: str) -> str | None:
         """Return the recorded or discovered Herdr tab id for a worker."""
         workers = self.state.get("workers", {})
         if isinstance(workers, dict):
-            for info in workers.values():
-                if isinstance(info, dict) and info.get("name") == name:
-                    tab_id = info.get("tab_id")
-                    if tab_id and self.is_tab_in_workspace(tab_id):
-                        return str(tab_id)
+            recorded_tabs = [
+                str(info["tab_id"])
+                for info in workers.values()
+                if isinstance(info, dict) and info.get("name") == name and info.get("tab_id")
+            ]
+            if recorded_tabs:
+                try:
+                    terms = terminal.list_terms()
+                except terminal.TerminalError:
+                    terms = None
+                if terms is not None:
+                    for tab_id in recorded_tabs:
+                        if any(t.group == tab_id and self._term_here(t) for t in terms):
+                            return tab_id
 
-        res_ag = self.run_cmd(["herdr", "agent", "get", name])
-        if res_ag.returncode == 0:
-            try:
-                data = json.loads(res_ag.stdout)
-                agent = data.get("result", {}).get("agent", {})
-                if isinstance(agent, dict):
-                    if not self.is_agent_in_workspace(agent):
-                        return None
-                    tab_id = agent.get("tab_id")
-                    if tab_id and self.is_tab_in_workspace(tab_id):
-                        return str(tab_id)
-            except Exception:
-                pass
+        try:
+            term = terminal.get(name)
+        except terminal.TerminalError:
+            term = None
+        if term is not None:
+            if not self._term_here(term):
+                return None
+            if term.group:
+                return term.group
 
-        res_tabs = self.run_cmd(["herdr", "tab", "list"])
-        if res_tabs.returncode == 0:
-            try:
-                tabs_data = json.loads(res_tabs.stdout)
-                if isinstance(tabs_data, dict):
-                    tabs_data = tabs_data.get("result", tabs_data)
-                tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
-                for tab in tabs:
-                    if isinstance(tab, dict) and tab.get("label") == name:
-                        if not self.is_tab_in_workspace(tab):
-                            continue
-                        tab_id = tab.get("tab_id")
-                        if tab_id and self.is_tab_in_workspace(tab_id):
-                            return str(tab_id)
-            except Exception:
-                pass
+        try:
+            terms = terminal.list_terms()
+        except terminal.TerminalError:
+            terms = None
+        if terms is not None:
+            for term in terms:
+                if term.group_name == name and self._term_here(term) and term.group:
+                    return term.group
         return None
 
     def _record_worker_session(self, name: str, session_id: str) -> None:
@@ -5448,7 +5392,7 @@ class Relay:
             return name[len(expected):].isalpha()
         return False
 
-    def _worker_worktrees(self, name: str, agent: dict[str, Any]) -> list[Path]:
+    def _worker_worktrees(self, name: str, pane_cwd: str | None) -> list[Path]:
         """Collect deduplicated git worktree paths associated with *name*."""
         raw_paths: list[str] = []
         workers = self.state.get("workers", {})
@@ -5458,7 +5402,7 @@ class Relay:
                     wt = str(info.get("worktree") or "").strip()
                     if wt:
                         raw_paths.append(wt)
-        cwd = str(agent.get("cwd") or "").strip()
+        cwd = str(pane_cwd or "").strip()
         if cwd:
             raw_paths.append(cwd)
 
@@ -5481,7 +5425,11 @@ class Relay:
         return worktrees
 
     def _worktree_has_unpushed_changes(self, worktree: Path) -> tuple[bool, str]:
-        """Return (True, reason) if *worktree* has uncommitted changes or unpushed commits."""
+        """Return (True, reason) if *worktree* has uncommitted changes or unpushed commits.
+
+        Merge commits on a detached HEAD do not count as unpushed changes,
+        because reviewers create a trial merge of the target branch there.
+        """
         status_res = self.run_cmd(["git", "-C", str(worktree), "status", "--porcelain"])
         if status_res.returncode != 0:
             return True, "git status check failed"
@@ -5511,7 +5459,9 @@ class Relay:
                 == 0
             ]
             if existing_refs:
-                cnt_res = self.run_cmd(["git", "-C", str(worktree), "rev-list", "--count", "HEAD", "--not", *existing_refs])
+                cnt_res = self.run_cmd(
+                    ["git", "-C", str(worktree), "rev-list", "--count", "--no-merges", "HEAD", "--not", *existing_refs]
+                )
                 if cnt_res.returncode != 0 or int(cnt_res.stdout.strip() or "0") > 0:
                     return True, "unpushed commits"
                 return False, ""
@@ -5530,25 +5480,18 @@ class Relay:
     ) -> tuple[bool, bool]:
         """Try to close *name*'s tab and return (closed, retry_later)."""
         try:
-            res_ag = self.run_cmd(["herdr", "agent", "get", name])
-        except Exception as exc:
-            self.log(f"keeping {name} tab: status check failed: {exc}")
-            return False, False
-        if res_ag.returncode != 0:
+            term = terminal.get(name)
+        except terminal.TerminalError:
             self.log(f"keeping {name} tab: worker status unavailable")
             return False, False
-        try:
-            data = json.loads(res_ag.stdout)
-            agent = data.get("result", {}).get("agent", {})
-        except (TypeError, json.JSONDecodeError):
-            self.log(f"keeping {name} tab: invalid worker status")
+        if term is None:
+            self.log(f"keeping {name} tab: worker status unavailable")
             return False, False
-        if not isinstance(agent, dict) or not self.is_agent_in_workspace(agent):
+        if not self._term_here(term):
             return False, False
-        session_id = _extract_claude_session_id(agent)
-        if session_id:
-            self._record_worker_session(name, session_id)
-        status = str(agent.get("agent_status") or "").strip().lower()
+        if term.kind == "claude" and term.session_id:
+            self._record_worker_session(name, term.session_id)
+        status = term.status.strip().lower()
         if status not in ("idle", "done"):
             self.log(f"keeping {name} tab: worker status is {status or 'unknown'}")
             return False, status == "working"
@@ -5556,13 +5499,13 @@ class Relay:
             self.log(f"keeping {name} tab: role {self._active_role} is active")
             return False, True
         if check_dirty:
-            for worktree in self._worker_worktrees(name, agent):
+            for worktree in self._worker_worktrees(name, term.pane_cwd):
                 dirty, reason = self._worktree_has_unpushed_changes(worktree)
                 if dirty:
                     self.log(f"keeping {name} tab: {reason}")
                     return False, True
         tab_id = self.worker_tab_id(name)
-        if not tab_id or not self.is_tab_in_workspace(tab_id):
+        if not tab_id:
             return False, False
         try:
             closed = lead_cleanup.close_herdr_tab(tab_id, dry_run=False, quiet=True)
@@ -5628,9 +5571,27 @@ class Relay:
     def _role_worker_name(self, role: str) -> str:
         return str(self.state.get("workers", {}).get(role, {}).get("name", "") or "")
 
+    def _send(self, name: str, text: str) -> bool:
+        """Send *text* to worker *name* via terminal.send."""
+        self.log(f"send {name}: {text}")
+        try:
+            terminal.send(name, text)
+        except terminal.TerminalError as exc:
+            self.log(f"send {name}: failed {exc}")
+            return False
+        self.log(f"send {name}: ok")
+        return True
+
+    def _interrupt(self, name: str) -> None:
+        """Send an esc key to interrupt a worker."""
+        try:
+            terminal.press(name, "esc")
+        except terminal.TerminalError as exc:
+            self.log(f"interrupt {name}: failed {exc}")
+
     def _send_heal_prompt(self, name: str, text: str) -> None:
         if name.startswith(f"{self.prefix}-"):
-            self.run_cmd(["herdr", "agent", "prompt", name, text])
+            self._send(name, text)
 
     def _note_heal_prompt(self, role: str, key: str, reason: str) -> None:
         """Count one nudge in a per-role heal key (capped at 1 by the callers) and log it."""
@@ -5642,7 +5603,7 @@ class Relay:
         self.save_state()
 
     def _read_pr_head(self, pr: int, fallback: str) -> str:
-        res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        res = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         if res.returncode == 0:
             try:
                 return str(json.loads(res.stdout).get("headRefOid", fallback))
@@ -5652,7 +5613,7 @@ class Relay:
 
     def _fresh_done_for(self, role: str, head: str) -> bool:
         """Whether a fresh issue comment for *role* has a first line `DONE <sha>` naming *head*."""
-        res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         comments: list[dict[str, Any]] = []
         if res.returncode == 0:
             try:
@@ -5730,8 +5691,8 @@ class Relay:
     def wait_for_pr_after_done(self, name: str, pane: str | None) -> list[dict[str, Any]]:
         """A DONE is out but `issue-<n>` has no pull request: nudge once, wait, then wake no-pr."""
         def list_prs() -> list[dict[str, Any]]:
-            res = self.run_cmd(
-                ["gh", "pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
+            res = self.gh(
+                ["pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
             )
             if res.returncode == 0:
                 try:
@@ -5797,8 +5758,8 @@ class Relay:
 
         for _ in range(self.done_head_retry_attempts):
             time.sleep(max(self.done_head_retry_interval, 0.0))
-            pr_view = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "headRefOid"]
+            pr_view = self.gh(
+                ["pr", "view", str(pr), "--json", "headRefOid"]
             )
             if pr_view.returncode == 0:
                 try:
@@ -5831,25 +5792,23 @@ class Relay:
         wait that expires is `timeout` only when Herdr cannot report a live
         working agent; a live working agent keeps the relay polling.
         """
-        timeout_ms = int(min(self.poll_interval, 60.0) * 1000)
-        res = self.run_cmd(["herdr", "agent", "wait", name, "--timeout", str(timeout_ms)])
+        timeout = min(self.poll_interval, 60.0)
+        try:
+            status = terminal.wait_status(
+                name, until=("idle", "done", "blocked"), timeout=timeout
+            )
+        except terminal.TerminalError:
+            status = None
         pane_text = self.get_pane_content(pane_id=pane_id, name=name)
-        status_line = res.stdout.strip().splitlines()[-1].lower() if res.stdout.strip() else ""
-        if res.returncode != 0:
-            if "timeout" not in status_line and res.returncode != 1:
-                return "error", pane_text
+        if status is None:
             alive, agent_status, _ = self.worker_status(name)
             if alive and agent_status == "working":
                 return "working", pane_text
             if alive and agent_status in ("idle", "done"):
                 return agent_status, pane_text
             return "timeout", pane_text
-        if "blocked" in status_line:
-            return "blocked", pane_text
-        if "working" in status_line:
-            return "working", pane_text
-        if "idle" in status_line:
-            return "idle", pane_text
+        if status in ("blocked", "working", "idle"):
+            return status, pane_text
         return "done", pane_text
 
     def wait_worker_leave_working(self, name: str) -> tuple[str, float]:
@@ -5857,44 +5816,24 @@ class Relay:
 
         Returns (status, elapsed_seconds).
         """
-        timeout_ms = max(int(self.worker_loop_esc_timeout * 1000), 1)
-        cmd = [
-            "herdr",
-            "agent",
-            "wait",
-            name,
-            "--until",
-            "idle",
-            "--until",
-            "done",
-            "--until",
-            "blocked",
-            "--timeout",
-            str(timeout_ms),
-        ]
+        timeout = max(self.worker_loop_esc_timeout, 0.001)
         t0 = time.time()
-        res = self.run_cmd(cmd)
+        try:
+            status = terminal.wait_status(
+                name, until=("idle", "done", "blocked"), timeout=timeout
+            )
+        except terminal.TerminalError:
+            status = None
         elapsed = time.time() - t0
-        status_line = res.stdout.strip().splitlines()[-1].lower() if res.stdout.strip() else ""
-        if res.returncode == 0:
-            if "blocked" in status_line:
-                return "blocked", elapsed
-            if "done" in status_line:
-                return "done", elapsed
-            if "working" in status_line:
-                return "working", elapsed
-            if "idle" in status_line:
-                return "idle", elapsed
-            return status_line or "idle", elapsed
+        if status is not None:
+            return status, elapsed
 
         alive, agent_status, _ = self.worker_status(name)
         if alive and agent_status in ("idle", "done", "blocked"):
             return agent_status, elapsed
         if alive and agent_status == "working":
             return "working", elapsed
-        if "timeout" in status_line or res.returncode == 1:
-            return "working", elapsed
-        return "error", elapsed
+        return "working", elapsed
 
     def issue_branch_commit_time(self) -> float | None:
         """Committer time of the issue branch tip, or None when it cannot be read."""
@@ -6087,13 +6026,13 @@ class Relay:
         """
         if name in self._worker_agent_kinds:
             return self._worker_agent_kinds[name]
-        res = self.run_cmd(["herdr", "agent", "get", name])
-        if res.returncode != 0:
-            return ""
         try:
-            kind = str(json.loads(res.stdout).get("result", {}).get("agent", {}).get("agent") or "")
-        except Exception:
+            term = terminal.get(name)
+        except terminal.TerminalError:
             return ""
+        if term is None:
+            return ""
+        kind = term.kind or ""
         self._worker_agent_kinds[name] = kind
         return kind
 
@@ -6247,38 +6186,27 @@ class Relay:
         now: float,
         other_states: dict[str, dict[str, Any]],
     ) -> bool:
-        """Read `herdr agent list` and return True if another Claude agent entered working
+        """Read terminal list and return True if another Claude agent entered working
         after the wait began and stayed continuously working for QUOTA_WAIT_STUCK_SECONDS.
         """
-        res = self.run_cmd(["herdr", "agent", "list"])
-        if res.returncode != 0:
-            return False
         try:
-            payload = json.loads(res.stdout)
-        except Exception:
-            return False
-        result = payload.get("result", payload) if isinstance(payload, dict) else {}
-        agents = result.get("agents") if isinstance(result, dict) else None
-        if not isinstance(agents, list):
+            terms = terminal.list_terms()
+        except terminal.TerminalError:
             return False
 
         seen_keys: set[str] = set()
-        for entry in agents:
-            if not isinstance(entry, dict):
+        for term in terms:
+            if term.kind != "claude":
                 continue
-            entry_name = str(entry.get("name") or "")
-            entry_pane = str(entry.get("pane_id") or "")
-            if (worker_name and entry_name == worker_name) or (
-                worker_pane and entry_pane == worker_pane
+            if (worker_name and term.name == worker_name) or (
+                worker_pane and term.ref == worker_pane
             ):
                 continue
-            if str(entry.get("agent") or "") != "claude":
-                continue
-            key = entry_pane or entry_name
+            key = term.ref or term.name
             if not key:
                 continue
             seen_keys.add(key)
-            status = str(entry.get("agent_status") or "").strip().lower()
+            status = term.status.strip().lower()
             rec = other_states.setdefault(
                 key, {"saw_non_working": False, "working_since": None}
             )
@@ -6524,7 +6452,7 @@ class Relay:
                 return ConclusionResult("heal", action)
             if action == "prompt":
                 if name.startswith(f"{self.prefix}-"):
-                    self.run_cmd(["herdr", "agent", "prompt", name, prompt])
+                    self._send(name, prompt)
                 self.note_self_heal(role, "prompt", reason, name, cause=cause)
                 continue
             if role in ("implement", "fixer"):
@@ -6845,7 +6773,7 @@ class Relay:
                                     f"wait_for_conclusion [{role}]: worker {name} Gemini 503 detected "
                                     f"(attempt {gemini_503_count + 1}/{len(self.gemini_503_retry_intervals)}), sending 继续"
                                 )
-                                self.run_cmd(["herdr", "agent", "prompt", name, "继续"])
+                                self._send(name, "继续")
                             gemini_503_count += 1
                             gemini_503_last_attempt_time = now
                             gemini_503_prompt_sent_pane = pane_text
@@ -6991,7 +6919,7 @@ class Relay:
                     if retries < len(intervals):
                         if now - api_error_last_attempt_time >= intervals[retries]:
                             if name.startswith(f"{self.prefix}-"):
-                                self.run_cmd(["herdr", "agent", "prompt", name, API_ERROR_PROMPT])
+                                self._send(name, API_ERROR_PROMPT)
                             self.note_self_heal(
                                 role, "api-retry", "api-error", f"agent={name} line={api_error_last_line[:120]}"
                             )
@@ -7124,7 +7052,7 @@ class Relay:
                                 self.log(
                                     f"wait_for_conclusion [{role}]: worker {name} loop detected (1st time, tag='{frag}' count={count}), sending esc (attempt {attempt}/{max_esc_attempts})"
                                 )
-                                self.run_cmd(["herdr", "agent", "send-keys", name, "esc"])
+                                self._interrupt(name)
                                 wait_status, elapsed = self.wait_worker_leave_working(name)
                                 self.log(
                                     f"wait_for_conclusion [{role}]: worker {name} wait after esc (attempt {attempt}/{max_esc_attempts}): status={wait_status}, elapsed={elapsed:.3f}s"
@@ -7150,15 +7078,7 @@ class Relay:
                             self.log(
                                 f"wait_for_conclusion [{role}]: worker {name} left working (status={last_wait_status}), sending prompt"
                             )
-                            self.run_cmd(
-                                [
-                                    "herdr",
-                                    "agent",
-                                    "prompt",
-                                    name,
-                                    "继续做完，不要重复已经做过的探索。",
-                                ]
-                            )
+                            self._send(name, "继续做完，不要重复已经做过的探索。")
                             loop_start_time = time.time()
                         else:
                             self.log(
@@ -7302,9 +7222,9 @@ class Relay:
             # after it keeps waiting (#690).
             self.read_check_rollup(pr)
         repo_nwo = self.get_repo_name_with_owner()
-        res = self.run_cmd(
+        res = self.gh(
             [
-                "gh", "api", "-X", "PUT",
+                "api", "-X", "PUT",
                 f"repos/{repo_nwo}/pulls/{pr}/update-branch",
                 "-f", f"expected_head_sha={head}",
             ]
@@ -7322,7 +7242,7 @@ class Relay:
 
         new_head = head
         for attempt in range(self.update_branch_wait_attempts):
-            view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+            view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
             if view.returncode == 0:
                 try:
                     new_head = str(json.loads(view.stdout).get("headRefOid") or head)
@@ -7468,8 +7388,8 @@ class Relay:
     ) -> tuple[bool, str | None]:
         """Read the held PR's whole rollup: (concluded, head), head None when unread."""
         try:
-            res = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "statusCheckRollup,headRefOid,state"]
+            res = self.gh(
+                ["pr", "view", str(pr), "--json", "statusCheckRollup,headRefOid,state"]
             )
             if res.returncode != 0:
                 return False, None
@@ -8032,7 +7952,7 @@ class Relay:
         self._active_role = active_role
 
         def find_changeset_conclusion() -> str | None:
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -8099,7 +8019,7 @@ class Relay:
         new_head = parts[1]
 
         # Verify PR exists and matches new_head.
-        pr_view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        pr_view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         pr_head = new_head
         if pr_view.returncode == 0:
             try:
@@ -8143,7 +8063,7 @@ class Relay:
     ) -> str:
         brief_path = self.get_brief_path("review")
         if pr_comments is None or pr_body is None:
-            pr_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "body,comments"])
+            pr_res = self.gh(["pr", "view", str(pr), "--json", "body,comments"])
             if pr_res.returncode == 0:
                 try:
                     data = json.loads(pr_res.stdout)
@@ -8337,7 +8257,7 @@ class Relay:
         )
 
     def record_test_defect_stats(self) -> None:
-        res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+        res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
         if res.returncode != 0:
             self.log(f"skipping test-defect stats: gh issue view exited {res.returncode}")
             return
@@ -8408,7 +8328,7 @@ class Relay:
                 )
 
         def find_tw_conclusion() -> str | None:
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -8453,18 +8373,12 @@ class Relay:
             res = None
 
         if tw_comment is None and res is None:
-            tab_res = self.open_tab(tw_name, impl_worktree)
-            if tab_res.returncode != 0:
-                self.wake("error", f"tab step_test_writer: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}")
             try:
-                tab_json = json.loads(tab_res.stdout)
-                tw_pane = tab_json.get("result", {}).get("root_pane", {}).get("pane_id")
-                tw_tab_id = tab_json.get("result", {}).get("tab_id")
-            except Exception:
-                tw_pane = None
-                tw_tab_id = None
-            if not tw_pane:
-                self.wake("error", "tab step_test_writer: test-writer tab create returned no pane")
+                info = self.open_tab(tw_name, impl_worktree)
+            except terminal.TerminalError as err:
+                self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
+            tw_pane = info.ref
+            tw_tab_id = info.group
 
             brief_path = self.get_brief_path("test-writer")
             prompt = (
@@ -8540,19 +8454,12 @@ class Relay:
         self._active_role = None
 
         # test-writer finished. Dispatch implementer in new tab
-        tab_res = self.open_tab(impl_name, impl_worktree)
-        if tab_res.returncode != 0:
-            self.wake("error", f"tab step_test_writer: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}")
-        impl_pane = None
-        impl_tab_id = None
         try:
-            tab_json = json.loads(tab_res.stdout)
-            impl_pane = tab_json.get("result", {}).get("root_pane", {}).get("pane_id")
-            impl_tab_id = tab_json.get("result", {}).get("tab_id")
-        except Exception:
-            pass
-        if not impl_pane:
-            self.wake("error", "tab step_test_writer: implement tab create returned no pane")
+            info = self.open_tab(impl_name, impl_worktree)
+        except terminal.TerminalError as err:
+            self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
+        impl_pane = info.ref
+        impl_tab_id = info.group
 
         brief_path = self.get_brief_path("implement")
         prompt = (
@@ -8614,8 +8521,8 @@ class Relay:
         impl_pane, wake_detail = self.resolve_worker_pane("implement", impl_name)
 
         def find_impl_conclusion() -> str | None:
-            iss_res = self.run_cmd(
-                ["gh", "issue", "view", str(self.issue), "--json", "comments"]
+            iss_res = self.gh(
+                ["issue", "view", str(self.issue), "--json", "comments"]
             )
             comments = []
             if iss_res.returncode == 0:
@@ -8705,8 +8612,8 @@ class Relay:
         self.record_stage_time("implement_done", sha=done_sha)
 
         # Verify PR exists and head equals done_sha.
-        pr_res = self.run_cmd(
-            ["gh", "pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
+        pr_res = self.gh(
+            ["pr", "list", "--head", f"issue-{self.issue}", "--json", "number,headRefOid"]
         )
         prs = []
         if pr_res.returncode == 0:
@@ -8737,7 +8644,7 @@ class Relay:
         return pr_head
 
     def get_repo_name_with_owner(self) -> str:
-        res = self.run_cmd(["gh", "repo", "view", "--json", "nameWithOwner"])
+        res = self.gh(["repo", "view", "--json", "nameWithOwner"])
         if res.returncode == 0:
             try:
                 data = json.loads(res.stdout)
@@ -8756,23 +8663,14 @@ class Relay:
 
     def _create_worker_tab(self, label: str, cwd: Path) -> tuple[str, str]:
         """Create a Herdr tab for a worker and return (pane_id, tab_id)."""
-        tab_res = self.open_tab(label, cwd)
-        if tab_res.returncode != 0:
+        try:
+            info = self.open_tab(label, cwd)
+        except terminal.TerminalError as err:
             self.wake(
                 "error",
-                f"tab _create_worker_tab: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}",
+                f"tab _create_worker_tab: herdr tab create failed: {err}",
             )
-        pane_id = ""
-        tab_id = ""
-        try:
-            tab_json = json.loads(tab_res.stdout)
-            pane_id = str(tab_json.get("result", {}).get("root_pane", {}).get("pane_id") or "")
-            tab_id = str(tab_json.get("result", {}).get("tab_id") or "")
-        except Exception:
-            pass
-        if not pane_id:
-            self.wake("error", "tab _create_worker_tab: tab create returned no pane")
-        return pane_id, tab_id
+        return info.ref, info.group
 
     def _is_fixer_pinned_to_opus(self) -> bool:
         fixer_pin = (self.pins.get("fixer") or "").split(":", 1)[0]
@@ -8862,7 +8760,7 @@ class Relay:
             f"{RELAY_HANDOFF_NOTE_LEAD_IN} {worker_name}，准许修改测试文件：{files_text}\n"
             "原因：修复人仅差上述测试文件且无其他待领队裁定事项，按 #2256 转由测试写手按 fixer.md 修复。"
         )
-        res = self.run_cmd(["gh", "issue", "comment", str(self.issue), "--body", note])
+        res = self.gh(["issue", "comment", str(self.issue), "--body", note])
         if res.returncode != 0:
             detail = res.stderr.strip() or res.stdout.strip() or "gh failed"
             self.log(f"warning: failed to post handoff note on #{self.issue}: {detail}")
@@ -8922,17 +8820,13 @@ class Relay:
 
         tw_alive = False
         tw_pane = ""
-        res_get = self.run_cmd(["herdr", "agent", "get", tw_name])
-        if res_get.returncode == 0:
-            try:
-                ag_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-                if isinstance(ag_data, dict) and self.is_agent_in_workspace(ag_data):
-                    ag_st = str(ag_data.get("agent_status", ""))
-                    if ag_st not in ("stopped", "dead", "exited", "killed"):
-                        tw_alive = True
-                        tw_pane = str(ag_data.get("pane_id") or "")
-            except Exception:
-                pass
+        try:
+            term = terminal.get(tw_name)
+        except terminal.TerminalError:
+            term = None
+        if term is not None and self._term_here(term):
+            tw_alive = True
+            tw_pane = term.ref
 
         prompt = self._fixer_test_writer_prompt(
             worktree=worktree,
@@ -8945,8 +8839,7 @@ class Relay:
         if tw_alive:
             if not tw_pane and isinstance(tw_worker, dict):
                 tw_pane = str(tw_worker.get("pane") or "")
-            p_res = self.run_cmd(["herdr", "agent", "prompt", tw_name, prompt])
-            if p_res.returncode == 0:
+            if self._send(tw_name, prompt):
                 base_info = dict(tw_worker) if isinstance(tw_worker, dict) else {}
                 base_info.pop("retire_pending", None)
                 if isinstance(tw_worker, dict):
@@ -9034,16 +8927,10 @@ class Relay:
             self.close_worker_tab(impl_name)
             is_alive = False
         else:
-            is_alive = False
-            chk_ag = self.run_cmd(["herdr", "agent", "get", impl_name])
-            if chk_ag.returncode == 0:
-                try:
-                    ag_data = json.loads(chk_ag.stdout).get("result", {}).get("agent", {})
-                    ag_st = ag_data.get("agent_status", "")
-                    if ag_st not in ("stopped", "dead", "exited", "killed"):
-                        is_alive = True
-                except Exception:
-                    is_alive = True
+            try:
+                is_alive = terminal.get(impl_name) is not None
+            except terminal.TerminalError:
+                is_alive = False
 
         if is_alive:
             if tw_fixer_active:
@@ -9062,8 +8949,7 @@ class Relay:
                     f"Parameters: ISSUE={self.issue} PR={review_link} BRANCH={branch} "
                     f"WORKTREE={worktree} TARGET={self.target} RESUME=yes.{extra_part}"
                 )
-            p_res = self.run_cmd(["herdr", "agent", "prompt", impl_name, prompt])
-            if p_res.returncode != 0:
+            if not self._send(impl_name, prompt):
                 is_alive = False
             else:
                 self.record_dispatched_at("implement")
@@ -9158,7 +9044,7 @@ class Relay:
         def find_repair_conclusion() -> str | None:
             nonlocal rereview_accepted
             rereview_accepted = False
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -9250,7 +9136,7 @@ class Relay:
         new_head = parts[1]
 
         # Verify PR exists and matches new_head.
-        pr_view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        pr_view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         pr_head = new_head
         if pr_view.returncode == 0:
             try:
@@ -9334,7 +9220,7 @@ class Relay:
         self._active_role = active_role
 
         def find_repair_conclusion() -> str | None:
-            iss_res = self.run_cmd(["gh", "issue", "view", str(self.issue), "--json", "comments"])
+            iss_res = self.gh(["issue", "view", str(self.issue), "--json", "comments"])
             comments = []
             if iss_res.returncode == 0:
                 try:
@@ -9401,7 +9287,7 @@ class Relay:
         new_head = parts[1]
 
         # Verify PR exists and matches new_head.
-        pr_view = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "headRefOid"])
+        pr_view = self.gh(["pr", "view", str(pr), "--json", "headRefOid"])
         pr_head = new_head
         if pr_view.returncode == 0:
             try:
@@ -9487,7 +9373,7 @@ class Relay:
             invalid_pass_urls: set[str] = set()
 
             # Check existing comments and head on PR
-            pr_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "body,comments,headRefOid"])
+            pr_res = self.gh(["pr", "view", str(pr), "--json", "body,comments,headRefOid"])
             pr_comments = []
             pr_body = ""
             if pr_res.returncode == 0:
@@ -9540,8 +9426,8 @@ class Relay:
             def blocked_superseded(blocked: dict[str, Any]) -> bool:
                 # Read the issue only when a review BLOCKED is in play (#1019).
                 if not latest_done_cache:
-                    issue_res = self.run_cmd(
-                        ["gh", "issue", "view", str(self.issue), "--json", "comments"]
+                    issue_res = self.gh(
+                        ["issue", "view", str(self.issue), "--json", "comments"]
                     )
                     issue_comments: list[dict[str, Any]] = []
                     if issue_res.returncode == 0:
@@ -9863,20 +9749,12 @@ class Relay:
                 elif (reviewer_worktree / ".git").exists() and self.review_worktree_head(reviewer_worktree) != pr_head:
                     self.checkout_review_worktree(reviewer_worktree, pr_head)
 
-                tab_res = self.open_tab(reviewer_name, reviewer_worktree)
-                if tab_res.returncode != 0:
-                    self.wake("error", f"tab step_review: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}")
-
-                tab_id = None
-                pane_id = None
                 try:
-                    tab_json = json.loads(tab_res.stdout)
-                    pane_id = tab_json.get("result", {}).get("root_pane", {}).get("pane_id")
-                    tab_id = tab_json.get("result", {}).get("tab_id")
-                except Exception:
-                    pass
-                if not pane_id:
-                    self.wake("error", "tab step_review: review tab create returned no pane")
+                    info = self.open_tab(reviewer_name, reviewer_worktree)
+                except terminal.TerminalError as err:
+                    self.wake("error", f"tab step_review: herdr tab create failed: {err}")
+                pane_id = info.ref
+                tab_id = info.group
                 review_wake_detail = pane_id
 
                 review_token = self.rotate_review_token()
@@ -9937,7 +9815,7 @@ class Relay:
 
             # Wait for review worker
             def find_rev_conclusion() -> str | None:
-                pr_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "comments"])
+                pr_res = self.gh(["pr", "view", str(pr), "--json", "comments"])
                 pr_comments = []
                 if pr_res.returncode == 0:
                     try:
@@ -10089,7 +9967,7 @@ class Relay:
         if (self.coord_dir / "main-red").is_file():
             self.log("LEAD_MERGED_SHA 未导出：main-red 标记在，本次按核心档全量检查")
             return env
-        res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "mergeCommit"])
+        res = self.gh(["pr", "view", str(pr), "--json", "mergeCommit"])
         oid = ""
         if res.returncode == 0:
             try:
@@ -10394,9 +10272,8 @@ class Relay:
                 self.log(f"main CI wait timed out for {target_sha} after {elapsed:.1f}s, no wake")
                 return "timeout", None
 
-            res = self.run_cmd(
+            res = self.gh(
                 [
-                    "gh",
                     "run",
                     "list",
                     "--commit",
@@ -10457,8 +10334,8 @@ class Relay:
 
                 jobs = run.get("jobs")
                 if jobs is None and run_id is not None:
-                    view_res = self.run_cmd(
-                        ["gh", "run", "view", str(run_id), "--json", "jobs,conclusion"]
+                    view_res = self.gh(
+                        ["run", "view", str(run_id), "--json", "jobs,conclusion"]
                     )
                     if view_res.returncode == 0:
                         try:
@@ -10600,8 +10477,8 @@ class Relay:
             os.close(fd)
 
     def current_pr_head_and_state(self, pr: int, fallback_head: str) -> tuple[str, str]:
-        pr_view = self.run_cmd(
-            ["gh", "pr", "view", str(pr), "--json", "headRefOid,state"]
+        pr_view = self.gh(
+            ["pr", "view", str(pr), "--json", "headRefOid,state"]
         )
         current_head = fallback_head
         pr_state = "OPEN"
@@ -10630,8 +10507,8 @@ class Relay:
         return False
 
     def find_merge_main_conclusion(self) -> str | None:
-        iss_res = self.run_cmd(
-            ["gh", "issue", "view", str(self.issue), "--json", "comments"]
+        iss_res = self.gh(
+            ["issue", "view", str(self.issue), "--json", "comments"]
         )
         comments = []
         if iss_res.returncode == 0:
@@ -10860,8 +10737,8 @@ class Relay:
 
             # A draft waits for the Owner. An unreadable flag keeps the old path.
             is_draft: bool | None = None
-            draft_res = self.run_cmd(
-                ["gh", "pr", "view", str(pr), "--json", "isDraft"]
+            draft_res = self.gh(
+                ["pr", "view", str(pr), "--json", "isDraft"]
             )
             if draft_res.returncode == 0:
                 try:
@@ -10878,7 +10755,7 @@ class Relay:
             # Check mergeable status
             mergeable = "UNKNOWN"
             for attempt in range(6):
-                m_res = self.run_cmd(["gh", "pr", "view", str(pr), "--json", "mergeable"])
+                m_res = self.gh(["pr", "view", str(pr), "--json", "mergeable"])
                 if m_res.returncode == 0:
                     try:
                         mergeable = json.loads(m_res.stdout).get("mergeable", "UNKNOWN")
@@ -10931,24 +10808,22 @@ class Relay:
                             f"worktree step_merge: git worktree add failed: {res_wt.stderr.strip() or res_wt.stdout.strip()} tried={tried}",
                         )
 
-                existing_worker = None
+                existing_worker: terminal.TermInfo | None = None
                 other_ws_worker = False
-                res_get = self.run_cmd(["herdr", "agent", "get", mm_name])
-                if res_get.returncode == 0:
-                    try:
-                        agent_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-                        if isinstance(agent_data, dict):
-                            if self.is_agent_in_workspace(agent_data):
-                                existing_worker = agent_data
-                            else:
-                                other_ws_worker = True
-                    except Exception:
-                        pass
+                try:
+                    mm_term = terminal.get(mm_name)
+                except terminal.TerminalError:
+                    mm_term = None
+                if mm_term is not None:
+                    if self._term_here(mm_term):
+                        existing_worker = mm_term
+                    else:
+                        other_ws_worker = True
 
                 if other_ws_worker:
                     self._wake_pinned("merge-main", "no-start", f"agent_name_taken {mm_name}")
-                elif existing_worker:
-                    existing_status = str(existing_worker.get("agent_status", "")).lower()
+                elif existing_worker is not None:
+                    existing_status = existing_worker.status.lower()
                     if existing_status in ("working", "blocked"):
                         mm_pane = self.record_merge_main_worker(mm_name, mm_worktree)
                         self.handle_merge_main(reviewed_head, mm_name, mm_pane)
@@ -10988,9 +10863,8 @@ class Relay:
                     # head goes round the loop to be judged, and nothing merges yet.
                     continue
                 # gh pr merge <pr> --squash --match-head-commit <当前 head>
-                merge_res = self.run_cmd(
+                merge_res = self.gh(
                     [
-                        "gh",
                         "pr",
                         "merge",
                         str(pr),
@@ -11019,9 +10893,8 @@ class Relay:
         if self.state.get("pr"):
             return
 
-        res = self.run_cmd(
+        res = self.gh(
             [
-                "gh",
                 "pr",
                 "list",
                 "--head",
