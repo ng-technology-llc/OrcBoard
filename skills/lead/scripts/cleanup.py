@@ -46,6 +46,7 @@ from reclaim import (  # noqa: E402
     default_target,
     gone_worker_mount,
     group_connections,
+    herdr_one_shot_pane_roots,
     herdr_pane_roots,
     is_pane_shell,
     process_connections,
@@ -499,9 +500,12 @@ def _pane_roots_with_ancestors(
     command_line: str,
     table: dict[int, tuple[int, int, str]],
 ) -> set[int] | None:
-    """Include live descendants of pane roots so child processes under one-shot panes are not stopped."""
+    """Include live descendants of one-shot panes (shell_pid is None) without widening shell roots."""
     roots = pane_roots_for(command_line)
     if not roots or pid in roots:
+        return roots
+    one_shot_roots = herdr_one_shot_pane_roots()
+    if not one_shot_roots:
         return roots
     seen: set[int] = set()
     cur = pid
@@ -511,7 +515,7 @@ def _pane_roots_with_ancestors(
         if entry is None:
             break
         ppid = entry[0]
-        if ppid in roots:
+        if ppid in one_shot_roots:
             return roots | {pid}
         if ppid <= 1:
             break

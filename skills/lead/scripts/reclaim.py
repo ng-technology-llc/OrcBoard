@@ -2748,24 +2748,15 @@ def pane_round_memo(key: tuple, compute: Callable[[], Any]) -> Any:
         return memo[key]
 
 
-def herdr_pane_roots() -> set[int] | None:
-    """The shell pids of herdr's panes, or None when herdr could not be read.
-
-    herdr answers [] when it is down, and a live run always has at least the
-    Lead's own pane, so an empty answer counts as unreadable. Inside a
-    pane_roots_round() the first answer is kept for the rest of the round.
-    """
-    roots = pane_round_memo(("roots",), _read_herdr_pane_roots)
-    return None if roots is None else set(roots)
-
-
-def _read_herdr_pane_roots() -> set[int] | None:
+def _read_herdr_pane_root_sets() -> tuple[set[int], set[int]] | None:
+    """Return (shell_roots, one_shot_roots) from live panes, or None when unreadable."""
     from cleanup import get_herdr_panes, get_pane_process_info  # local: cleanup imports this module
 
     panes = get_herdr_panes()
     if not panes:
         return None
-    roots: set[int] = set()
+    shell_roots: set[int] = set()
+    one_shot_roots: set[int] = set()
     for pane in panes:
         if pane.get("state") not in (None, "live"):
             continue
@@ -2775,7 +2766,7 @@ def _read_herdr_pane_roots() -> set[int] | None:
             return None
         shell = _pid(info.get("shell_pid"))
         if shell is not None and shell > 0:
-            roots.add(shell)
+            shell_roots.add(shell)
         elif info.get("shell_pid") is None:
             fg_procs = info.get("foreground_processes")
             if isinstance(fg_procs, (list, tuple)):
@@ -2784,8 +2775,36 @@ def _read_herdr_pane_roots() -> set[int] | None:
                         continue
                     fg_pid = _pid(proc.get("pid"))
                     if fg_pid is not None and fg_pid > 0:
-                        roots.add(fg_pid)
-    return roots
+                        one_shot_roots.add(fg_pid)
+    return shell_roots, one_shot_roots
+
+
+def _pane_root_sets() -> tuple[set[int], set[int]] | None:
+    return pane_round_memo(("root_sets",), _read_herdr_pane_root_sets)
+
+
+def herdr_pane_roots() -> set[int] | None:
+    """The shell pids (and one-shot foreground pids) of live panes, or None when unreadable.
+
+    herdr answers [] when it is down, and a live run always has at least the
+    Lead's own pane, so an empty answer counts as unreadable. Inside a
+    pane_roots_round() the first answer is kept for the rest of the round.
+    """
+    roots = pane_round_memo(("roots",), _read_herdr_pane_roots)
+    return None if roots is None else set(roots)
+
+
+def herdr_one_shot_pane_roots() -> set[int] | None:
+    """Foreground pids of live one-shot panes (shell_pid is None), or None when unreadable."""
+    sets = _pane_root_sets()
+    return None if sets is None else set(sets[1])
+
+
+def _read_herdr_pane_roots() -> set[int] | None:
+    sets = _pane_root_sets()
+    if sets is None:
+        return None
+    return sets[0] | sets[1]
 
 
 WORKER_ROOT_MISSING_EVIDENCE = "worker-root-missing"

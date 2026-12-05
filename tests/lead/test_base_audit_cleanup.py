@@ -20,9 +20,11 @@ gh：判一个工人「做完」今天要问 GitHub，除非协作目录里有�
 """
 
 import json
+import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -955,6 +957,86 @@ class HcManagedCleanupAuditCase(unittest.TestCase):
         self.assertFalse(any("4194630" in line and line.startswith("stopped:") for line in wt_lines), wt_lines)
         self.assertFalse(any("4194631" in line and line.startswith("stopped:") for line in wt_lines), wt_lines)
         self.assertTrue(wt_clean.exists())
+
+    def test_live_shell_pane_descendants_stopped_in_orphan_and_finished_worktree(self):
+        """存活 shell 窗格的后代进程停在残留目录或已完结工作树里仍被停掉，shell 根仅匹配自身，一步终端仍保子进程。"""
+        main_sha = run(["git", "rev-parse", "HEAD"], cwd=self.project).out.strip()
+        (self.coord / "relay-7.json").write_text(
+            json.dumps({"issue": 7, "step": "done", "merged_sha": main_sha, "head": main_sha}),
+            encoding="utf-8",
+        )
+        wt_finished = self.wt_root / "orc-x7"
+        done_wt = run(["git", "worktree", "add", "-b", "issue-7", str(wt_finished), "main"], cwd=self.project)
+        self.assertEqual(done_wt.code, 0, done_wt.err)
+        old = time.time() - 3 * 3600
+        os.utime(wt_finished, (old, old))
+        orphan_dir = self.wt_root / "orc-x99"
+        orphan_dir.mkdir(parents=True)
+
+        # t1: 领队 shell 窗格（-zsh）
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t1", name="lead-demo", argv=["zsh"],
+            fg_name="zsh", fg_argv=["-zsh"], pid=4194601, fg_pid=4194601,
+            labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "lead"},
+        )
+        (self.coord / "seat.json").write_text(json.dumps({"pane_id": "t1"}), encoding="utf-8")
+        # t2: 另一个存活的 shell 窗格，停在已完结工作树内；自身是 shell 根应保留，但子进程不沿祖先链受保护
+        fhc.add_terminal(
+            self.hc, str(wt_finished), tid="t2", name="manual-shell", argv=["zsh"],
+            fg_name="zsh", fg_argv=["zsh"], pid=4194602, fg_pid=4194602,
+            labels={"orc.project": "demo"},
+        )
+        # t3: 无 shell 一步终端，自身与子进程继续受保护
+        fhc.add_terminal(
+            self.hc, str(orphan_dir), tid="t3", name="manual-oneshot", argv=["node", "keep.js"],
+            fg_name="node", fg_argv=["node", "keep.js"], pid=4194660, fg_pid=4194660,
+            labels={"orc.project": "demo"},
+        )
+
+        self._set_ps_rows([
+            _ps_row(4194601, 4194600, 4194601, "-zsh"),
+            _ps_row(4194602, 4194600, 4194602, "zsh"),
+            _ps_row(4194640, 4194601, 4194640, "claude"),
+            _ps_row(4194650, 4194640, 4194650, "node server.js"),
+            _ps_row(4194651, 4194640, 4194651, "node worker.js"),
+            _ps_row(4194652, 4194602, 4194652, "node leftover.js"),
+            _ps_row(4194660, 1, 4194660, "node keep.js"),
+            _ps_row(4194661, 4194660, 4194661, "node child.js"),
+        ])
+        _sh(
+            self.stand_ins / "lsof",
+            "\n".join([
+                "#!/bin/sh",
+                'case "$*" in',
+                '  *"-d cwd"*)',
+                f'    printf "p4194602\\nczsh\\nn{wt_finished}\\n"',
+                f'    printf "p4194650\\ncnode\\nn{orphan_dir}\\n"',
+                f'    printf "p4194651\\ncnode\\nn{wt_finished}\\n"',
+                f'    printf "p4194652\\ncnode\\nn{wt_finished}\\n"',
+                f'    printf "p4194660\\ncnode\\nn{orphan_dir}\\n"',
+                f'    printf "p4194661\\ncnode\\nn{orphan_dir}\\n"',
+                "    ;;",
+                "esac",
+                "exit 0",
+                "",
+            ]),
+        )
+
+        clean_res = self._run_lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord),
+        )
+        self.assertEqual(clean_res.code, 0, clean_res.out + clean_res.err)
+        lines = clean_res.out.splitlines()
+        self.assertIn("kept: 4194602 pane-root", lines)
+        self.assertIn("kept: 4194660 pane-root", lines)
+        self.assertIn("kept: 4194661 pane-root", lines)
+        self.assertTrue(any(line.startswith("stopped: 4194650 ") for line in lines), lines)
+        self.assertTrue(any(line.startswith("stopped: 4194651 ") for line in lines), lines)
+        self.assertTrue(any(line.startswith("stopped: 4194652 ") for line in lines), lines)
+        self.assertFalse(any(line.startswith("kept: 4194650 ") for line in lines), lines)
+        self.assertFalse(any(line.startswith("kept: 4194651 ") for line in lines), lines)
+        self.assertFalse(any(line.startswith("kept: 4194652 ") for line in lines), lines)
 
     def test_reclaim_pane_verdict_and_workspace_fallback_rules(self):
         """验证 pane_verdict / _agent_pane_verdict / _empty_pane_verdict 签名与判定优先序及 workspace_id 回退。"""
