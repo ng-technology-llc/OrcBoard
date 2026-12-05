@@ -17,7 +17,7 @@ import auto_notify
 import domain.anomalies as anomalies
 import domain.lead_wake as domain_lead_wake
 import lead_health
-from orc.base import _hc, _herdr, github, screen as base_screen
+from orc.base import _hc, _herdr, github
 from orc.base.terminal import TerminalError, TerminalEvent
 import readonly
 import store.db as store_db
@@ -200,7 +200,7 @@ class TestLeadWake(unittest.TestCase):
         lead_wake_act.end_handover_suppression("alpha")
         self.assertFalse(lead_wake_act.is_handover_suppressed("alpha", now=310.0))
 
-    def test_signal2_working_60m_stall_reads_screen_once_and_dedups(self):
+    def test_signal2_working_60m_stall_wakes_once_without_screen_read_and_dedups(self):
         worker = {
             "pane_id": "t2",
             "name": "alp-x7",
@@ -223,20 +223,177 @@ class TestLeadWake(unittest.TestCase):
         runner = self._make_runner(snap_state=snap_state, sent_list=sent, read_screen=fake_read)
 
         runner.run_once(now=1000.0)
-        runner.run_once(now=1000.0 + 59 * 60)
+        runner.run_once(now=4540.0)  # 59m
         self.assertEqual(screen_reads, [])
         self.assertEqual(sent, [])
 
-        # At >= 60m, reads screen once and wakes once
-        runner.run_once(now=1000.0 + 60 * 60 + 1)
-        self.assertEqual(screen_reads, ["t2"])
+        # At >= 60m with status/turn unchanged, wakes once directly without reading screen
+        runner.run_once(now=4601.0)
+        self.assertEqual(screen_reads, [])
         self.assertEqual(len(sent), 1)
         self.assertIn("alp-x7", sent[0]["text"])
-        self.assertIn("shell", sent[0]["text"])
+        self.assertIn("60 分钟无变化", sent[0]["text"])
+        self.assertNotIn("读屏", sent[0]["text"])
 
-        # Subsequent round inside same stall interval neither re-reads immediately nor double-wakes
-        runner.run_once(now=1000.0 + 66 * 60)
+        # Subsequent rounds (even across runner restart) in same stall interval do not double-wake
+        runner.run_once(now=4960.0)
+        runner.run_once(now=8200.0)
+        self.assertEqual(screen_reads, [])
         self.assertEqual(len(sent), 1)
+
+        sent_restarted = []
+        runner_restarted = self._make_runner(
+            snap_state=snap_state, sent_list=sent_restarted, read_screen=fake_read
+        )
+        runner_restarted.run_once(now=8500.0)
+        self.assertEqual(screen_reads, [])
+        self.assertEqual(sent_restarted, [])
+
+        # Advancing turn starts a new interval; unchanged for another 60m wakes once again
+        snap_state["agents"][1]["completion_seq"] = 2
+        runner_restarted.run_once(now=9000.0)
+        runner_restarted.run_once(now=12540.0)  # 59m
+        self.assertEqual(sent_restarted, [])
+        runner_restarted.run_once(now=12601.0)  # 60m1s
+        self.assertEqual(len(sent_restarted), 1)
+        runner_restarted.run_once(now=13000.0)
+        self.assertEqual(len(sent_restarted), 1)
+        self.assertEqual(screen_reads, [])
+
+    def test_signal2_working_status_turn_or_event_change_resets_stall_timer(self):
+        agents, _ = self._project_ctx(
+            extra_agents=[
+                {
+                    "pane_id": "t2",
+                    "name": "alp-x7",
+                    "agent_status": "working",
+                    "turn": 1,
+                    "workspace": "alpha",
+                    "path": str(self.repo_dir),
+                },
+                {
+                    "pane_id": "t3",
+                    "name": "alp-x8",
+                    "agent_status": "working",
+                    "turn": 1,
+                    "workspace": "alpha",
+                    "path": str(self.repo_dir),
+                },
+                {
+                    "pane_id": "t4",
+                    "name": "alp-x9",
+                    "agent_status": "working",
+                    "turn": 1,
+                    "workspace": "alpha",
+                    "path": str(self.repo_dir),
+                },
+            ]
+        )
+        snap_state = {"agents": agents}
+        sent = []
+        screen_reads = []
+
+        def track_read(pane):
+            status = next((a["agent_status"] for a in snap_state["agents"] if a["pane_id"] == pane), None)
+            screen_reads.append((pane, status))
+            return ""
+
+        runner = self._make_runner(
+            snap_state=snap_state,
+            sent_list=sent,
+            read_screen=track_read,
+        )
+
+        # Baseline at t=1000
+        runner.run_once(now=1000.0)
+
+        # At t=4000 (50m): alp-x7 turn changes 1 -> 2; alp-x8 switches working -> idle -> working;
+        # alp-x9 receives only non-status/non-turn events (labels, created)
+        snap_state["agents"][1]["turn"] = 2
+        snap_state["agents"][2]["agent_status"] = "idle"
+        runner.push_event(TerminalEvent(type="labels", ref="t4", project="alpha", name="alp-x9", changed_at=4000.0))
+        runner.push_event(TerminalEvent(type="created", ref="t4", project="alpha", name="alp-x9"))
+        runner.run_once(now=4000.0)
+
+        snap_state["agents"][2]["agent_status"] = "working"
+        runner.run_once(now=4060.0)
+
+        # At t=4601 (60m1s since 1000): ONLY unchanged alp-x9 wakes; alp-x7 and alp-x8 stay silent
+        runner.run_once(now=4601.0)
+        self.assertEqual([s["text"] for s in sent if "alp-x9" in s["text"]], [sent[0]["text"]])
+        self.assertEqual(len(sent), 1)
+
+        # At t=7540 (59m since t=4000): alp-x7 and alp-x8 still stay silent
+        runner.run_once(now=7540.0)
+        self.assertEqual(len(sent), 1)
+
+        # At t=7601 (60m1s since t=4000): alp-x7 wakes once; alp-x8 still < 60m since 4060
+        runner.run_once(now=7601.0)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("alp-x7", sent[1]["text"])
+
+        # At t=7661 (60m1s since t=4060): alp-x8 wakes once; alp-x7 & alp-x9 do not repeat
+        runner.run_once(now=7661.0)
+        self.assertEqual(len(sent), 3)
+        self.assertIn("alp-x8", sent[2]["text"])
+
+        # Transient turn/status event between identical snapshots also resets timer
+        sent.clear()
+        runner.push_event(
+            TerminalEvent(type="turn", ref="t2", project="alpha", name="alp-x7", turn=3, changed_at=7700.0)
+        )
+        snap_state["agents"][1]["turn"] = 3
+        runner.run_once(now=7710.0)
+        # Another transient status toggle back to working at t=11000 resets timer before 60m
+        runner.push_event(
+            TerminalEvent(type="status", ref="t2", project="alpha", name="alp-x7", status="working", changed_at=11000.0)
+        )
+        runner.run_once(now=11010.0)
+        runner.run_once(now=11500.0)  # > 60m since 7710, only ~8m since 11010
+        self.assertEqual(sent, [])
+        self.assertFalse(any(st == "working" for _p, st in screen_reads), screen_reads)
+
+        # Direct domain check: turn None -> 1 counts as change, transient 1 -> None -> 1 does not reset
+        tracker, alerts = domain_lead_wake.update_working_tracker(
+            None,
+            [{"pane_id": "p1", "name": "alp-x10", "agent_status": "working"}],
+            prefix="alp",
+            project_key="alpha",
+            now=1000.0,
+        )
+        self.assertEqual(alerts, [])
+        tracker, alerts = domain_lead_wake.update_working_tracker(
+            tracker,
+            [{"pane_id": "p1", "name": "alp-x10", "agent_status": "working", "turn": 1}],
+            prefix="alp",
+            project_key="alpha",
+            now=4000.0,
+        )
+        self.assertEqual(alerts, [])
+        tracker, alerts = domain_lead_wake.update_working_tracker(
+            tracker,
+            [{"pane_id": "p1", "name": "alp-x10", "agent_status": "working"}],
+            prefix="alp",
+            project_key="alpha",
+            now=5000.0,
+        )
+        self.assertEqual(alerts, [])
+        tracker, alerts = domain_lead_wake.update_working_tracker(
+            tracker,
+            [{"pane_id": "p1", "name": "alp-x10", "agent_status": "working", "turn": 1}],
+            prefix="alp",
+            project_key="alpha",
+            now=7601.0,
+        )
+        self.assertEqual(len(alerts), 1)
+        tracker, alerts = domain_lead_wake.update_working_tracker(
+            tracker,
+            [{"pane_id": "p1", "name": "alp-x10", "agent_status": "working", "turn": 1}],
+            prefix="alp",
+            project_key="alpha",
+            now=8000.0,
+        )
+        self.assertEqual(alerts, [])
 
     def test_signal3_woken_red_markers_and_merge_batch_window(self):
         agents, _ = self._project_ctx()
@@ -1016,174 +1173,6 @@ class TestLeadWake(unittest.TestCase):
         self.assertEqual(len(ntfy2), 1)
         self.assertEqual(len(push2), 1)
         self.assertTrue(any("alp-x20" in s["text"] for s in sent2), sent2)
-
-    def test_signal2_active_progress_screen_does_not_wake(self):
-        agents, _ = self._project_ctx(
-            extra_agents=[{
-                "pane_id": "t2",
-                "name": "alp-x25",
-                "agent_status": "working",
-                "turn": 1,
-                "workspace": "alpha",
-                "path": str(self.repo_dir),
-            }]
-        )
-        sent: list[dict] = []
-        screen_box = {
-            "text": "Running integration tests...\n[4/12] test_worker_flow ...\nctrl+c / esc to interrupt"
-        }
-        runner = self._make_runner(
-            snap_state={"agents": agents},
-            sent_list=sent,
-            read_screen=lambda _pane: screen_box["text"],
-        )
-        runner.run_once(now=1000.0)
-        # First 60m check sees ongoing active test progress -> does not wake
-        runner.run_once(now=4600.0)
-        runner.run_once(now=4900.0)
-        self.assertEqual(sent, [])
-
-        # Next 60m check sees concrete progress advance ([4/12] -> [9/12]) -> still does not wake
-        screen_box["text"] = "Running integration tests...\n[9/12] test_other_flow ...\nctrl+c / esc to interrupt"
-        runner.run_once(now=8200.0)
-        self.assertEqual(sent, [])
-
-        # Another 60m with only a ticking timer and no real progress -> wakes once
-        screen_box["text"] = (
-            "Running integration tests...\n[9/12] test_other_flow ...\n(1h 02m 00s • esc to interrupt)"
-        )
-        runner.run_once(now=11800.0)
-        self.assertEqual(len(sent), 1)
-        self.assertIn("alp-x25", sent[0]["text"])
-
-    def test_signal2_background_wait_and_hints_past_output_timer_ticks_wake(self):
-        # 1) Background wait >= stall_threshold with ticking timer wakes on first 60m read (and across direct ticks)
-        agents_bg, _ = self._project_ctx(
-            extra_agents=[{
-                "pane_id": "t2",
-                "name": "alp-x26",
-                "agent": "claude",
-                "agent_status": "working",
-                "turn": 1,
-                "workspace": "alpha",
-                "path": str(self.repo_dir),
-            }]
-        )
-        sent_bg: list[dict] = []
-        bg_minutes = {"m": 1}
-        runner_bg = self._make_runner(
-            snap_state={"agents": agents_bg},
-            sent_list=sent_bg,
-            read_screen=lambda _p: f"• Waiting for background terminal (1h {bg_minutes['m']:02d}m 00s • esc to interrupt)",
-        )
-        runner_bg.run_once(now=1000.0)
-        runner_bg.run_once(now=4600.0)
-        self.assertEqual(len(sent_bg), 1)
-        self.assertIn("等待后台命令超时", sent_bg[0]["text"])
-
-        # Direct confirm_working_stall check: ticking timer on background wait never resets stall_reported
-        entry = {
-            "pane": "t2",
-            "name": "alp-x26",
-            "agent_kind": "claude",
-            "issue": 26,
-            "status": "working",
-            "turn": 1,
-            "last_change_at": 1000.0,
-            "stall_reported": False,
-            "stall_checked_at": None,
-            "screen_hash": None,
-        }
-        for step_min, now_ts in ((1, 4600.0), (2, 4900.0), (61, 8200.0), (181, 15400.0)):
-            scr = f"• Waiting for background terminal ({1 + step_min // 60}h {step_min % 60:02d}m 00s • esc to interrupt)"
-            entry, alert = domain_lead_wake.confirm_working_stall(
-                entry,
-                scr,
-                base_screen.screen_fingerprint(scr),
-                project_key="alpha",
-                now=now_ts,
-            )
-            self.assertIsNotNone(alert, scr)
-            self.assertTrue(entry["stall_reported"])
-
-        # 2) Static historical/completed test output (with or without interrupt hint) wakes at 60m, not 120m
-        static_screens = (
-            "Ran 12 tests in 3.2s\nOK",
-            "Running integration tests...\nRan 12 tests in 3.2s\nOK\nctrl+c / esc to interrupt",
-            "===== 12 passed in 3.20s =====\nesc to interrupt",
-        )
-        agents_hist, _ = self._project_ctx(
-            extra_agents=[
-                {
-                    "pane_id": f"t-hist-{idx}",
-                    "name": f"alp-x{60 + idx}",
-                    "agent": "claude",
-                    "agent_status": "working",
-                    "turn": 1,
-                    "workspace": "alpha",
-                    "path": str(self.repo_dir),
-                }
-                for idx in range(len(static_screens))
-            ]
-        )
-        sent_hist: list[dict] = []
-        screen_by_pane = {f"t-hist-{idx}": txt for idx, txt in enumerate(static_screens)}
-        runner_hist = self._make_runner(
-            snap_state={"agents": agents_hist},
-            sent_list=sent_hist,
-            read_screen=lambda p: screen_by_pane.get(p, ""),
-        )
-        runner_hist.run_once(now=10000.0)
-        sent_hist.clear()
-        runner_hist.run_once(now=13600.0)
-        self.assertEqual(len(sent_hist), len(static_screens), sent_hist)
-        for idx in range(len(static_screens)):
-            self.assertTrue(any(f"alp-x{60 + idx}" in s["text"] for s in sent_hist), sent_hist)
-
-        # 3) Hint-only / generic spinner with ticking timer digits does NOT count as progress
-        entry_timer = {
-            "pane": "t-spin",
-            "name": "alp-x28",
-            "agent_kind": "claude",
-            "issue": 28,
-            "status": "working",
-            "turn": 1,
-            "last_change_at": 1000.0,
-            "stall_reported": False,
-            "stall_checked_at": None,
-            "screen_hash": None,
-        }
-        hint_only = "• Working (5m 10s • esc to interrupt)"
-        updated_hint, alert_hint = domain_lead_wake.confirm_working_stall(
-            entry_timer,
-            hint_only,
-            base_screen.screen_fingerprint(hint_only),
-            project_key="alpha",
-            now=4600.0,
-        )
-        self.assertIsNotNone(alert_hint)
-        self.assertTrue(updated_hint["stall_reported"])
-
-        # Even when an initial screen showed active progress, a subsequent read differing only in timer digits wakes
-        active_1 = "[4/12] Running test_worker_flow (5m 10s • esc to interrupt)"
-        updated_1, alert_1 = domain_lead_wake.confirm_working_stall(
-            entry_timer,
-            active_1,
-            base_screen.screen_fingerprint(active_1),
-            project_key="alpha",
-            now=4600.0,
-        )
-        self.assertIsNone(alert_1)
-        active_2 = "[4/12] Running test_worker_flow (1h 05m 10s • esc to interrupt)"
-        updated_2, alert_2 = domain_lead_wake.confirm_working_stall(
-            updated_1,
-            active_2,
-            base_screen.screen_fingerprint(active_2),
-            project_key="alpha",
-            now=8200.0,
-        )
-        self.assertIsNotNone(alert_2)
-        self.assertTrue(updated_2["stall_reported"])
 
     def test_watch_duties_idle_blocked_no_relay_adhoc_load_regex_relay_ps_and_issue_ttl(self):
         agents, _ = self._project_ctx(

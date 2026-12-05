@@ -1320,7 +1320,8 @@ class LeadWakeRunner(threading.Thread):
         handled_in_round: set[tuple[str, str]] = set()
         for ev in proj_events:
             ref = str(ev.get("ref") or "")
-            if ref:
+            ev_type = str(ev.get("type") or "").strip().lower()
+            if ref and ev_type in ("status", "turn", "blocked", "error"):
                 ev_ts = domain.lead_wake.parse_timestamp(ev.get("changed_at")) or now
                 recent_activity[ref] = max(recent_activity.get(ref, 0.0), ev_ts)
             alert = domain.lead_wake.evaluate_terminal_event(
@@ -1409,69 +1410,46 @@ class LeadWakeRunner(threading.Thread):
         self._prev_agents[project_key] = curr_agents_map
         store.db.lead_wake_state_set(s1_agents_key, curr_agents_map, now=now)
 
-        # 3. Signal 2: working >= 60m stall detection + confirm screen read
+        # 3. Signal 2: working >= 60m stall detection (status/turn unchanged, no screen read)
         s2_key = f"s2:{project_key}"
         s2_prev = store.db.lead_wake_state_get(s2_key, {})
-        next_tracker, need_screen = domain.lead_wake.update_working_tracker(
+        next_tracker, stall_alerts = domain.lead_wake.update_working_tracker(
             s2_prev,
             agents,
             prefix=prefix,
+            project_key=project_key,
             now=now,
             recent_activity_at=recent_activity,
         )
-        for pane_key, entry in list(next_tracker.items()):
-            pending_stall = entry.get("pending_alert")
-            if isinstance(pending_stall, Mapping):
-                st = self._deliver_wake_status(
-                    project_key=project_key,
-                    lead_pane=lead_pane,
-                    text=str(pending_stall["text"]),
-                    dedup_key=pending_stall.get("dedup_key"),
-                    kind=str(pending_stall["kind"]),
-                    issue=pending_stall.get("issue"),
-                    now=now,
-                )
-                if st == "sent":
-                    woken_count += 1
+        alerts_to_deliver: list[tuple[str, dict[str, Any]]] = [
+            (pane_key, dict(entry["pending_alert"]))
+            for pane_key, entry in next_tracker.items()
+            if isinstance(entry.get("pending_alert"), Mapping)
+        ]
+        alerts_to_deliver.extend(
+            (str(alert.get("pane") or ""), alert)
+            for alert in stall_alerts
+        )
+        for pane, stall_alert in alerts_to_deliver:
+            st = self._deliver_wake_status(
+                project_key=project_key,
+                lead_pane=lead_pane,
+                text=str(stall_alert["text"]),
+                dedup_key=stall_alert.get("dedup_key"),
+                kind=str(stall_alert["kind"]),
+                issue=stall_alert.get("issue"),
+                now=now,
+            )
+            entry = next_tracker.get(pane)
+            if st == "sent":
+                woken_count += 1
+            if entry is not None:
                 if st in ("sent", "deduped"):
                     entry["stall_reported"] = True
                     entry["pending_alert"] = None
-
-        for entry in need_screen:
-            pane = entry["pane"]
-            screen_text = None
-            screen_hash = None
-            try:
-                screen_text = self._read_screen_fn(pane)
-                screen_hash = self._screen_hash_fn(screen_text or "")
-            except Exception as exc:
-                LOG.info("lead-wake: 读屏 %s 失败（%s）", pane, type(exc).__name__)
-            updated_entry, stall_alert = domain.lead_wake.confirm_working_stall(
-                entry,
-                screen_text,
-                screen_hash,
-                project_key=project_key,
-                now=now,
-            )
-            if stall_alert is not None:
-                st = self._deliver_wake_status(
-                    project_key=project_key,
-                    lead_pane=lead_pane,
-                    text=stall_alert["text"],
-                    dedup_key=stall_alert["dedup_key"],
-                    kind=stall_alert["kind"],
-                    issue=stall_alert.get("issue"),
-                    now=now,
-                )
-                if st == "sent":
-                    woken_count += 1
-                    updated_entry["pending_alert"] = None
-                elif st == "deduped":
-                    updated_entry["pending_alert"] = None
                 else:
-                    updated_entry["stall_reported"] = False
-                    updated_entry["pending_alert"] = stall_alert
-            next_tracker[entry["pane"]] = updated_entry
+                    entry["stall_reported"] = False
+                    entry["pending_alert"] = dict(stall_alert)
         store.db.lead_wake_state_set(s2_key, next_tracker, now=now)
 
         # 4. Signal 3: relay wakes, merged (batched), red markers

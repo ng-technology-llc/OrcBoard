@@ -15,12 +15,6 @@ import re
 from typing import Any
 
 from common.names import _ROLE_TAGS, _parse_worker_name, is_lead_name
-from domain.screen import parse_stall_screen
-from orc.base.screen import (
-    STATUS_BAR_COUNTDOWN_PATTERN,
-    STATUS_BAR_CTX_PATTERN,
-    STATUS_BAR_RESET_PATTERN,
-)
 
 BOARD_AUTO_PREFIX = "【看板自动消息】"
 
@@ -32,7 +26,6 @@ SIGNAL_GUARD_ALERT = "guard_alert"
 
 DEFAULT_HANDOVER_TTL_SECONDS = 5 * 60.0
 STALL_THRESHOLD_SECONDS = 60 * 60.0
-STALL_RECHECK_SECONDS = 5 * 60.0
 NO_RELAY_STALL_SECONDS = 10 * 60.0
 DEAD_RELAY_CONFIRM_SECONDS = 5 * 60.0
 UNHANDLED_WAKE_SECONDS = 10 * 60.0
@@ -67,63 +60,6 @@ _WAITING_STEP_ROLES = {
     "implementer_done": {"review"},
     "waiting_merge_main": {"merge-main"},
 }
-_STALL_CONFIRM_KINDS = frozenset({"quota", "rate_limit", "repeat", "shell"})
-_ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-_TIMER_DURATION_RE = re.compile(
-    r"(?<![\w./-])(?:\d+d\s*)?(?:\d+h\s*)?(?:\d+m\s*)?\d+(?:\.\d+)?s(?![\w./-])"
-    r"|(?<![\w./-])\d+d(?:\s*\d+h(?:\s*\d+m)?)?(?![\w./-])"
-    r"|(?<![\w./-])\d+h(?:\s*\d+m)?(?![\w./-])"
-    r"|(?<![\w./-])\d+m(?![\w./-])"
-    r"|(?<![\w./-])\d+(?:\.\d+)?\s*(?:ms|msec|secs?|seconds?|mins?|minutes?|hrs?|hours?)\b",
-    re.I,
-)
-_CLOCK_TIMER_RE = re.compile(r"(?<![\w./:-])\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?![\w./:-])")
-_CONTEXT_LEFT_RE = re.compile(r"\b\d+(?:\.\d+)?%\s*context\s+left\b", re.I)
-_BRAILLE_SPIN_RE = re.compile(r"[\u2800-\u28ff]+")
-_SPINNER_STAR_START_RE = re.compile(r"^(\s*)[✻✽✳✢✶]")
-_HINT_FRAGMENT_RE = re.compile(
-    r"(?:[•·]\s*)?(?:(?:\bctrl[+-]c\s*/\s*)?\besc\s+to\s+interrupt\b|\bctrl[+-]c\s+to\s+interrupt\b"
-    r"|\bctrl[+-]b\s+to\s+(?:run\s+in\s+)?background\b|\bshift\+tab\b"
-    r"|\bfor\s+shortcuts\b|\?\s+for\s+help\b|\besc\s+to\s+cancel\b)",
-    re.I,
-)
-_EMPTY_PAREN_RE = re.compile(r"\([\s•·/,]*\)")
-_STATUS_FRAGMENT_RE = re.compile(
-    r"\b(?:ctx\b[^\n%]*%|\d+(?:\.\d+)?%\s*context\s+left|resets?\s+at\s+[^()\n•·]*|(?:5h|7d)\b[^\n%]*%)"
-    r"|(?:\bin\s+\d+d\s+\d+h\b|\bin\s+\d+h\s+\d+m\b|\bin\s+\d+[dhms]\b)",
-    re.I,
-)
-_ELAPSED_PAREN_RE = re.compile(
-    r"\(\s*(?:(?:\d+[dhms]\s*)+|\d{1,2}:\d{2}(?::\d{2})?|elapsed[^)]*|•|·|/|,|\s)*\)",
-    re.I,
-)
-_PAREN_CONTENT_RE = re.compile(r"\(([^()\n]*)\)")
-_ELAPSED_SECONDS_RE = re.compile(
-    r"(?<![\w./-])(?:(?:(?P<d>\d+)\s*d\s*)?(?:(?P<h>\d+)\s*h\s*)?(?:(?P<m>\d+)\s*m\s*)?(?P<s>\d+(?:\.\d+)?)\s*s\b"
-    r"|(?P<h2>\d+)\s*h(?:\s*(?P<m2>\d+)\s*m)?\b"
-    r"|(?P<m3>\d+)\s*m\b)",
-    re.I,
-)
-_COMPLETED_OR_IDLE_LINE_RE = re.compile(
-    r"^(?:OK|PASS|PASSED|FAIL|FAILED|ERROR|DONE|FINISHED|SUCCESS)\b"
-    r"|\bRan\s+\d+\s+tests?\b"
-    r"|\b\d+\s+(?:passed|failed|skipped|errors?)\b"
-    r"|\b(?:build|tests?|run)\s+(?:completed|finished|succeeded|failed|aborted)\b"
-    r"|\btest_\w+.*\.\.\.\s*(?:ok|PASS|PASSED|FAIL|FAILED|ERROR|SKIP(?:PED)?)\b"
-    r"|^[✻✽✳✢✶•◦⏺●]\s+.*·\s*done\b"
-    r"|^(?:\S+@\S+\s+|[~/]\S*\s*)?[%$#>❯›]\s*$",
-    re.I,
-)
-_PROGRESS_FRACTION_RE = re.compile(r"\[\s*(\d+)\s*/\s*(\d+)\s*\]")
-_PROGRESS_COUNT_RE = re.compile(
-    r"(?<![/\d])(\d+)\s*/\s*(\d+)\s*(?:tests?|cases?|steps?|files?|通过|完成)\b",
-    re.I,
-)
-_ACTIVE_PROGRESS_RE = re.compile(
-    r"(?:^\s*(?:[•◦✻✽✳✢✶⏺●]\s+)?(?:Testing|Running(?:\s+\w+){0,2}\s+tests?|Building|Compiling)\b"
-    r"|测试进度|正在(?:运行|测试|执行|检查|构建))",
-    re.I,
-)
 _FALSE_ENV_VALUES = frozenset({"0", "false", "off", "no"})
 _TRUE_ENV_VALUES = frozenset({"1", "true", "on", "yes", "all", "*"})
 
@@ -520,14 +456,14 @@ def update_working_tracker(
     agents: Sequence[Mapping[str, Any]],
     *,
     prefix: str,
+    project_key: str = "",
     now: float,
     recent_activity_at: Mapping[str, float] | None = None,
     stall_threshold: float = STALL_THRESHOLD_SECONDS,
-    recheck_seconds: float = STALL_RECHECK_SECONDS,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Update working-worker activity tracking and pick workers due for a Signal 2 screen read."""
+    """Track working-worker status/turn stability and emit Signal 2 stall alerts after 60m."""
     next_state: dict[str, dict[str, Any]] = {}
-    need_screen: list[dict[str, Any]] = []
+    stall_alerts: list[dict[str, Any]] = []
     prev_map = state_map if isinstance(state_map, Mapping) else {}
     activity_map = recent_activity_at if isinstance(recent_activity_at, Mapping) else {}
 
@@ -544,250 +480,86 @@ def update_working_tracker(
             continue
         status = str(ag.get("agent_status") or ag.get("status") or "").strip().lower()
         turn = ag.get("turn") if ag.get("turn") is not None else ag.get("completion_seq")
-        agent_kind = str(ag.get("agent") or ag.get("kind") or "claude").strip().lower() or "claude"
         prev = dict(prev_map.get(pane) or {})
 
         if status != "working":
             next_state[pane] = {
                 "pane": pane,
                 "name": name,
-                "agent_kind": agent_kind,
                 "issue": role_info.get("issue"),
                 "status": status,
                 "turn": turn,
                 "last_change_at": now,
                 "stall_reported": False,
-                "stall_checked_at": None,
-                "screen_hash": None,
                 "pending_alert": None,
             }
             continue
 
         prev_status = prev.get("status")
         prev_turn = prev.get("turn")
-        last_change = float(prev.get("last_change_at") or now)
+        raw_last = prev.get("last_change_at")
+        last_change = float(raw_last) if raw_last is not None else now
         stall_reported = bool(prev.get("stall_reported"))
-        stall_checked_at = prev.get("stall_checked_at")
-        screen_hash = prev.get("screen_hash")
         pending_alert = prev.get("pending_alert") if isinstance(prev.get("pending_alert"), Mapping) else None
 
         ext_activity = activity_map.get(pane)
+        turn_changed = turn is not None and (
+            (prev_turn is not None and turn != prev_turn)
+            or (prev_status == "working" and prev_turn is None)
+        )
         progressed = (
             prev_status != "working"
-            or (turn is not None and prev_turn is not None and turn != prev_turn)
+            or turn_changed
             or (isinstance(ext_activity, (int, float)) and float(ext_activity) > last_change)
         )
+        effective_turn = turn if turn is not None else (prev_turn if prev_status == "working" else None)
         if progressed:
             last_change = max(now, float(ext_activity)) if isinstance(ext_activity, (int, float)) else now
             stall_reported = False
-            stall_checked_at = None
-            screen_hash = None
             pending_alert = None
 
         entry = {
             "pane": pane,
             "name": name,
-            "agent_kind": agent_kind,
             "issue": role_info.get("issue"),
             "status": status,
-            "turn": turn,
+            "turn": effective_turn,
             "last_change_at": last_change,
             "stall_reported": stall_reported,
-            "stall_checked_at": stall_checked_at,
-            "screen_hash": screen_hash,
             "pending_alert": dict(pending_alert) if pending_alert else None,
         }
+        if not stall_reported and not entry["pending_alert"] and (now - last_change) >= stall_threshold:
+            alert = _build_stall_alert(entry, project_key=project_key, now=now)
+            entry["stall_reported"] = True
+            stall_alerts.append(alert)
+
         next_state[pane] = entry
 
-        if not stall_reported and not entry["pending_alert"] and (now - last_change) >= stall_threshold:
-            if stall_checked_at is None or (now - float(stall_checked_at)) >= recheck_seconds:
-                need_screen.append(entry)
-
-    return next_state, need_screen
-
-
-def _max_elapsed_seconds(line: str) -> float:
-    """Largest elapsed timer (seconds) inside parentheticals on a trailing line."""
-    best = 0.0
-    for paren in _PAREN_CONTENT_RE.finditer(line):
-        inner = paren.group(1)
-        if re.search(r"\b(?:5h|7d|resets?)\b", inner, re.I):
-            continue
-        for m in _ELAPSED_SECONDS_RE.finditer(inner):
-            if m.group("s") is not None:
-                sec = (
-                    int(m.group("d") or 0) * 86400
-                    + int(m.group("h") or 0) * 3600
-                    + int(m.group("m") or 0) * 60
-                    + float(m.group("s"))
-                )
-            elif m.group("h2") is not None:
-                sec = int(m.group("h2")) * 3600 + int(m.group("m2") or 0) * 60
-            else:
-                sec = int(m.group("m3") or 0) * 60
-            if sec > best:
-                best = sec
-    return best
-
-
-def _clean_progress_line(raw: str) -> str:
-    line = _ANSI_ESCAPE_RE.sub("", raw)
-    line = _STATUS_FRAGMENT_RE.sub(" ", line)
-    line = _HINT_FRAGMENT_RE.sub(" ", line)
-    line = _ELAPSED_PAREN_RE.sub(" ", line)
-    return line.strip(" \t•·/|─━═-_")
-
-
-def _has_active_progress_marker(line: str) -> bool:
-    for m in _PROGRESS_FRACTION_RE.finditer(line):
-        done, total = int(m.group(1)), int(m.group(2))
-        if total > 0 and done < total:
-            return True
-    for m in _PROGRESS_COUNT_RE.finditer(line):
-        done, total = int(m.group(1)), int(m.group(2))
-        if total > 0 and done < total:
-            return True
-    return bool(_ACTIVE_PROGRESS_RE.search(line))
-
-
-def screen_progress_fingerprint(text: str) -> str:
-    """Digest of `text` ignoring status bars, interrupt hints, spinner glyphs, and ticking timers."""
-    clean = _ANSI_ESCAPE_RE.sub("", str(text or ""))
-    normalized: list[str] = []
-    for line in clean.splitlines():
-        line = STATUS_BAR_CTX_PATTERN.sub("ctx", line)
-        line = _CONTEXT_LEFT_RE.sub("context left", line)
-        line = STATUS_BAR_COUNTDOWN_PATTERN.sub("", line)
-        line = STATUS_BAR_RESET_PATTERN.sub("", line)
-        line = _BRAILLE_SPIN_RE.sub("<SPIN>", line)
-        line = _SPINNER_STAR_START_RE.sub(r"\1<SPIN>", line)
-        line = _HINT_FRAGMENT_RE.sub("", line)
-        line = _TIMER_DURATION_RE.sub("", line)
-        line = _CLOCK_TIMER_RE.sub("", line)
-        line = _ELAPSED_PAREN_RE.sub("", line)
-        line = _EMPTY_PAREN_RE.sub("", line)
-        line = re.sub(r"\s+", " ", line).strip(" \t•·/|")
-        if line:
-            normalized.append(line)
-    return hashlib.sha256("\n".join(normalized).encode("utf-8")).hexdigest()
-
-
-def screen_shows_progress(
-    screen_text: str | None,
-    *,
-    stall_threshold: float = STALL_THRESHOLD_SECONDS,
-) -> bool:
-    """True when the trailing active screen region shows ongoing work (not hints, timers, or past output)."""
-    text = _ANSI_ESCAPE_RE.sub("", str(screen_text or ""))
-    if not text.strip():
-        return False
-    raw_lines = [line.strip() for line in text.splitlines() if line.strip()]
-    for line in raw_lines[-5:]:
-        if _max_elapsed_seconds(line) >= float(stall_threshold):
-            return False
-    cleaned_lines = [cleaned for line in raw_lines if (cleaned := _clean_progress_line(line))]
-    if not cleaned_lines:
-        return False
-    for line in reversed(cleaned_lines[-10:]):
-        if _COMPLETED_OR_IDLE_LINE_RE.search(line):
-            return False
-        if _has_active_progress_marker(line):
-            return True
-    return False
-
-
-def confirm_working_stall(
-    entry: Mapping[str, Any],
-    screen_text: str | None,
-    screen_hash: str | None,
-    *,
-    project_key: str,
-    now: float,
-    stall_threshold: float = STALL_THRESHOLD_SECONDS,
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Decide after reading a worker's screen once whether it is truly stalled (Signal 2)."""
-    updated = dict(entry)
-    updated["stall_checked_at"] = now
-    if screen_text is None:
-        return updated, None
-
-    effective_hash = screen_progress_fingerprint(screen_text) if screen_text else screen_hash
-    agent_kind = str(updated.get("agent_kind") or "claude")
-    stall_info = parse_stall_screen(agent_kind, screen_text, now)
-    stall_kind = (stall_info or {}).get("kind")
-
-    if stall_kind in _STALL_CONFIRM_KINDS:
-        updated["stall_reported"] = True
-        updated["screen_hash"] = effective_hash
-        return updated, _build_stall_alert(updated, project_key=project_key, reason=stall_kind, now=now)
-
-    prev_hash = updated.get("screen_hash")
-    if stall_kind == "background":
-        bg_sec = float((stall_info or {}).get("seconds") or 0.0)
-        if bg_sec >= stall_threshold or (
-            prev_hash is not None and effective_hash is not None and effective_hash == prev_hash
-        ):
-            updated["stall_reported"] = True
-            updated["screen_hash"] = effective_hash
-            return updated, _build_stall_alert(updated, project_key=project_key, reason="background", now=now)
-        updated["last_change_at"] = now
-        updated["stall_reported"] = False
-        updated["screen_hash"] = effective_hash
-        return updated, None
-
-    if prev_hash is not None and effective_hash is not None and effective_hash != prev_hash:
-        # Screen moved beyond ticking timers/hints since the last read: worker is making progress.
-        updated["last_change_at"] = now
-        updated["stall_reported"] = False
-        updated["screen_hash"] = effective_hash
-        return updated, None
-
-    if prev_hash is None and screen_shows_progress(screen_text, stall_threshold=stall_threshold):
-        updated["last_change_at"] = now
-        updated["stall_reported"] = False
-        updated["screen_hash"] = effective_hash
-        return updated, None
-
-    # No contradictory progress observed -> confirm stall once for this interval.
-    updated["stall_reported"] = True
-    updated["screen_hash"] = effective_hash
-    return updated, _build_stall_alert(
-        updated,
-        project_key=project_key,
-        reason=stall_kind or "no_progress",
-        now=now,
-    )
+    return next_state, stall_alerts
 
 
 def _build_stall_alert(
     entry: Mapping[str, Any],
     *,
     project_key: str,
-    reason: str,
     now: float,
 ) -> dict[str, Any]:
-    name = str(entry.get("name") or entry.get("pane") or "")
+    pane = str(entry.get("pane") or "")
+    name = str(entry.get("name") or pane)
     iss_num = entry.get("issue")
     since = float(entry.get("last_change_at") or now)
     minutes = max(1, int((now - since) // 60))
     issue_tag = f"（#{iss_num}）" if iss_num is not None else ""
-    reason_words = {
-        "quota": "额度已用完",
-        "rate_limit": "接口限流 429",
-        "repeat": "输出重复无进展",
-        "shell": "已退回 shell 提示符",
-        "background": "等待后台命令超时",
-        "no_progress": "状态/轮次无变化且读屏未见推进",
-    }.get(reason, reason)
     dedup_key = f"s2:stall:{project_key}:{name}:{int(since)}"
     return {
         "signal": SIGNAL_WORKER_STALL,
         "kind": "working_stalled",
+        "pane": pane,
         "target": name,
         "issue": iss_num,
         "dedup_key": dedup_key,
         "text": ensure_auto_prefix(
-            f"工人 {name}{issue_tag} 处于 working 已持续 {minutes} 分钟未推进，读屏确认：{reason_words}。请检查。"
+            f"工人 {name}{issue_tag} 处于 working 状态/轮次已持续 {minutes} 分钟无变化，请检查。"
         ),
         "at": now,
     }
