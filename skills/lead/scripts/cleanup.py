@@ -63,6 +63,7 @@ from reclaim import (  # noqa: E402
     lead_pane_ids,
     pane_verdict,
     parse_name,
+    resolve_pane_managed,
     worktree_issue,
     worktree_issue_at,
     worktree_records,
@@ -486,8 +487,36 @@ def registered_for_stop(repo: Path | None) -> set[Path] | None:
 
 
 def pane_roots_for(command_line: str) -> set[int] | None:
-    """Herdr's pane shells, read only for a shell command; no other process is a pane shell (#825)."""
-    return herdr_pane_roots() if is_pane_shell(command_line) else set()
+    """Live pane roots (shells or foreground processes without a shell); None only for unreadable shells (#825)."""
+    roots = herdr_pane_roots()
+    if roots is None:
+        return None if is_pane_shell(command_line) else set()
+    return roots
+
+
+def _pane_roots_with_ancestors(
+    pid: int,
+    command_line: str,
+    table: dict[int, tuple[int, int, str]],
+) -> set[int] | None:
+    """Include live descendants of pane roots so child processes under one-shot panes are not stopped."""
+    roots = pane_roots_for(command_line)
+    if not roots or pid in roots:
+        return roots
+    seen: set[int] = set()
+    cur = pid
+    while cur not in seen:
+        seen.add(cur)
+        entry = table.get(cur)
+        if entry is None:
+            break
+        ppid = entry[0]
+        if ppid in roots:
+            return roots | {pid}
+        if ppid <= 1:
+            break
+        cur = ppid
+    return roots
 
 
 def stop_processes_in_worktree(
@@ -549,6 +578,7 @@ def stop_processes_in_worktree(
                     prefixes=prefixes,
                     target=target,
                     keep_set=keep_set,
+                    pane_roots=herdr_pane_roots(),
                     registered=registered,
                 )
 
@@ -582,7 +612,7 @@ def stop_processes_in_worktree(
                     prefixes=prefixes or set(),
                     target=target,
                     keep_set=keep_set or set(),
-                    pane_roots=pane_roots_for(cmd_line),
+                    pane_roots=_pane_roots_with_ancestors(pid, cmd_line, table),
                     registered=registered,
                 )
                 if verdict.verdict != "reclaim":
@@ -648,6 +678,7 @@ def sweep_orphan_worktree_processes(
                 prefixes=prefixes,
                 target=target,
                 keep_set=keep,
+                pane_roots=herdr_pane_roots(),
                 registered=registered,
             )
 
@@ -689,7 +720,7 @@ def sweep_orphan_worktree_processes(
             prefixes=prefixes or set(),
             target=target,
             keep_set=keep,
-            pane_roots=pane_roots_for(cmd_line),
+            pane_roots=_pane_roots_with_ancestors(pid, cmd_line, table),
             registered=registered,
         )
         if verdict.verdict != "reclaim":
@@ -1686,12 +1717,12 @@ def get_pane_process_info(pane_id: str) -> dict | None:
 
 
 def get_tab_workspace(tab: dict) -> str:
-    ws = tab.get("workspace_id")
+    ws = str(tab.get("workspace_id") or "").strip()
     if ws:
-        return str(ws).strip()
+        return ws
     tab_id = str(tab.get("tab_id") or "").strip()
     if ":" in tab_id:
-        return tab_id.split(":")[0]
+        return tab_id.partition(":")[0].strip()
     return ""
 
 
@@ -1842,6 +1873,8 @@ def evaluate_pane_close(
         repo=ctx.repo,
         coord_dir=ctx.coord_dir,
         cwd=pane.get("foreground_cwd") or pane.get("cwd"),
+        pane=pane,
+        managed=resolve_pane_managed(pane=pane, agent=agent),
     )
     if verdict.verdict == "reclaim":
         return True, verdict.status if agent is not None and verdict.status else verdict.evidence

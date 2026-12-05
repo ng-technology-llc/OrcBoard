@@ -28,6 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests.support import fake_github as fg
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support.run import clear_fakes, lead, run
 
@@ -528,6 +529,519 @@ class CleanupSnapshotPathsCase(unittest.TestCase):
         self.assertCountEqual(payload["all"], ["w1:p1", "w1:p2", "w1:p3", "w1:p4", "w2:p1"])
         self.assertCountEqual(payload["w1"], ["w1:p1", "w1:p2", "w1:p3", "w1:p4"])
         self.assertEqual(payload["w2"], ["w2:p1"])
+
+
+class HcManagedCleanupAuditCase(unittest.TestCase):
+    """hc 世界下清理归属收口为 orc.managed=1 与一步非 shell 终端根保护（#245）。"""
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="hc-audit-cleanup-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.runs = 0
+        self.scripts_dir = Path(__file__).resolve().parents[2] / "skills" / "lead" / "scripts"
+
+        self.project = self.tmp / "ws" / "demo"
+        self.project.mkdir(parents=True)
+        for argv in (
+            ["init", "-q"],
+            ["commit", "-q", "--allow-empty", "-m", "init"],
+            ["branch", "-M", "main"],
+        ):
+            done = run(["git", *argv], cwd=self.project)
+            self.assertEqual(done.code, 0, done.err)
+
+        self.wt_root = self.project.parent / f"{self.project.name}-wt"
+        self.coord = self.project / ".scratch" / "coord"
+        self.coord.mkdir(parents=True)
+        (self.coord / "lead.md").write_text("# 领队章程\n\nWorker prefix: orc\n", encoding="utf-8")
+        (self.coord / "relay-7.json").write_text(
+            json.dumps({"issue": 7, "step": "done", "merged_sha": MERGED_SHA, "head": HEAD_SHA}),
+            encoding="utf-8",
+        )
+
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+
+        self.gh = fg.new_world(self.tmp / "gh" / "state.json")
+        fg.install_fake_gh(self.gh)
+
+        self.stand_ins = self.tmp / "stand-ins"
+        self.stand_ins.mkdir()
+        (self.stand_ins / "table.json").write_text("[]", encoding="utf-8")
+        (self.stand_ins / "ps.py").write_text(PS_STAND_IN, encoding="utf-8")
+        _sh(self.stand_ins / "ps", f'exec "{sys.executable}" -I "{self.stand_ins / "ps.py"}" "$@"\n')
+        _sh(self.stand_ins / "lsof", f'printf "p4194501\\ncclaude\\nn{self.project}\\n"\nexit 0\n')
+        _sh(self.stand_ins / "docker", "exit 1\n")
+        self.session_temps = self.tmp / "session-temps"
+        self.session_temps.mkdir()
+
+    def _set_ps_rows(self, rows):
+        (self.stand_ins / "table.json").write_text(json.dumps(rows), encoding="utf-8")
+
+    def _run_lead(self, script, *args, extra_env=None):
+        self.runs += 1
+        log = self.tmp / f"fake-bin-{self.runs}.log"
+        log.write_text("", encoding="utf-8")
+        env = {
+            "HC_TERMINAL_ID": "t1",
+            "AUDIT_SESSION_TEMP_DIR": str(self.session_temps),
+            "ORCBOARD_FAKE_BIN_LOG": str(log),
+        }
+        if extra_env:
+            env.update(extra_env)
+        done = lead(
+            script,
+            *args,
+            cwd=self.project,
+            env=env,
+            path_first=[self.stand_ins],
+        )
+        self.assertEqual(log.read_text(encoding="utf-8"), "", "起了 tools/fake-bin 里不许起的程序")
+        return done
+
+    def _run_py_with_scripts(self, code, *args, extra_env=None):
+        self.runs += 1
+        log = self.tmp / f"fake-bin-{self.runs}.log"
+        log.write_text("", encoding="utf-8")
+        env = {"ORCBOARD_FAKE_BIN_LOG": str(log)}
+        if extra_env:
+            env.update(extra_env)
+        done = run(
+            [sys.executable, "-I", "-c", code, str(self.scripts_dir), *args],
+            cwd=self.project,
+            env=env,
+            path_first=[self.stand_ins],
+        )
+        self.assertEqual(log.read_text(encoding="utf-8"), "", "起了 tools/fake-bin 里不许起的程序")
+        return done
+
+    def test_unmanaged_hc_ai_and_empty_panes_protected_while_managed_cleaned(self):
+        """未标 orc.managed=1 或显式 managed=0 的 hc AI/空窗一律判 owner-session 不关，仅关受管完结/空窗。"""
+        # t1: 领队窗（seat.json 也记它）
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1",
+            name="lead-demo",
+            argv=["claude"],
+            template="claude",
+            status="idle",
+            pid=4194501,
+            labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "lead"},
+        )
+        (self.coord / "seat.json").write_text(json.dumps({"pane_id": "t1"}), encoding="utf-8")
+
+        # t2: 未标 orc.managed 的手工 AI，伪工人命名 orc-x7，status=done，停在项目目录
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t2",
+            name="orc-x7",
+            argv=["claude"],
+            template="claude",
+            status="done",
+            pid=4194502,
+            labels={"orc.project": "demo"},
+        )
+        # t3: 显式 orc.managed=0 的手工空 shell，伪工人命名 orc-x9
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t3",
+            name="orc-x9",
+            argv=["zsh"],
+            fg_name="zsh",
+            fg_argv=["-zsh"],
+            pid=4194503,
+            fg_pid=4194503,
+            labels={"orc.managed": "0", "orc.project": "demo"},
+        )
+        # t4: 无名未受管 AI（不带 orc.managed=1）
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t4",
+            name=None,
+            argv=["claude"],
+            template="claude",
+            status="idle",
+            pid=4194504,
+            labels={"orc.project": "demo"},
+        )
+        # t5: 受管（orc.managed=1）的完结工人 orc-x7b
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t5",
+            name="orc-x7b",
+            argv=["claude"],
+            template="claude",
+            status="done",
+            pid=4194505,
+            labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "orc-x7b"},
+        )
+        # t6: 受管（orc.managed=1）的空 shell 窗 orc-x9b
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t6",
+            name="orc-x9b",
+            argv=["zsh"],
+            fg_name="zsh",
+            fg_argv=["-zsh"],
+            pid=4194506,
+            fg_pid=4194506,
+            labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "orc-x9b"},
+        )
+        # t7: 受管（orc.managed=1）但在干活的工人 orc-x8
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t7",
+            name="orc-x8",
+            argv=["claude"],
+            template="claude",
+            status="working",
+            pid=4194507,
+            labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "orc-x8"},
+        )
+
+        self._set_ps_rows([
+            _ps_row(4194501, 4194500, 4194501, "claude"),
+            _ps_row(4194502, 4194500, 4194502, "claude"),
+            _ps_row(4194503, 4194500, 4194503, "-zsh"),
+            _ps_row(4194504, 4194500, 4194504, "claude"),
+            _ps_row(4194505, 4194500, 4194505, "claude"),
+            _ps_row(4194506, 4194500, 4194506, "-zsh"),
+            _ps_row(4194507, 4194500, 4194507, "claude"),
+        ])
+
+        # audit.py：t2 标 owner-or-unscoped=true，t3 标 object=terminal ... evidence=owner-session；t5/t6 为 reclaim
+        audit_res = self._run_lead("audit.py", "--prefix", "orc")
+        self.assertEqual(audit_res.code, 0, audit_res.out + audit_res.err)
+        audit_lines = audit_res.out.splitlines()
+        self.assertTrue(
+            any(
+                line.startswith("in-use: object=worker orc-x7 ") and "pane=t2 " in line and "owner-or-unscoped=true" in line
+                for line in audit_lines
+            ),
+            audit_lines,
+        )
+        self.assertTrue(
+            any(
+                line.startswith("in-use: object=terminal t3 ") and "evidence=owner-session" in line
+                for line in audit_lines
+            ),
+            audit_lines,
+        )
+        self.assertTrue(
+            any(line.startswith("reclaim: object=worker orc-x7b ") and "pane=t5 " in line for line in audit_lines),
+            audit_lines,
+        )
+        self.assertTrue(
+            any(line.startswith("reclaim: object=terminal t6 ") and "evidence=empty-shell" in line for line in audit_lines),
+            audit_lines,
+        )
+        self.assertTrue(
+            any(line.startswith("in-use: object=worker orc-x8 ") and "evidence=status-working" in line for line in audit_lines),
+            audit_lines,
+        )
+
+        # cleanup.py --close-finished --yes：仅关受管完结/空窗 t5/t6，未受管 t2/t3/t4 一律 owner-session 保留
+        clean_res = self._run_lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord),
+        )
+        self.assertEqual(clean_res.code, 0, clean_res.out + clean_res.err)
+        clean_lines = clean_res.out.splitlines()
+        self.assertCountEqual([r["tid"] for r in fhc.killed(self.hc)], ["t5", "t6"])
+        self.assertCountEqual([r["tid"] for r in fhc.removed(self.hc)], ["t5", "t6"])
+        self.assertTrue(any(line.startswith("kept: t2 ") and "owner-session" in line for line in clean_lines), clean_lines)
+        self.assertTrue(any(line.startswith("kept: t3 ") and "owner-session" in line for line in clean_lines), clean_lines)
+        self.assertTrue(any(line.startswith("kept: t4 ") and "owner-session" in line for line in clean_lines), clean_lines)
+        self.assertTrue(any(line.startswith("kept:") and "lead-pane" in line for line in clean_lines), clean_lines)
+        self.assertTrue(any(line.startswith("kept:") and "orc-x8 working" in line for line in clean_lines), clean_lines)
+
+    def test_managed_hc_still_guarded_by_keep_and_dirty_worktree(self):
+        """标 orc.managed=1 的完结工人仍受 keep.json、--keep 与未提交 worktree 护栏保护。"""
+        wt_dirty = self.wt_root / "orc-x7"
+        done_wt = run(["git", "worktree", "add", "-b", "issue-7", str(wt_dirty), "main"], cwd=self.project)
+        self.assertEqual(done_wt.code, 0, done_wt.err)
+        (wt_dirty / "dirty.txt").write_text("uncommitted work\n", encoding="utf-8")
+
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t1", name="lead-demo", argv=["claude"], template="claude",
+            status="idle", pid=4194501, labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "lead"},
+        )
+        (self.coord / "seat.json").write_text(json.dumps({"pane_id": "t1"}), encoding="utf-8")
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t2", name="orc-x7", argv=["claude"], template="claude",
+            status="done", pid=4194502, labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "orc-x7"},
+        )
+        self._set_ps_rows([
+            _ps_row(4194501, 4194500, 4194501, "claude"),
+            _ps_row(4194502, 4194500, 4194502, "claude"),
+        ])
+
+        # keep.json 同样拦住受管终端 t2，同时保留 dirty worktree
+        (self.coord / "keep.json").write_text(
+            json.dumps({"version": 1, "entries": [{"target": "orc-x7", "said": "保留", "added_at": "2026-01-01"}]}),
+            encoding="utf-8",
+        )
+        keep_json_res = self._run_lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord),
+        )
+        self.assertEqual(keep_json_res.code, 0, keep_json_res.out + keep_json_res.err)
+        self.assertEqual(fhc.killed(self.hc), [])
+        self.assertTrue(any("owner-keep" in line for line in keep_json_res.out.splitlines()), keep_json_res.out)
+        (self.coord / "keep.json").unlink()
+
+        # --keep 拦住受管终端 t2，同时保留 dirty worktree
+        kept_res = self._run_lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord), "--keep", "orc-x7",
+        )
+        self.assertEqual(kept_res.code, 0, kept_res.out + kept_res.err)
+        self.assertEqual(fhc.killed(self.hc), [])
+        self.assertTrue(wt_dirty.exists())
+
+        # 不传 --keep 时，t2 关闭，但 dirty worktree 被护栏拦住（uncommitted）
+        clean_res = self._run_lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord),
+        )
+        self.assertEqual(clean_res.code, 0, clean_res.out + clean_res.err)
+        self.assertEqual([r["tid"] for r in fhc.killed(self.hc)], ["t2"])
+        self.assertIn("kept: worktree orc-x7 uncommitted", clean_res.out.splitlines())
+        self.assertTrue(wt_dirty.exists())
+
+    def test_one_shot_hc_foreground_process_tree_enters_pane_roots_and_survives_orphan_sweep(self):
+        """无 shell 一步 hc 终端的 foreground_processes 根与子进程进入 pane_roots，不被孤儿清理误杀。"""
+        orphan_dir = self.wt_root / "orc-x99"
+        orphan_dir.mkdir(parents=True)
+
+        # t1: 领队 shell 终端
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t1", name="lead-demo", argv=["zsh"],
+            fg_name="zsh", fg_argv=["-zsh"], pid=4194601, fg_pid=4194601,
+            labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "lead"},
+        )
+        (self.coord / "seat.json").write_text(json.dumps({"pane_id": "t1"}), encoding="utf-8")
+        # t2: 无 shell 一步 hc 终端（pid == fg_pid == 4194610），跑在未登记目录里，另有同组子进程 4194611
+        fhc.add_terminal(
+            self.hc, str(orphan_dir), tid="t2", name="manual-dev", argv=["node", "server.js"],
+            fg_name="node", fg_argv=["node", "server.js"], pid=4194610, fg_pid=4194610,
+            labels={"orc.project": "demo"},
+        )
+        # 4194612: 独立 pgid 的子进程（ppid=4194610），同样应受 pane_roots 保护
+        # 4194620: 不属于任何终端的真孤儿（不在 pane_roots）
+        self._set_ps_rows([
+            _ps_row(4194601, 4194600, 4194601, "-zsh"),
+            _ps_row(4194610, 1, 4194610, "node server.js"),
+            _ps_row(4194611, 4194610, 4194610, "node worker.js"),
+            _ps_row(4194612, 4194610, 4194612, "node child.js"),
+            _ps_row(4194620, 1, 4194620, "node orphan.js"),
+        ])
+
+        # 伪造 lsof 输出让 cleanup/audit 看到这四个进程的 cwd 在 orphan_dir
+        lsof_body = "\n".join([
+            "#!/bin/sh",
+            f'printf "p4194610\\ncnode\\nn{orphan_dir}\\n"',
+            f'printf "p4194611\\ncnode\\nn{orphan_dir}\\n"',
+            f'printf "p4194612\\ncnode\\nn{orphan_dir}\\n"',
+            f'printf "p4194620\\ncnode\\nn{orphan_dir}\\n"',
+            "exit 0",
+            "",
+        ])
+        _sh(self.stand_ins / "lsof", lsof_body)
+
+        probe = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import reclaim, cleanup\n"
+            "roots = sorted(reclaim._read_herdr_pane_roots() or [])\n"
+            "for_node = sorted(cleanup.pane_roots_for('node server.js') or [])\n"
+            "print(json.dumps({'roots': roots, 'for_node': for_node}))\n"
+        )
+        probe_res = self._run_py_with_scripts(probe)
+        self.assertEqual(probe_res.code, 0, probe_res.out + probe_res.err)
+        info = json.loads(probe_res.out)
+        self.assertEqual(info["roots"], [4194601, 4194610])
+        self.assertEqual(info["for_node"], [4194601, 4194610])
+
+        # audit.py 不把 4194610 及其子进程 4194611/4194612 当孤儿，仅报真孤儿 4194620
+        audit_res = self._run_lead("audit.py", "--prefix", "orc")
+        self.assertEqual(audit_res.code, 0, audit_res.out + audit_res.err)
+        audit_lines = audit_res.out.splitlines()
+        self.assertFalse(any("object=process 4194610 " in line for line in audit_lines), audit_lines)
+        self.assertFalse(any("object=process 4194611 " in line for line in audit_lines), audit_lines)
+        self.assertFalse(any("object=process 4194612 " in line for line in audit_lines), audit_lines)
+        self.assertTrue(any(line.startswith("reclaim: object=process 4194620 ") for line in audit_lines), audit_lines)
+
+        # cleanup.py --close-finished --yes 保住 4194610 与子进程 4194611/4194612，只停真孤儿 4194620
+        clean_res = self._run_lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord),
+        )
+        self.assertEqual(clean_res.code, 0, clean_res.out + clean_res.err)
+        lines = clean_res.out.splitlines()
+        self.assertIn("kept: 4194610 pane-root", lines)
+        self.assertIn("kept: 4194612 pane-root", lines)
+        self.assertFalse(any("4194610" in line and line.startswith("stopped:") for line in lines), lines)
+        self.assertFalse(any("4194611" in line and line.startswith("stopped:") for line in lines), lines)
+        self.assertFalse(any("4194612" in line and line.startswith("stopped:") for line in lines), lines)
+        self.assertTrue(any(line.startswith("stopped: 4194620 ") for line in lines), lines)
+
+        # hc 不可读时，pane_roots_for 对 shell 返回 None、对非 shell 返回 empty set
+        fhc.set_down(self.hc, True)
+        down_probe = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import reclaim, cleanup\n"
+            "print(json.dumps({\n"
+            "  'roots': reclaim._read_herdr_pane_roots(),\n"
+            "  'shell': cleanup.pane_roots_for('-zsh'),\n"
+            "  'node': list(cleanup.pane_roots_for('node server.js')),\n"
+            "}))\n"
+        )
+        down_res = self._run_py_with_scripts(down_probe)
+        self.assertEqual(down_res.code, 0, down_res.out + down_res.err)
+        down_got = json.loads(down_res.out)
+        self.assertIsNone(down_got["roots"])
+        self.assertIsNone(down_got["shell"])
+        self.assertEqual(down_got["node"], [])
+
+    def test_one_shot_hc_process_group_protected_in_finished_worktree(self):
+        """已完结已登记 worktree 内的无 shell 一步 hc 终端进程组也不被 stop_processes_in_worktree 误杀。"""
+        wt_clean = self.wt_root / "orc-x7"
+        done_wt = run(["git", "worktree", "add", "-b", "issue-7", str(wt_clean), "main"], cwd=self.project)
+        self.assertEqual(done_wt.code, 0, done_wt.err)
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t1", name="lead-demo", argv=["zsh"],
+            fg_name="zsh", fg_argv=["-zsh"], pid=4194601, fg_pid=4194601,
+            labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "lead"},
+        )
+        (self.coord / "seat.json").write_text(json.dumps({"pane_id": "t1"}), encoding="utf-8")
+        fhc.add_terminal(
+            self.hc, str(wt_clean), tid="t3", name="manual-wt", argv=["node", "dev.js"],
+            fg_name="node", fg_argv=["node", "dev.js"], pid=4194630, fg_pid=4194630,
+            labels={"orc.project": "demo"},
+        )
+        self._set_ps_rows([
+            _ps_row(4194601, 4194600, 4194601, "-zsh"),
+            _ps_row(4194630, 1, 4194630, "node dev.js"),
+            _ps_row(4194631, 4194630, 4194630, "node dev-child.js"),
+        ])
+        _sh(
+            self.stand_ins / "lsof",
+            "\n".join([
+                "#!/bin/sh",
+                f'printf "p4194630\\ncnode\\nn{wt_clean}\\n"',
+                f'printf "p4194631\\ncnode\\nn{wt_clean}\\n"',
+                "exit 0",
+                "",
+            ]),
+        )
+        wt_res = self._run_lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord),
+        )
+        self.assertEqual(wt_res.code, 0, wt_res.out + wt_res.err)
+        wt_lines = wt_res.out.splitlines()
+        self.assertIn("kept: 4194630 pane-root", wt_lines)
+        self.assertFalse(any("4194630" in line and line.startswith("stopped:") for line in wt_lines), wt_lines)
+        self.assertFalse(any("4194631" in line and line.startswith("stopped:") for line in wt_lines), wt_lines)
+        self.assertTrue(wt_clean.exists())
+
+    def test_reclaim_pane_verdict_and_workspace_fallback_rules(self):
+        """验证 pane_verdict / _agent_pane_verdict / _empty_pane_verdict 签名与判定优先序及 workspace_id 回退。"""
+        code = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import reclaim, audit, cleanup\n"
+            "repo = Path(sys.argv[2])\n"
+            "coord = Path(sys.argv[3])\n"
+            "pinfo_shell = {'shell_pid': 4194501, 'foreground_processes': [{'pid': 4194501, 'name': 'zsh'}]}\n"
+            "res = {\n"
+            "  'hc_unmanaged_ai': reclaim.pane_verdict(\n"
+            "    pane_id='t2', tab_label='orc-x7', agent={'name': 'orc-x7', 'agent_status': 'done'},\n"
+            "    prefix='orc', registered={'orc'}, lead_panes=set(), repo=repo, coord_dir=coord,\n"
+            "  ).evidence,\n"
+            "  'hc_remote_unmanaged_empty': reclaim.pane_verdict(\n"
+            "    pane_id='box/t3', tab_label='orc-x9', agent=None, prefix='orc', registered={'orc'},\n"
+            "    lead_panes=set(), pane_count=1, pinfo=pinfo_shell, background=0, repo=repo, coord_dir=coord,\n"
+            "  ).evidence,\n"
+            "  'hc_mismatch_agent_false': reclaim._agent_pane_verdict(\n"
+            "    agent={'name': 'orc-x7', 'agent_status': 'done', 'managed': False},\n"
+            "    agent_name='orc-x7', label='orc-x7', prefix='orc', registered={'orc'}, repo=repo,\n"
+            "    coord_dir=coord, stalled=False, gh=None, alive=None, pane_id='t2',\n"
+            "    pane={'pane_id': 't2', 'managed': True},\n"
+            "  ).evidence,\n"
+            "  'hc_empty_nonbool_managed': reclaim._empty_pane_verdict(\n"
+            "    label='orc-x9', prefix='orc', registered={'orc'}, pinfo=pinfo_shell, background=0,\n"
+            "    pane_count=1, repo=repo, coord_dir=coord, pane_id='t6', pane={'managed': '1'},\n"
+            "  ).evidence,\n"
+            "  'hc_managed_empty_reclaim': reclaim._empty_pane_verdict(\n"
+            "    label='orc-x9', prefix='orc', registered={'orc'}, pinfo=pinfo_shell, background=0,\n"
+            "    pane_count=1, repo=repo, coord_dir=coord, pane_id='t6',\n"
+            "    pane={'pane_id': 't6', 'managed': True}, managed=True,\n"
+            "  ).verdict,\n"
+            "  'hc_lead_guardrail': reclaim.pane_verdict(\n"
+            "    pane_id='t1', tab_label='lead', agent={'name': 'lead-demo', 'agent_status': 'idle'},\n"
+            "    prefix='orc', registered={'orc'}, lead_panes={'t1'}, repo=repo, coord_dir=coord,\n"
+            "  ).evidence,\n"
+            "  'herdr_compat_reclaim': reclaim.pane_verdict(\n"
+            "    pane_id='w1:p2', tab_label='orc-x7', agent={'name': 'orc-x7', 'agent_status': 'done'},\n"
+            "    prefix='orc', registered={'orc'}, lead_panes=set(), repo=repo, coord_dir=coord,\n"
+            "  ).verdict,\n"
+            "  'herdr_explicit_false': reclaim.pane_verdict(\n"
+            "    pane_id='w1:p2', tab_label='orc-x7', agent={'name': 'orc-x7', 'agent_status': 'done'},\n"
+            "    prefix='orc', registered={'orc'}, lead_panes=set(), repo=repo, coord_dir=coord, managed=False,\n"
+            "  ).evidence,\n"
+            "  'herdr_none_key': reclaim.pane_verdict(\n"
+            "    pane_id='w1:p2', tab_label='orc-x7', agent={'name': 'orc-x7', 'agent_status': 'done'},\n"
+            "    prefix='orc', registered={'orc'}, lead_panes=set(), repo=repo, coord_dir=coord,\n"
+            "    pane={'pane_id': 'w1:p2', 'managed': None},\n"
+            "  ).evidence,\n"
+            "  'hc_agent_managed_true': reclaim.pane_verdict(\n"
+            "    pane_id='t2', tab_label='orc-x7', agent={'name': 'orc-x7', 'agent_status': 'done', 'managed': True},\n"
+            "    prefix='orc', registered={'orc'}, lead_panes=set(), repo=repo, coord_dir=coord,\n"
+            "    pane={'pane_id': 't2'},\n"
+            "  ).verdict,\n"
+            "  'tab_ws_hc': cleanup.get_tab_workspace({'tab_id': 't1'}),\n"
+            "  'tab_ws_prefer': cleanup.get_tab_workspace({'tab_id': 'w1:t1', 'workspace_id': 'wsabc12345'}),\n"
+            "  'tab_ws_fallback': cleanup.get_tab_workspace({'tab_id': 'w1:t1'}),\n"
+            "  'pane_ws_hc': audit.pane_workspace({'pane_id': 't1'}),\n"
+            "  'pane_ws_from_pane': audit.pane_workspace({'pane_id': 't1'}, {'pane_id': 't1', 'workspace_id': 'wsabc12345'}),\n"
+            "  'pane_ws_prefer': audit.pane_workspace({'pane_id': 'w1:p1', 'workspace_id': 'wsabc12345'}),\n"
+            "  'pane_ws_fallback': audit.pane_workspace({'pane_id': 'w1:p1'}),\n"
+            "}\n"
+            "print(json.dumps(res))\n"
+        )
+        done = self._run_py_with_scripts(code, str(self.project), str(self.coord))
+        self.assertEqual(done.code, 0, done.out + done.err)
+        got = json.loads(done.out)
+        self.assertEqual(got["hc_unmanaged_ai"], "owner-session")
+        self.assertEqual(got["hc_remote_unmanaged_empty"], "owner-session")
+        self.assertEqual(got["hc_mismatch_agent_false"], "owner-session")
+        self.assertEqual(got["hc_empty_nonbool_managed"], "owner-session")
+        self.assertEqual(got["hc_managed_empty_reclaim"], "reclaim")
+        self.assertEqual(got["hc_lead_guardrail"], "lead-pane")
+        self.assertEqual(got["herdr_compat_reclaim"], "reclaim")
+        self.assertEqual(got["herdr_explicit_false"], "owner-session")
+        self.assertEqual(got["herdr_none_key"], "owner-session")
+        self.assertEqual(got["hc_agent_managed_true"], "reclaim")
+        self.assertEqual(got["tab_ws_hc"], "")
+        self.assertEqual(got["tab_ws_prefer"], "wsabc12345")
+        self.assertEqual(got["tab_ws_fallback"], "w1")
+        self.assertEqual(got["pane_ws_hc"], "")
+        self.assertEqual(got["pane_ws_from_pane"], "wsabc12345")
+        self.assertEqual(got["pane_ws_prefer"], "wsabc12345")
+        self.assertEqual(got["pane_ws_fallback"], "w1")
 
 
 if __name__ == "__main__":
