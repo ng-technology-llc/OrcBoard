@@ -1430,7 +1430,7 @@ class HcSendPressWaitTest(HcActCase):
 
         # Timeout when neither working nor turn increment happens.
         fhc.set_status(self.hc, HC_CLAUDE, "idle")
-        err = self.error("timeout", self.t.send, HC_CLAUDE, "never", confirm=True, timeout=0.05)
+        err = self.error("timeout", self.t.send, HC_CLAUDE, "never", confirm=True, timeout=1)
         self.assertEqual((err.code, err.typed_nothing), ("timeout", False))
 
         # Remote + confirm refuses before sending.
@@ -1444,6 +1444,16 @@ class HcSendPressWaitTest(HcActCase):
                 for piece in BRIEF_PIECES:
                     self.assertNotIn(piece, str(err))
                 self.assertIn("<text>", str(err))
+
+    def test_send_subprocess_timeout_sets_timeout_code(self):
+        fhc.add_failure(self.hc, command="rpc:terminal.send", who=HC_CLAUDE, sleep=10, times=1)
+        err = self.error("timeout", self.t.send, HC_CLAUDE, BRIEF, timeout=0.3)
+        self.assertEqual((err.kind, err.code, err.typed_nothing), ("timeout", "timeout", False))
+        self.assertEqual(fhc.received(self.hc, HC_CLAUDE), [])
+        text = str(err)
+        for piece in BRIEF_PIECES:
+            self.assertNotIn(piece, text)
+        self.assertNotIn("<text>", text)
 
     def test_wait_status_and_press(self):
         fhc.add_reaction(self.hc, on="poll", who=HC_CLAUDE, then=[{"status": "idle"}, {"status": "working"}])
