@@ -1510,7 +1510,7 @@ def fixed_tests_in_body(body: object) -> list[str]:
 
 
 def open_fix_ticket_covering(
-    run_cmd: Callable[[list[str]], "subprocess.CompletedProcess[str]"],
+    run_gh: Callable[[list[str]], Any],
     failed: list[str],
     own_issue: int | None = None,
 ) -> int | None:
@@ -1523,9 +1523,9 @@ def open_fix_ticket_covering(
     wanted = {posixpath.normpath(path) for path in failed if path}
     if not wanted:
         return None
-    res = run_cmd(
+    res = run_gh(
         [
-            "gh", "issue", "list", "--state", "open", "--limit", FIX_ISSUE_LIST_LIMIT,
+            "issue", "list", "--state", "open", "--limit", FIX_ISSUE_LIST_LIMIT,
             "--json", "number,title,body,state",
         ]
     )
@@ -1553,7 +1553,7 @@ def open_fix_ticket_covering(
 
 
 def fix_ticket_outcome(
-    run_cmd: Callable[[list[str]], "subprocess.CompletedProcess[str]"],
+    run_gh: Callable[[list[str]], Any],
     number: int,
 ) -> str:
     """Where a fix ticket stands: open, merged, closed (closed, nothing merged) or unknown.
@@ -1564,8 +1564,8 @@ def fix_ticket_outcome(
     they close it (a merge into a branch other than the default one closes no
     ticket by itself).
     """
-    res = run_cmd(
-        ["gh", "issue", "view", str(number), "--json", "state,closedByPullRequestsReferences"]
+    res = run_gh(
+        ["issue", "view", str(number), "--json", "state,closedByPullRequestsReferences"]
     )
     if res.returncode != 0:
         return "unknown"
@@ -1585,7 +1585,7 @@ def fix_ticket_outcome(
         pr_number = _workflow_run_id(ref.get("number")) if isinstance(ref, dict) else None
         if pr_number is None:
             continue
-        view = run_cmd(["gh", "pr", "view", str(pr_number), "--json", "state,mergedAt"])
+        view = run_gh(["pr", "view", str(pr_number), "--json", "state,mergedAt"])
         if view.returncode != 0:
             return "unknown"
         try:
@@ -1594,9 +1594,9 @@ def fix_ticket_outcome(
             return "unknown"
         if isinstance(pr, dict) and pr.get("mergedAt"):
             return "merged"
-    listed = run_cmd(
+    listed = run_gh(
         [
-            "gh", "pr", "list", "--state", "merged", "--limit", "20",
+            "pr", "list", "--state", "merged", "--limit", "20",
             "--search", f"closes #{number}",
             "--json", "number,mergedAt,body,closingIssuesReferences",
         ]
@@ -3279,7 +3279,7 @@ class Relay:
             self._end_fix_wait("timeout")
             self.log(f"waiting_fix: PR #{pr} 等 #{issue} 超过 24 小时，叫醒")
             self.wake("checks-failed", f"PR #{pr} 等 #{issue} 超过 24 小时")
-        outcome = fix_ticket_outcome(self.run_cmd, issue)
+        outcome = fix_ticket_outcome(self.gh, issue)
         if outcome in ("open", "unknown"):
             if outcome == "unknown":
                 self.log(f"waiting_fix: PR #{pr} 读不出 #{issue} 的状态，继续等")
@@ -3332,7 +3332,7 @@ class Relay:
         failed, mentioned, diff_files = red
         if any(path in diff_files for path in mentioned):
             return False
-        issue = open_fix_ticket_covering(self.run_cmd, failed, own_issue=self.issue)
+        issue = open_fix_ticket_covering(self.gh, failed, own_issue=self.issue)
         if issue is None:
             return False
         self.state["waiting_fix"] = {
@@ -3379,7 +3379,7 @@ class Relay:
         def read_jobs(run_id: int, attempt: int) -> list[dict[str, Any]] | None:
             key = (run_id, attempt)
             if key not in self._ci_incident_jobs:
-                jobs = lead_reruns.attempt_job_runners(self.run_cmd, run_id, attempt)
+                jobs = lead_reruns.attempt_job_runners(self.gh, run_id, attempt)
                 if jobs is None:
                     return None
                 self._ci_incident_jobs[key] = jobs
@@ -3483,7 +3483,7 @@ class Relay:
                         held.append((run_id, attempt))
             if held:
                 return tuple(sorted(set(held))), None
-        listed = lead_reruns.list_runs(head, self.run_cmd)
+        listed = lead_reruns.list_runs(head, self.gh)
         failed: set[tuple[int, int]] = set()
         for run in listed:
             if str(run.get("conclusion") or "").lower() != "failure":
@@ -3513,7 +3513,7 @@ class Relay:
             key = (head, attempts)
             if key in self._incident_scope_cache:
                 return self._incident_scope_cache[key]
-            used, exempt = lead_reruns.count(head, self.coord_dir, self.run_cmd, listed)
+            used, exempt = lead_reruns.count(head, self.coord_dir, self.gh, listed)
         except lead_reruns.RerunsError as exc:
             self.log(f"Rerun count unreadable for head {head}: {exc}")
             self.wake("checks-failed", f"PR #{pr}")
@@ -3627,7 +3627,7 @@ class Relay:
         # One budget per commit, shared with the lead's manual reruns (#1516).
         try:
             limit_used = lead_reruns.limit_used(
-                head, self.coord_dir, self.run_cmd, runs
+                head, self.coord_dir, self.gh, runs
             )
         except lead_reruns.RerunsError as exc:
             self._wake_checks_failed(pr, f"rerun count unreadable: {exc}")

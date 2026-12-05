@@ -185,7 +185,7 @@ def covering_fix_ticket(
     diff_files = {line.strip() for line in diff_res.stdout.splitlines() if line.strip()}
     if any(path in diff_files for path in files):
         return None
-    return lead_relay.open_fix_ticket_covering(run_cmd, files, own_issue=issue)
+    return lead_relay.open_fix_ticket_covering(run_gh, files, own_issue=issue)
 
 
 def _may_rerun(
@@ -197,7 +197,7 @@ def _may_rerun(
     and the reruns used so far, or raises Refused.
     """
     try:
-        used, exempt = lead_reruns.count(head, coord_dir, run_cmd)
+        used, exempt = lead_reruns.count(head, coord_dir, run_gh)
     except lead_reruns.RerunsError as exc:
         raise Refused(f"拒绝：这个提交的重跑次数读不出来（{exc}），没有重跑。", code=2)
     if used >= lead_reruns.RERUN_LIMIT:
@@ -220,7 +220,7 @@ def is_restore(run_cmd: RunCmd, run_id: int, attempt: int) -> bool:
     restore. Same rule as reruns.count (earlier_attempt_ran).
     """
     return not lead_reruns.ran_before(
-        lambda run, number: lead_reruns.earlier_attempt_ran(run_cmd, run, number), run_id, attempt + 1
+        lambda run, number: lead_reruns.earlier_attempt_ran(run_gh, run, number), run_id, attempt + 1
     )
 
 
@@ -245,7 +245,7 @@ def rerun(
         files, exempt, used = _may_rerun(run_id, head, coord_dir, issue, pr, run_cmd)
         light = cisignal.light_for_runs(
             [(run_id, attempt)],
-            lambda run, number: lead_reruns.attempt_job_runners(run_cmd, run, number),
+            lambda run, number: lead_reruns.attempt_job_runners(run_gh, run, number),
             log=print,
         )
         if light is None:
