@@ -455,7 +455,7 @@ When woken by a `wake:` signal from relay, branch on the reason. `watch.py` (§7
   that failed, and `tried=` says what relay already retried. Categories:
   `worktree` (git worktree add, checkout, or the review worktree HEAD; relay
   fetched the issue branch and retried once when git said `invalid reference`,
-  `tried=fetch-retry`); `tab` (herdr tab create failed or returned no pane; `load_guard_env`: `dispatch.json` is unreadable, its `privacy` value is unknown, or the shim directory is missing);
+  `tried=fetch-retry`); `tab` (herdr tab create failed or returned no pane；报错里有 `already exists`：这一处已有同名的标签页，多半是退掉的工人留下的空标签页，确认上面没有在跑的东西以后关掉它，再 `relay-restart`；`load_guard_env`: `dispatch.json` is unreadable, its `privacy` value is unknown, or the shim directory is missing);
   `checks` (the PR checks rollup stayed unreadable after a 60-second reread,
   `tried=reread`；或者 `dispatch.json` 的 `required_checks`／`skippable_checks` 读不了、类型不对：先改文件，再 `relay-restart`); `post-merge` (post-merge worktree or lock); `state` (a step
   lacked state it needs, a worker returned an unexpected result, or the step is
