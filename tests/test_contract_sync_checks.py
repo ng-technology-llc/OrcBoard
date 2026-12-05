@@ -653,6 +653,47 @@ class CheckShInCheckoutCopyTest(CheckoutCopyCase):
         self.assertIn(COPY_DIFFERS, output, f"应当报「{COPY_DIFFERS}」{shown(res)}")
         self.assertIn(COPY_FIX, output, f"应当提示运行 `{COPY_FIX}`{shown(res)}")
 
+    # 虚构的一份「扫全仓 .md」的测试：跑到了就打印这一行。
+    RULES_RAN = "fictional lead rules test ran"
+    RULES_TEST = ("import unittest\n\n\nclass RulesTest(unittest.TestCase):\n"
+                  f"    def test_rules(self):\n        print({RULES_RAN!r}, flush=True)\n")
+
+    def lead_doc_pr(self, node_script):
+        """带 tests/lead/test_lead_test_rules.py 的小仓库，改一份领队文档，按 CI test 任务的方式（整组不收）跑 check.sh。"""
+        def add_lead_tests(root):
+            self.write(root, "tests/lead/__init__.py", "")
+            self.write(root, "tests/lead/test_lead_test_rules.py", self.RULES_TEST)
+
+        repo = self.make_repo(before_baseline=add_lead_tests)
+        self.add_line(repo, SKILL_DOC, "- gate log: who opened which gate")
+        self.commit(repo, "lead skill note")
+        (self.tmp / "bin" / "node").write_text(node_script, encoding="utf-8")
+        self.env["LEAD_GROUP_SKIP"] = "1"
+        res, output = self.check_sh(repo, python_run="true", scope="lead")
+        self.assertEqual(res.returncode, 0, f"整套检查应当通过{shown(res)}")
+        self.assertIn(self.LEAD_EXIT, output, f"夹具不对：应当走「只改了领队技能」的出口{shown(res)}")
+        return res, output
+
+    def lead_slow_stub(self, answer):
+        """在 NODE_STUB 之上多回答一句 `--get python.leadSlow`。"""
+        asked = '  *"--get python.run"*)'
+        return NODE_STUB.replace(asked, f"""  *"--get python.leadSlow"*) printf '%s\\n' {answer} ;;\n{asked}""")
+
+    def test_rules_test_runs_when_the_plan_skips_the_lead_group(self):
+        """计划说 leadSlow 为 false：整组不收时，test 任务仍跑 test_lead_test_rules。"""
+        res, output = self.lead_doc_pr(self.lead_slow_stub("false"))
+        self.assertIn(self.RULES_RAN, output, f"应当跑了 test_lead_test_rules{shown(res)}")
+
+    def test_rules_test_is_left_to_lead_slow_when_the_plan_runs_it(self):
+        """计划说 leadSlow 为 true：整组由 lead-slow 跑，这里不重复。"""
+        res, output = self.lead_doc_pr(self.lead_slow_stub("true"))
+        self.assertNotIn(self.RULES_RAN, output, f"不应当在这里跑 test_lead_test_rules{shown(res)}")
+
+    def test_a_plan_without_lead_slow_falls_back_to_true(self):
+        """计划脚本不认 `--get python.leadSlow`（退出 1）：按 true 处理，检查照常通过。"""
+        res, output = self.lead_doc_pr(NODE_STUB)
+        self.assertNotIn(self.RULES_RAN, output, f"回退为 true 时不应当在这里跑{shown(res)}")
+
 
 class AgentsMdTest(unittest.TestCase):
     """要做的事 4：`AGENTS.md`「提交前检查」那一条跟着改。"""
