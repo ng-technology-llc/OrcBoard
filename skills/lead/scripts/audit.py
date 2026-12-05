@@ -67,6 +67,7 @@ from reclaim import (  # noqa: E402
     parse_name,
     read_declaration,
     reset_verdicts,
+    resolve_pane_managed,
     worktree_issue,
     worktree_verdict,
     directory_verdict,
@@ -195,12 +196,16 @@ def read_pane(pane_id: str) -> str | None:
         return None
 
 
-def pane_workspace(agent: dict[str, Any]) -> str:
+def pane_workspace(agent: dict[str, Any], pane: dict[str, Any] | None = None) -> str:
     workspace = str(agent.get("workspace_id") or "").strip()
     if workspace:
         return workspace
+    if pane is not None:
+        workspace = str(pane.get("workspace_id") or "").strip()
+        if workspace:
+            return workspace
     pane_id = str(agent.get("pane_id") or "").strip()
-    return pane_id.split(":", 1)[0] if ":" in pane_id else ""
+    return pane_id.partition(":")[0].strip() if ":" in pane_id else ""
 
 
 def project_label(project: Path | None) -> str:
@@ -967,8 +972,8 @@ def worker_findings(
             continue
         status = str(agent.get("agent_status") or agent.get("status") or "unknown").lower()
         pane_id = str(agent.get("pane_id") or "").strip()
-        workspace_id = pane_workspace(agent)
         pane = pane_info.get(pane_id, {})
+        workspace_id = pane_workspace(agent, pane)
 
         cwd_raw = str(
             agent.get("cwd")
@@ -1029,6 +1034,8 @@ def worker_findings(
             coord_dir=coord_dir_for(repo) if repo is not None else None,
             alive=run_alive_predicate(),
             cwd=cwd_raw or None,
+            pane=pane,
+            managed=resolve_pane_managed(pane=pane, agent=agent),
         )
         issue = f"#{verdict.issue}" if verdict.issue else None
         if verdict.verdict == "reclaim":
@@ -1827,7 +1834,7 @@ def terminal_findings(
 
         workspace_id = str(pane.get("workspace_id") or "").strip()
         if not workspace_id and ":" in pane_id:
-            workspace_id = pane_id.split(":", 1)[0]
+            workspace_id = pane_id.partition(":")[0].strip()
         if not workspace_id:
             workspace_id = "-"
 
@@ -1867,6 +1874,8 @@ def terminal_findings(
             repo=term_repo,
             coord_dir=coord_dir_for(term_repo) if term_repo is not None else None,
             alive=run_alive_predicate(),
+            pane=pane,
+            managed=resolve_pane_managed(pane=pane),
         )
         group, evidence = verdict.verdict, verdict.evidence
 
