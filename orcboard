@@ -1503,7 +1503,7 @@ def _sync_seat_on_handover(coord_dir, pane, new_uid, old_uid, workspace_id=""):
 
 
 def lead_loop(argv):
-    """hc 领队窗格的原地重启循环：仅在主动交接退出 0 时换新 `--session-id` + `/lead` 并同步 seat.json；无标记退出按 #244 恢复并保留 60 秒 3 次熔断。"""
+    """hc 领队窗格的原地重启循环：退出 0 时按 #244 换新 `--session-id` + `/lead` 并保留 60 秒 3 次熔断；仅当存在有效交接标记时额外同步 `seat.json` 过渡窗口并清零快速退出计数。"""
     if argv[:1] in (["-h"], ["--help"]):
         print(LEAD_LOOP_USAGE)
         return 0
@@ -1520,14 +1520,13 @@ def lead_loop(argv):
     loop_state_path = coord_dir / "lead-loop.json"
     my_pid = os.getpid()
     zero_exits = []
+    round_no = 0
     uid = str(uuid.uuid4())
-    mode = "new"  # "new" | "handover" | "resume"
     try:
         while True:
+            round_no += 1
             if pane:
-                labels = {"orc.session_id": uid}
-                if mode in ("new", "handover"):
-                    labels["orc.lead_loop"] = "1"
+                labels = {"orc.session_id": uid, "orc.lead_loop": "1"}
                 try:
                     terminal.set_labels(pane, labels)
                 except terminal.TerminalError as err:
@@ -1540,12 +1539,9 @@ def lead_loop(argv):
                     )
                 except OSError:
                     pass
-            if mode == "resume":
-                cmd = ["claude", "--resume", uid, *claude_args]
-            elif mode == "handover":
-                cmd = ["claude", "--session-id", uid, *claude_args, "/lead"]
-            else:
-                cmd = ["claude", "--session-id", uid, *claude_args]
+            cmd = ["claude", "--session-id", uid, *claude_args]
+            if round_no > 1:
+                cmd.append("/lead")
             try:
                 proc = subprocess.run(cmd)
             except OSError as exc:
@@ -1575,7 +1571,6 @@ def lead_loop(argv):
                     except OSError as err:
                         print(f"lead-loop: 更新 seat.json 失败：{err}", file=sys.stderr)
                 zero_exits.clear()
-                mode = "handover"
                 continue
 
             if marker_path.exists():
@@ -1589,7 +1584,7 @@ def lead_loop(argv):
             if len(zero_exits) >= LEAD_LOOP_MAX_FAST_EXITS:
                 print("lead-loop: 60 秒内连续退出 0 达 3 次，触发熔断停止重启。", file=sys.stderr)
                 return 1
-            mode = "resume"
+            uid = str(uuid.uuid4())
     finally:
         try:
             if loop_state_path.is_file():

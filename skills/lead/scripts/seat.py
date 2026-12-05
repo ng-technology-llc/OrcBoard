@@ -202,8 +202,10 @@ def cmd_check() -> int:
     seat_file = coord_dir / "seat.json"
     caller_pane = (terminal.current_ref() or "").strip()
 
-    # 1. If seat.json exists and pane is alive with matching agent_session -> taken
-    # (except when called by that very same pane+session after lead-loop pre-synced seat.json).
+    # 1. If seat.json exists and pane is alive with matching agent_session -> taken.
+    # Exempt caller_pane == recorded_pane: a single pane hosts at most one live
+    # session at a time, so an in-place restart (such as lead-loop pre-syncing
+    # seat.json to the new session before launching `/lead`) is safe here.
     if seat_file.is_file():
         try:
             seat_data = json.loads(seat_file.read_text(encoding="utf-8"))

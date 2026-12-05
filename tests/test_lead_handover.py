@@ -228,7 +228,9 @@ class LeadHandoverTest(unittest.TestCase):
             json.dumps({"pane_id": full_tid, "workspace_id": "alpha", "agent_session": sid, "claimed_at": _iso(1000.0)}),
             encoding="utf-8",
         )
-        (self.coord_dir / "HANDOFF.md").write_text("正在想：初始\n下一步：继续\n", encoding="utf-8")
+        handoff_file = self.coord_dir / "HANDOFF.md"
+        handoff_file.write_text("正在想：初始\n下一步：继续\n", encoding="utf-8")
+        os.utime(handoff_file, (1000.0, 1000.0))
         return full_tid
 
     def _make_poller(self, *, snap=None, tracker_panes=None):
@@ -325,8 +327,27 @@ class LeadHandoverTest(unittest.TestCase):
         self.assertIsNone(suppressed_wake)
         self.assertEqual(len(fhc.received(self.hc, tid)), 1)
 
-        # 4) 领队刷新 HANDOFF.md 并写入 handover-exit.json 意向标记且处于 idle -> 底座递送 "/exit"
-        os.utime(self.coord_dir / "HANDOFF.md", (2820.0, 2820.0))
+        # 4a) 仅写了 handover-exit.json（其 handoff_mtime 等于未变的 HANDOFF.md mtime）但尚未刷新 HANDOFF.md：绝不放行 "/exit"
+        (self.coord_dir / "handover-exit.json").write_text(
+            json.dumps({
+                "version": 1,
+                "pane_id": tid,
+                "session_id": "sid-1",
+                "reason": "context_limit",
+                "handoff_mtime": 1000.0,
+                "expires_epoch": 3120.0,
+            }),
+            encoding="utf-8",
+        )
+        clock[0] = 2818.0
+        r_unrefreshed = ho.tick(now=2818.0)
+        self.assertEqual(r_unrefreshed["actions"], [])
+        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
+
+        # 4b) 领队刷新 HANDOFF.md 且有效 handover-exit.json 在场且处于 idle -> 底座递送 "/exit"
+        handoff_file = self.coord_dir / "HANDOFF.md"
+        handoff_file.write_text("正在想：已整理交接\n下一步：新会话 /lead 接续\n", encoding="utf-8")
+        os.utime(handoff_file, (2820.0, 2820.0))
         (self.coord_dir / "handover-exit.json").write_text(
             json.dumps({
                 "version": 1,
@@ -601,6 +622,56 @@ class LeadHandoverTest(unittest.TestCase):
         )
         self.assertEqual(lh_hijack["seat"]["state"], "taken")
         self.assertIn(lead_health.SEAT_PROBLEMS["taken"], lh_hijack["problems"])
+
+    def test_unrefreshed_handoff_blocks_exit_even_with_marker_and_empty_handoff_rejected(self):
+        """反向用例：HANDOFF.md 未刷新（或被清空）时，即使带有含 handoff_mtime 的有效标记也不得递送 /exit。"""
+        tid = self._add_hc_lead(sid="sid-u1")
+        tx = self.tmp / "lead-unrefreshed.jsonl"
+        _write_claude_transcript(tx, ended_at=1000.0, input_tokens=330_000, cache_read=0, output_tokens=5_000)
+        poller = self._make_poller(tracker_panes={tid: {"since": 1000.0, "context_used": "335k/1M"}})
+        clock = [3000.0]
+        ho = handover_mod.LeadHandover(
+            poller,
+            locator=_FakeLocator({tid: tx}),
+            clock=lambda: clock[0],
+        )
+
+        # 触发交接，记录 HANDOFF.md 初始 mtime (1000.0) 与初始内容
+        trig = ho.request_handover("alpha", reason="manual", now=3000.0)
+        self.assertTrue(trig["ok"])
+        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
+
+        # 1) 不改 HANDOFF.md，写入 handoff_mtime 等于未变 mtime 的标记：必须拦截 /exit
+        (self.coord_dir / "handover-exit.json").write_text(
+            json.dumps({
+                "version": 1,
+                "pane_id": tid,
+                "session_id": "sid-u1",
+                "reason": "manual",
+                "handoff_mtime": 1000.0,
+                "expires_epoch": 3300.0,
+            }),
+            encoding="utf-8",
+        )
+        clock[0] = 3010.0
+        self.assertEqual(ho.tick(now=3010.0)["actions"], [])
+        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
+
+        # 2) HANDOFF.md 虽更新 mtime 但内容为空：仍不放行 /exit
+        handoff_file = self.coord_dir / "HANDOFF.md"
+        handoff_file.write_text("   \n", encoding="utf-8")
+        os.utime(handoff_file, (3015.0, 3015.0))
+        clock[0] = 3020.0
+        self.assertEqual(ho.tick(now=3020.0)["actions"], [])
+        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
+
+        # 3) HANDOFF.md 真正写入非空新内容且 mtime 晚于触发时刻：放行 /exit
+        handoff_file.write_text("正在想：手动交接收尾\n下一步：新会话继续\n", encoding="utf-8")
+        os.utime(handoff_file, (3025.0, 3025.0))
+        clock[0] = 3030.0
+        r_ok = ho.tick(now=3030.0)
+        self.assertEqual(r_ok["actions"], [{"action": "exit_sent", "project": "alpha", "pane": tid}])
+        self.assertEqual(fhc.received(self.hc, tid)[-1], "/exit")
 
 
 if __name__ == "__main__":

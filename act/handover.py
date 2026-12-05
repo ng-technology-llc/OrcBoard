@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -74,13 +75,18 @@ def _read_json_dict(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _handoff_mtime(coord_dir: Path | None) -> float | None:
+def _handoff_state(coord_dir: Path | None) -> tuple[float | None, bool, str | None]:
+    """Return `(mtime, nonempty, sha256)` for `<coord_dir>/HANDOFF.md`, or `(None, False, None)`."""
     if coord_dir is None:
-        return None
+        return None, False, None
+    path = coord_dir / "HANDOFF.md"
     try:
-        return (coord_dir / "HANDOFF.md").stat().st_mtime
+        st = path.stat()
+        raw = path.read_bytes()
     except OSError:
-        return None
+        return None, False, None
+    nonempty = bool(raw.decode("utf-8", errors="replace").strip())
+    return st.st_mtime, nonempty, hashlib.sha256(raw).hexdigest()
 
 
 def _proc_pid_is_lead_loop(pid: int) -> bool:
@@ -614,15 +620,17 @@ class LeadHandover:
                 return {"action": "completed", "project": project_key, "pane": pane}
 
         # 2. Check marker + refreshed HANDOFF.md + idle/done to safely deliver `/exit`
-        cur_mtime = _handoff_mtime(coord_dir)
+        cur_mtime, cur_nonempty, cur_digest = _handoff_state(coord_dir)
         init_mtime = pending.get("initial_handoff_mtime")
-        marker_handoff_mtime = None
-        if marker_path is not None:
-            raw_marker = _read_json_dict(marker_path)
-            if raw_marker and isinstance(raw_marker.get("handoff_mtime"), (int, float)):
-                marker_handoff_mtime = float(raw_marker["handoff_mtime"])
-        handoff_refreshed = cur_mtime is not None and (
-            init_mtime is None or cur_mtime > float(init_mtime) or marker_handoff_mtime is not None
+        init_digest = pending.get("initial_handoff_digest")
+        handoff_refreshed = (
+            cur_mtime is not None
+            and cur_nonempty
+            and (
+                init_mtime is None
+                or cur_mtime > float(init_mtime)
+                or (init_digest is not None and cur_digest != init_digest)
+            )
         )
         marker_valid = (
             marker is not None
@@ -711,7 +719,7 @@ class LeadHandover:
         with self._lock:
             if project_key in self._pending or (not manual and _any_suppressed(supp_keys, now=float(now))):
                 return {"ok": False, "status": "already_active", "project": project_key, "pane": pane}
-            init_mtime = _handoff_mtime(coord_dir)
+            init_mtime, _init_nonempty, init_digest = _handoff_state(coord_dir)
             _begin_suppression(supp_keys, ttl_seconds=self._suppression_ttl, reason=f"handover:{reason}", now=float(now))
 
         prompt = build_handover_prompt(
@@ -734,6 +742,7 @@ class LeadHandover:
                 "coord_dir": str(coord_dir) if coord_dir is not None else None,
                 "started_at": float(now),
                 "initial_handoff_mtime": init_mtime,
+                "initial_handoff_digest": init_digest,
                 "exit_sent": None,
                 "manual": bool(manual),
             }
