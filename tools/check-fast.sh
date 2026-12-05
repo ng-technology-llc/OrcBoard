@@ -30,7 +30,7 @@ if ! "$PYTHON" -c 'import tomllib' >/dev/null 2>&1; then
 fi
 
 # 领队技能（#1359）：改了 skills/lead/、tests/lead/ 或两组共用的 tests/support/、tests/__init__.py、tests/_*.py 时，跑对应的领队测试（这几处是两组共用的）。
-# skills/lead/scripts/<x>.py 对到 tests/lead/test_lead_<x>.py；对不上的，以及 skills/lead/、tests/lead/ 和这几处共用路径，跑整个 tests/lead。
+# skills/lead/scripts/<x>.py 对到 tests/lead/test_lead_<x>.py；tests/support/* 按 AST 传递引用只跑相关测试；对不上的及 skills/lead/、tests/lead/*、tests/__init__.py、tests/_*.py 跑整个 tests/lead。
 # 快检的选择器（check_fast_runner.py）只认 tests/test_*.py，这组由这里补上；整套仍在 CI 上跑。
 if [ -n "$1" ]; then
   LEAD_FILES=$(git diff --name-only "${1%%..*}" "${1#*..}" 2>/dev/null || true)
@@ -39,6 +39,9 @@ else
 fi
 LEAD_TESTS=""
 LEAD_WHOLE=""
+SUPPORT_FILES=""
+NL='
+'
 add_lead_test() {
   case " $LEAD_TESTS " in
     *" $1 "*) ;;
@@ -59,8 +62,11 @@ while IFS= read -r f; do
     tests/lead/test_*.py)
       if [ -f "$f" ]; then add_lead_test "$f"; fi
       ;;
-    tests/support/*|tests/__init__.py|tests/_*.py)
+    tests/__init__.py|tests/_*.py)
       LEAD_WHOLE=yes
+      ;;
+    tests/support/*)
+      SUPPORT_FILES="${SUPPORT_FILES}${SUPPORT_FILES:+$NL}$f"
       ;;
     skills/lead/*|tests/lead/*)
       LEAD_WHOLE=yes
@@ -69,6 +75,30 @@ while IFS= read -r f; do
 done <<EOF
 $LEAD_FILES
 EOF
+
+if [ -n "$SUPPORT_FILES" ] && [ -z "$LEAD_WHOLE" ]; then
+  TEST_DEPS="$(dirname "$0")/test_deps.py"
+  if [ -f "$TEST_DEPS" ]; then
+    OLD_IFS="$IFS"
+    IFS="$NL"
+    set -f
+    SUPPORT_DEPS=$("$PYTHON" -I "$TEST_DEPS" --group lead --root . $SUPPORT_FILES) || SUPPORT_DEPS="__FALLBACK__"
+    set +f
+    IFS="$OLD_IFS"
+    while IFS= read -r dep; do
+      [ -n "$dep" ] || continue
+      if [ "$dep" = "__FALLBACK__" ]; then
+        LEAD_WHOLE=yes
+      elif [ -f "$dep" ]; then
+        add_lead_test "$dep"
+      fi
+    done <<EOF
+$SUPPORT_DEPS
+EOF
+  else
+    LEAD_WHOLE=yes
+  fi
+fi
 
 RC=0
 "$PYTHON" -I "$(dirname "$0")/check_fast_runner.py" "$@" || RC=$?
@@ -82,10 +112,13 @@ elif [ -n "$LEAD_WHOLE$LEAD_TESTS" ] && ! has_py_tests tests/lead; then
 elif [ -n "$LEAD_WHOLE$LEAD_TESTS" ]; then
   if [ -n "$LEAD_WHOLE" ]; then
     LEAD_ARGS="discover -s tests/lead -t ."
+    LEAD_COUNT=$(find tests/lead -name __pycache__ -prune -o -name 'test*.py' ! -type d -print | wc -l | tr -d ' ')
   else
     LEAD_ARGS=""
+    LEAD_COUNT=0
     for t in $LEAD_TESTS; do
       LEAD_ARGS="$LEAD_ARGS tests.lead.$(basename "$t" .py)"
+      LEAD_COUNT=$((LEAD_COUNT + 1))
     done
   fi
   echo "check-fast: 跑领队测试（tests/lead）..."
@@ -94,11 +127,24 @@ elif [ -n "$LEAD_WHOLE$LEAD_TESTS" ]; then
   if [ -f "tools/checkq.sh" ]; then
     CHECKQ="tools/checkq.sh"
   fi
-  $CHECKQ env \
-    HOME="$TEST_HOME" \
-    ORCBOARD_TEST_HOME="$TEST_HOME" \
-    ORCBOARD_STATE="$TEST_HOME/.local/state/orcboard/state.json" \
-    "$PYTHON" -m unittest $LEAD_ARGS -q || LEAD_RC=$?
+  if [ -f "tools/run_py_shards.py" ] && [ "$LEAD_COUNT" -gt 1 ]; then
+    if [ -n "$LEAD_WHOLE" ]; then
+      SHARD_ARGS="$LEAD_ARGS -q"
+    else
+      SHARD_ARGS="-t . $LEAD_ARGS -q"
+    fi
+    $CHECKQ env \
+      HOME="$TEST_HOME" \
+      ORCBOARD_TEST_HOME="$TEST_HOME" \
+      ORCBOARD_STATE="$TEST_HOME/.local/state/orcboard/state.json" \
+      "$PYTHON" tools/run_py_shards.py $SHARD_ARGS || LEAD_RC=$?
+  else
+    $CHECKQ env \
+      HOME="$TEST_HOME" \
+      ORCBOARD_TEST_HOME="$TEST_HOME" \
+      ORCBOARD_STATE="$TEST_HOME/.local/state/orcboard/state.json" \
+      "$PYTHON" -m unittest $LEAD_ARGS -q || LEAD_RC=$?
+  fi
   rm -rf "$TEST_HOME"
 fi
 
