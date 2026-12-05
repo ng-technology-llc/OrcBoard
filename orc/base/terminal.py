@@ -219,7 +219,11 @@ def _has_hc_env() -> bool:
 
 
 def _has_herdr_env() -> bool:
-    return bool(os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_WORKSPACE_ID"))
+    return bool(
+        os.environ.get("HERDR_PANE_ID")
+        or os.environ.get("HERDR_WORKSPACE_ID")
+        or os.environ.get("HERDR_ENV") == "1"
+    )
 
 
 def _prefer_hc() -> bool:
@@ -1145,38 +1149,54 @@ def _route_events_backend(parsed: Mapping[str, object]) -> None:
     children_of = parsed["children_of"]
     projects_filter = parsed["projects_filter"]
     has_hc_cli_filter = bool(parsed["has_hc_cli_filter"])
+    has_event_filter = has_hc_cli_filter or any(
+        parsed[key] is not None
+        for key in ("terminal_target", "statuses", "states", "types", "projects_filter", "names")
+    )
 
+    explicit_hc_target = _has_hc_env()
     for target in (terminal_target, children_of):
         if isinstance(target, str):
             if _is_herdr_target(target):
                 raise TerminalError("herdr does not support events", kind="unsupported")
-            if not _is_hc_target(target):
-                try:
-                    term = get(target)
-                except TerminalError:
-                    term = None
-                if term is not None and _is_herdr_target(term.ref):
+            if _is_hc_target(target):
+                explicit_hc_target = True
+                continue
+            try:
+                term = get(target)
+            except TerminalError:
+                term = None
+            if term is not None:
+                if _is_herdr_target(term.ref):
                     raise TerminalError("herdr does not support events", kind="unsupported")
+                if _is_hc_target(term.ref):
+                    explicit_hc_target = True
 
-    explicit_hc_target = (
-        (isinstance(terminal_target, str) and _is_hc_target(terminal_target))
-        or (isinstance(children_of, str) and _is_hc_target(children_of))
-        or _has_hc_env()
-    )
-
-    if isinstance(projects_filter, tuple) and len(projects_filter) == 1 and not explicit_hc_target and not has_hc_cli_filter:
-        proj_name = projects_filter[0]
+    if isinstance(projects_filter, tuple) and not explicit_hc_target and not has_hc_cli_filter:
         herdr_spaces = _herdr_workspaces(strict=False)
         hc_spaces = _hc_workspaces(strict=False)
-        if _herdr_has_place(herdr_spaces, proj_name) and not _hc_has_place(hc_spaces, proj_name):
-            raise TerminalError("herdr does not support events", kind="unsupported")
+        if len(projects_filter) == 1:
+            proj_name = projects_filter[0]
+            in_herdr = _herdr_has_place(herdr_spaces, proj_name)
+            in_hc = _hc_has_place(hc_spaces, proj_name)
+            if in_herdr and not in_hc:
+                raise TerminalError("herdr does not support events", kind="unsupported")
+            if in_hc and not in_herdr:
+                explicit_hc_target = True
+        elif projects_filter:
+            if all(_herdr_has_place(herdr_spaces, p) and not _hc_has_place(hc_spaces, p) for p in projects_filter):
+                raise TerminalError("herdr does not support events", kind="unsupported")
 
     if explicit_hc_target:
         if shutil.which("hc") is None:
             raise TerminalError("hc is not installed", kind="missing")
         return
 
-    if _has_herdr_env() and (shutil.which("hc") is None or not has_hc_cli_filter):
+    if _has_herdr_env():
+        if shutil.which("hc") is None or not has_event_filter:
+            raise TerminalError("herdr does not support events", kind="unsupported")
+        if has_hc_cli_filter or _hc_server_available():
+            return
         raise TerminalError("herdr does not support events", kind="unsupported")
 
     if shutil.which("hc") is None:

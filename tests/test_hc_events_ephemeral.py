@@ -282,6 +282,264 @@ class HcEventsTest(unittest.TestCase):
         self.assertEqual([(e.type, e.ref, e.name) for e in doc_events], [("doc", "spec-1", "spec-1")])
         self.assertEqual(doc_events[0].data.get("version"), 2)
 
+    def test_events_missed_resolves_children_of_parent_name_with_label_filter(self) -> None:
+        # Parent does NOT carry the child label (`orc.role=child`), so `hc ls --all --label orc.role=child` omits it.
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t30",
+            name="orc-probe-parent",
+            status="idle",
+            labels={"orc.probe": "1", "orc.project": "alpha"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t31",
+            name="child-role-1",
+            parent="t30",
+            status="idle",
+            labels={"orc.probe": "1", "orc.role": "child", "orc.project": "alpha"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t32",
+            name="other-child",
+            parent="t1b",
+            status="idle",
+            labels={"orc.probe": "1", "orc.role": "child", "orc.project": "alpha"},
+        )
+        fhc.configure_events(
+            self.hc,
+            scripts=[
+                {
+                    "snapshot": [],
+                    "snapshot_seq": 30,
+                    "events": [
+                        {"jsonrpc": "2.0", "method": "missed", "params": {"seq": 31}},
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "event",
+                            "params": {
+                                "seq": 32,
+                                "terminal": "t31",
+                                "type": "status",
+                                "data": {"status": {"state": "working"}, "status_ms": 1700000005000},
+                            },
+                        },
+                    ],
+                }
+            ],
+        )
+        got = list(
+            itertools.islice(
+                terminal.events(
+                    children_of="orc-probe-parent",
+                    label="orc.role=child",
+                    reconnect=False,
+                    timeout=5.0,
+                ),
+                2,
+            )
+        )
+        self.assertEqual(
+            [(e.ref, e.type, e.name, dict(e.labels)) for e in got],
+            [
+                ("t31", "created", "child-role-1", {"orc.probe": "1", "orc.role": "child", "orc.project": "alpha"}),
+                ("t31", "status", "child-role-1", {"orc.probe": "1", "orc.role": "child", "orc.project": "alpha"}),
+            ],
+        )
+
+        # Ambiguous finished parents sharing the same name cause `hc get <name>` to fail;
+        # `_fetch_ls_snapshot` falls back to `hc ls --all --json` (unfiltered) to resolve parent addresses.
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t33",
+            name="dup-parent",
+            state="finished",
+            labels={"orc.probe": "1", "orc.project": "alpha"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t34",
+            name="dup-parent",
+            state="finished",
+            labels={"orc.probe": "1", "orc.project": "alpha"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t35",
+            name="dup-child",
+            parent="t34",
+            status="idle",
+            labels={"orc.probe": "1", "orc.role": "dup-child", "orc.project": "alpha"},
+        )
+        fhc.configure_events(
+            self.hc,
+            scripts=[
+                {
+                    "snapshot": [],
+                    "snapshot_seq": 40,
+                    "events": [{"jsonrpc": "2.0", "method": "missed", "params": {"seq": 41}}],
+                }
+            ],
+        )
+        dup_got = list(
+            itertools.islice(
+                terminal.events(
+                    children_of="dup-parent",
+                    label="orc.role=dup-child",
+                    reconnect=False,
+                    timeout=5.0,
+                ),
+                1,
+            )
+        )
+        self.assertEqual([(e.ref, e.type, e.name) for e in dup_got], [("t35", "created", "dup-child")])
+
+    def test_events_foreground_preserves_terminal_name_and_labels_replaces_deleted_keys(self) -> None:
+        # 1) Reproduce real `hc`: run -> foreground("sh") -> `hc label <tid> k=` -> `hc kill <tid>`.
+        launched = run.run(
+            [
+                "hc",
+                "run",
+                "--bg",
+                "--no-parent",
+                "--name",
+                "orc-probe-ev",
+                "--label",
+                "orc.probe=1",
+                "--label",
+                "orc.tmp=keep",
+                "--json",
+                "--",
+                "sh",
+                "-c",
+                "sleep 2",
+            ],
+            cwd=self.proj_a,
+        )
+        self.assertEqual(launched.code, 0, launched.err)
+        tid = json.loads(launched.out)["address"]
+
+        relabeled = run.run(["hc", "label", tid, "orc.tmp="], cwd=self.proj_a)
+        self.assertEqual(relabeled.code, 0, relabeled.err)
+
+        killed = run.run(["hc", "kill", tid], cwd=self.proj_a)
+        self.assertEqual(killed.code, 0, killed.err)
+
+        all_probe_events = list(
+            itertools.islice(terminal.events(label="orc.probe=1", reconnect=False, timeout=5.0), 4)
+        )
+        self.assertEqual(
+            [(e.type, e.ref, e.name, dict(e.labels), e.state) for e in all_probe_events],
+            [
+                ("created", tid, "orc-probe-ev", {"orc.probe": "1", "orc.tmp": "keep"}, "live"),
+                ("foreground", tid, "orc-probe-ev", {"orc.probe": "1", "orc.tmp": "keep"}, "live"),
+                ("labels", tid, "orc-probe-ev", {"orc.probe": "1"}, "live"),
+                ("exit", tid, "orc-probe-ev", {"orc.probe": "1"}, "finished"),
+            ],
+        )
+
+        # Filtering by `name="orc-probe-ev"` must NOT lose `labels` or `exit` after `foreground`.
+        named_events = list(
+            itertools.islice(
+                terminal.events(label="orc.probe=1", name="orc-probe-ev", reconnect=False, timeout=5.0),
+                4,
+            )
+        )
+        self.assertEqual(
+            [(e.type, e.name, dict(e.labels)) for e in named_events],
+            [
+                ("created", "orc-probe-ev", {"orc.probe": "1", "orc.tmp": "keep"}),
+                ("foreground", "orc-probe-ev", {"orc.probe": "1", "orc.tmp": "keep"}),
+                ("labels", "orc-probe-ev", {"orc.probe": "1"}),
+                ("exit", "orc-probe-ev", {"orc.probe": "1"}),
+            ],
+        )
+
+        # 2) Unnamed terminal must NOT adopt foreground process name `"sh"` as `ev.name`.
+        anon = run.run(
+            ["hc", "run", "--bg", "--no-parent", "--label", "orc.probe=anon", "--json", "--", "sh", "-c", "sleep 1"],
+            cwd=self.proj_a,
+        )
+        self.assertEqual(anon.code, 0, anon.err)
+        anon_tid = json.loads(anon.out)["address"]
+        anon_evs = list(itertools.islice(terminal.events(label="orc.probe=anon", reconnect=False, timeout=5.0), 2))
+        self.assertEqual([(e.type, e.ref, e.name) for e in anon_evs], [("created", anon_tid, None), ("foreground", anon_tid, None)])
+
+        # 3) Deleting `orc.project` via `hc label` updates `ev.project`, and `status`/`turn` cannot overwrite `name`.
+        proj_run = run.run(
+            [
+                "hc",
+                "run",
+                "--bg",
+                "--no-parent",
+                "--name",
+                "orc-proj-ev",
+                "--label",
+                "orc.probe=proj",
+                "--label",
+                "orc.project=custom",
+                "--json",
+                "--",
+                "sh",
+                "-c",
+                "sleep 1",
+            ],
+            cwd=self.proj_b,
+        )
+        self.assertEqual(proj_run.code, 0, proj_run.err)
+        proj_tid = json.loads(proj_run.out)["address"]
+        self.assertEqual(run.run(["hc", "label", proj_tid, "orc.project="], cwd=self.proj_b).code, 0)
+        proj_evs = list(itertools.islice(terminal.events(label="orc.probe=proj", reconnect=False, timeout=5.0), 3))
+        self.assertEqual(
+            [(e.type, e.name, e.project, dict(e.labels)) for e in proj_evs],
+            [
+                ("created", "orc-proj-ev", "custom", {"orc.probe": "proj", "orc.project": "custom"}),
+                ("foreground", "orc-proj-ev", "custom", {"orc.probe": "proj", "orc.project": "custom"}),
+                ("labels", "orc-proj-ev", "beta", {"orc.probe": "proj"}),
+            ],
+        )
+
+        fhc.configure_events(
+            self.hc,
+            scripts=[
+                {
+                    "events": [
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "event",
+                            "params": {
+                                "seq": 50,
+                                "terminal": "t1b",
+                                "type": "status",
+                                "data": {"name": "rogue-proc", "status": {"state": "working"}},
+                            },
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "event",
+                            "params": {
+                                "seq": 51,
+                                "terminal": "t1b",
+                                "type": "turn",
+                                "data": {"name": "rogue-turn", "turn": 1, "state": "idle"},
+                            },
+                        },
+                    ],
+                }
+            ],
+        )
+        non_rename_evs = list(
+            itertools.islice(terminal.events(terminal="t1b", reconnect=False, timeout=5.0), 2)
+        )
+        self.assertEqual([(e.type, e.name) for e in non_rename_evs], [("status", "orc-a1"), ("turn", "orc-a1")])
+
     def test_events_follow_stream_stops_cleanly_on_timeout(self) -> None:
         # 1) Follow stream receives live status change once subscribed (no wall-clock race or sleep loop).
         fhc.configure_events(self.hc, follow=True)

@@ -30,6 +30,8 @@ _AGENT_REMOTE_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)/([a-z][a-z0-9
 _VERSION_RE = re.compile(r"(\d+\.\d+\.\d+)")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
+_TERMINAL_NAME_EVENT_TYPES = frozenset({"created", "name", "rename", "renamed"})
+_NUMERIC_TID_TARGET_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?t\d+[0-9a-z]*\Z")
 _VALID_STATUSES = frozenset({"idle", "working", "done", "blocked"})
 _VALID_SOURCES = frozenset({"visible", "recent", "recent-unwrapped", "detection"})
 _READ_DEFAULT_LINES = {
@@ -1593,10 +1595,15 @@ def _resolve_event_term_meta(
     ref: str,
     data: Mapping[str, Any],
     term_cache: dict[str, dict[str, Any]],
+    *,
+    raw_type: str | None = None,
 ) -> tuple[dict[str, str], str | None, str | None]:
     cached = term_cache.get(ref) or {}
     raw_labels = data.get("labels")
-    labels = dict(cached.get("labels") or {})
+    if raw_type in ("created", "labels") and isinstance(raw_labels, Mapping):
+        labels: dict[str, str] = {}
+    else:
+        labels = dict(cached.get("labels") or {})
     if isinstance(raw_labels, Mapping):
         for k, v in raw_labels.items():
             if not isinstance(k, str):
@@ -1606,17 +1613,31 @@ def _resolve_event_term_meta(
             else:
                 labels[k] = str(v)
 
-    project = labels.get("orc.project") or data.get("project") or cached.get("project")
+    project = labels.get("orc.project") or data.get("project")
+    if (not isinstance(project, str) or not project.strip()) and raw_type != "labels":
+        project = cached.get("project")
     if not isinstance(project, str) or not project.strip():
-        cwd = data.get("cwd") or cached.get("cwd")
+        cwd = (data.get("cwd") if raw_type != "foreground" else None) or cached.get("cwd")
         if labels or (isinstance(cwd, str) and cwd):
             project = _project_for_term({"labels": labels, "cwd": cwd if isinstance(cwd, str) else ""})
         else:
             project = None
+
+    can_set_term_name = raw_type is None or raw_type in _TERMINAL_NAME_EVENT_TYPES
+    raw_term_name = data.get("name") if can_set_term_name else None
+    if isinstance(raw_term_name, str) and raw_term_name:
+        term_name: str | None = raw_term_name
+    elif raw_type in _TERMINAL_NAME_EVENT_TYPES:
+        term_name = None
+    elif "term_name" in cached:
+        term_name = cached.get("term_name")
+    else:
+        term_name = cached.get("name")
+
     name = (
-        data.get("name")
+        labels.get("orc.name")
+        or term_name
         or labels.get("orc.agent")
-        or cached.get("name")
         or labels.get("orc.tab_label")
     )
     if not isinstance(name, str) or not name:
@@ -1667,10 +1688,12 @@ def _snapshot_entry_from_raw(raw: Mapping[str, Any], term_cache: dict[str, dict[
     state = raw.get("state") if isinstance(raw.get("state"), str) else ("live" if raw else None)
     turn = _int_or_none(raw.get("turn"))
     changed_ms = _extract_ts_ms(raw)
+    raw_tn = raw.get("name")
     entry = {
         "ref": ref,
         "labels": labels,
         "project": project,
+        "term_name": raw_tn if isinstance(raw_tn, str) and raw_tn else None,
         "name": name,
         "cwd": raw.get("cwd") if isinstance(raw.get("cwd"), str) else None,
         "title": raw.get("title") if isinstance(raw.get("title"), str) else None,
@@ -1862,13 +1885,16 @@ def _normalize_event_params(
     ref = str(params.get("terminal") or "")
     if not ref or not raw_type:
         return None
-    cached = term_cache.setdefault(ref, {"ref": ref, "labels": {}})
+    cached = term_cache.setdefault(ref, {"ref": ref, "labels": {}, "term_name": None})
 
-    labels, project, name = _resolve_event_term_meta(ref, data, term_cache)
+    labels, project, name = _resolve_event_term_meta(ref, data, term_cache, raw_type=raw_type)
     cached["labels"] = labels
     cached["project"] = project
+    if raw_type in _TERMINAL_NAME_EVENT_TYPES:
+        raw_tn = data.get("name")
+        cached["term_name"] = raw_tn if isinstance(raw_tn, str) and raw_tn else None
     cached["name"] = name
-    if isinstance(data.get("cwd"), str):
+    if raw_type != "foreground" and isinstance(data.get("cwd"), str):
         cached["cwd"] = data["cwd"]
     if isinstance(data.get("title"), str):
         cached["title"] = data["title"]
@@ -2113,6 +2139,48 @@ def _read_lines_queued(
         yield line
 
 
+def _resolve_children_parent_ids(
+    children_of: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    has_label_filter: bool,
+) -> set[str]:
+    parent_ids: set[str] = {children_of}
+    target_machine = children_of.split("/", 1)[0] if "/" in children_of else None
+    found_addr = False
+
+    def _add_addr(addr: str) -> None:
+        nonlocal found_addr
+        parent_ids.add(addr)
+        if target_machine is not None and addr.startswith(f"{target_machine}/"):
+            parent_ids.add(addr[len(target_machine) + 1 :])
+        found_addr = True
+
+    for row in rows:
+        if isinstance(row, Mapping) and row.get("name") == children_of and isinstance(row.get("address"), str):
+            _add_addr(row["address"])
+    if not found_addr and not _NUMERIC_TID_TARGET_RE.match(children_of):
+        try:
+            parent_raw = _run("get", children_of, "--json", timeout=10)
+            parent_obj = json.loads(parent_raw)
+            if isinstance(parent_obj, dict) and isinstance(parent_obj.get("address"), str) and parent_obj["address"]:
+                _add_addr(parent_obj["address"])
+        except (terminal.TerminalError, ValueError, TypeError):
+            pass
+        if not found_addr and has_label_filter:
+            try:
+                all_raw = _run("ls", "--all", "--json", timeout=10)
+                all_parsed = json.loads(all_raw)
+                all_rows = all_parsed.get("terminals")
+                if isinstance(all_rows, list):
+                    for row in all_rows:
+                        if isinstance(row, dict) and row.get("name") == children_of and isinstance(row.get("address"), str):
+                            _add_addr(row["address"])
+            except (terminal.TerminalError, ValueError, TypeError):
+                pass
+    return parent_ids
+
+
 def _fetch_ls_snapshot(
     label_pairs: Sequence[str],
     terminal_target: str | None,
@@ -2131,16 +2199,20 @@ def _fetch_ls_snapshot(
     except (ValueError, TypeError):
         return []
     parent_ids: set[str] = set()
+    target_machine: str | None = None
     if children_of is not None:
-        parent_ids.add(children_of)
-        for row in rows:
-            if isinstance(row, dict) and row.get("name") == children_of and isinstance(row.get("address"), str):
-                parent_ids.add(row["address"])
+        if "/" in children_of:
+            target_machine = children_of.split("/", 1)[0]
+        parent_ids = _resolve_children_parent_ids(
+            children_of, rows, has_label_filter=bool(label_pairs)
+        )
     out: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         addr = row.get("address")
+        if target_machine is not None and (not isinstance(addr, str) or not addr.startswith(f"{target_machine}/")):
+            continue
         if terminal_target is not None and addr != terminal_target and row.get("name") != terminal_target:
             continue
         if children_of is not None and "parent" in row and row.get("parent") not in parent_ids:

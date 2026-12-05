@@ -712,6 +712,114 @@ class EventsTest(TerminalCase):
             got = list(itertools.islice(self.terminal.events(label="orc.managed=1"), 1))
         self.assertEqual([(e.type, e.ref, e.status, e.project) for e in got], [("status", "t1b", "working", "gamma")])
 
+    def test_events_herdr_env_routes_hc_by_name_target_and_hc_only_project(self):
+        hc_state = self.tmp / "hc" / "state.json"
+        fhc.init_state(hc_state)
+        fhc.install_fake_hc(hc_state)
+        fhc.add_terminal(
+            hc_state,
+            GAMMA,
+            tid="t1b",
+            name="orc-c1",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "gamma"},
+        )
+        fhc.add_terminal(
+            hc_state,
+            GAMMA,
+            tid="t2b",
+            name="orc-c2",
+            parent="t1b",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "gamma"},
+        )
+        fhc.set_status(hc_state, "t1b", "working")
+        fhc.set_status(hc_state, "t2b", "blocked")
+
+        for herdr_env in (
+            {"HERDR_ENV": "1"},
+            {"HERDR_ENV": "1", "HERDR_PANE_ID": CLAUDE, "HERDR_WORKSPACE_ID": "w1"},
+        ):
+            with self.subTest(herdr_env=herdr_env), self.env(**run.fake_env(), **herdr_env):
+                self.terminal._reset_hc_cooldown()
+                by_term_name = list(
+                    itertools.islice(self.terminal.events(terminal="orc-c1", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.status) for e in by_term_name], [("t1b", "orc-c1", "working")])
+
+                by_children_name = list(
+                    itertools.islice(self.terminal.events(children_of="orc-c1", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual(
+                    [(e.ref, e.name, e.type, e.status) for e in by_children_name],
+                    [("t2b", "orc-c2", "blocked", "blocked")],
+                )
+
+                by_name = list(
+                    itertools.islice(self.terminal.events(name="orc-c1", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.status) for e in by_name], [("t1b", "orc-c1", "working")])
+
+                # Pre-subscribing by `name=` before the hc terminal exists must also route to `hc`.
+                fhc.configure_events(
+                    hc_state,
+                    scripts=[
+                        {
+                            "events": [
+                                {
+                                    "jsonrpc": "2.0",
+                                    "method": "event",
+                                    "params": {
+                                        "seq": 99,
+                                        "terminal": "t9b",
+                                        "type": "created",
+                                        "data": {
+                                            "address": "t9b",
+                                            "name": "orc-future",
+                                            "labels": {"orc.project": "gamma"},
+                                            "state": "live",
+                                        },
+                                    },
+                                }
+                            ]
+                        }
+                    ],
+                )
+                by_future_name = list(
+                    itertools.islice(self.terminal.events(name="orc-future", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.type) for e in by_future_name], [("t9b", "orc-future", "created")])
+                fhc.configure_events(hc_state, scripts=[])
+
+                by_status = list(
+                    itertools.islice(self.terminal.events(status="working", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.status) for e in by_status], [("t1b", "orc-c1", "working")])
+
+                by_hc_project = list(
+                    itertools.islice(self.terminal.events(project="gamma", reconnect=False, timeout=5.0), 2)
+                )
+                self.assertEqual(
+                    [(e.ref, e.project, e.status) for e in by_hc_project],
+                    [("t1b", "gamma", "working"), ("t2b", "gamma", "blocked")],
+                )
+
+                # Pure Herdr world/targets/projects and bare events() remain unsupported.
+                self.error("unsupported", self.terminal.events)
+                self.error("unsupported", self.terminal.events, terminal="orc-x7")
+                self.error("unsupported", self.terminal.events, children_of="orc-x7")
+                self.error("unsupported", self.terminal.events, project="alpha")
+                self.error("unsupported", self.terminal.events, project="alpha", name="orc-c1")
+
+        # When hc server is down inside Herdr env, name=/status= falls back to unsupported.
+        with self.env(**run.fake_env(), HERDR_ENV="1", HERDR_PANE_ID=CLAUDE):
+            fhc.set_down(hc_state, True)
+            self.terminal._reset_hc_cooldown()
+            self.error("unsupported", self.terminal.events, name="orc-c1", timeout=5.0)
+            self.error("unsupported", self.terminal.events, status="working", timeout=5.0)
+
 
 # ---------------------------------------------------------------------------------------- 给看板过渡用的两个
 

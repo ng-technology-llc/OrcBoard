@@ -661,6 +661,8 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
     world["terminals"][tid] = term
     addr = _address(machine, tid)
     _append_event(state, ev_type="created", addr=addr, data=_terminal_view(machine, tid, term))
+    if isinstance(term.get("foreground"), dict):
+        _append_event(state, ev_type="foreground", addr=addr, data=dict(term["foreground"]))
     state["records"].append(
         {
             "action": "run",
@@ -1163,6 +1165,21 @@ def _parse_events_cli(sub: list[str]) -> dict:
     }
 
 
+def _children_of_matches(state: dict, m_name: str, term: dict | None, children_of: str | None) -> bool:
+    if not children_of:
+        return True
+    if not isinstance(term, dict):
+        return False
+    parent = term.get("parent")
+    if parent == children_of:
+        return True
+    with contextlib.suppress(_CliError):
+        p_machine, p_tid, _ = _resolve_terminal(state, children_of)
+        if p_machine == m_name and parent in (p_tid, _address(p_machine, p_tid)):
+            return True
+    return False
+
+
 def _filter_terminals_for_events(state: dict, opts: dict) -> list[dict]:
     term_filter = opts.get("terminal")
     children_of = opts.get("children_of")
@@ -1178,7 +1195,7 @@ def _filter_terminals_for_events(state: dict, opts: dict) -> list[dict]:
             addr = _address(m_name, tid)
             if term_filter and term_filter not in (tid, addr, term.get("name")):
                 continue
-            if children_of and term.get("parent") != children_of:
+            if not _children_of_matches(state, m_name, term, children_of):
                 continue
             labels = term.get("labels") or {}
             if label_filters and any(labels.get(k) != v for k, v in label_filters.items()):
@@ -1285,7 +1302,7 @@ def _event_matches_cli_opts(ev: dict, state: dict, opts: dict) -> bool:
     if children_of:
         m_name, tid = _split_target(str(addr or ""))
         t = (state["machines"].get(m_name) or {}).get("terminals", {}).get(tid)
-        if not isinstance(t, dict) or t.get("parent") != children_of:
+        if not _children_of_matches(state, m_name, t, children_of):
             return False
     if label_filters:
         ev_labels = (ev.get("data") or {}).get("labels")
@@ -1998,6 +2015,31 @@ def set_labels(path: str | Path, who: str, labels: dict[str, str], *, machine: s
             else:
                 lbl[k] = v
         _append_event(doc, ev_type="labels", addr=_address(m_res, tid_res), data={"labels": dict(lbl)})
+
+
+def set_foreground(
+    path: str | Path,
+    who: str,
+    name: str,
+    *,
+    argv: list[str] | None = None,
+    cwd: str | None = None,
+    pid: int | None = None,
+    machine: str = "",
+) -> None:
+    """更新终端前台进程并写入真实形态的 `foreground` 事件。"""
+    with _locked(path) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        m_res, tid_res, term = _resolve_terminal(doc, target)
+        cur_fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else {}
+        fg = {
+            "pid": int(pid) if pid is not None else int(cur_fg.get("pid") or _alloc_pid(doc)),
+            "name": name,
+            "argv": list(argv) if argv is not None else [name],
+            "cwd": cwd if cwd is not None else str(cur_fg.get("cwd") or term.get("cwd") or ""),
+        }
+        term["foreground"] = fg
+        _append_event(doc, ev_type="foreground", addr=_address(m_res, tid_res), data=dict(fg))
 
 
 def _matching_records(path: str | Path, action: str | None, who: str | None, machine: str = "") -> list[dict]:
