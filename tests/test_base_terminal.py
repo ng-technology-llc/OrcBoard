@@ -1608,6 +1608,102 @@ class HcAndDualWorldTest(ModuleCase):
         finally:
             fh.set_down(self.herdr, False)
 
+    def test_remote_hc_name_read_processes_and_close_keep_machine_prefix(self):
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t7a",
+            name="hc-local",
+            template="claude",
+            status="idle",
+            argv=["zsh"],
+            pid=4194420,
+            fg_name="claude",
+            fg_argv=["claude"],
+            fg_pid=4194421,
+            fg_cwd=str(self.proj_a),
+            screen="local t7a screen\n",
+            history="local t7a hist\n",
+        )
+        fhc.add_machine(self.hc, "box", "box.example.com", state="connected")
+        fhc.add_terminal(
+            self.hc,
+            "/srv/demo/remote-box",
+            tid="t7a",
+            machine="box",
+            name="hc-far",
+            template="codex",
+            status="working",
+            argv=["zsh"],
+            pid=4194430,
+            fg_name="codex",
+            fg_argv=["codex"],
+            fg_pid=4194431,
+            fg_cwd="/srv/demo/remote-box",
+            screen="remote box t7a screen\n",
+            history="remote box t7a hist\n",
+        )
+        self.hc_backend.forget_caches()
+
+        hc_bin = shutil.which("hc")
+        self.assertIsNotNone(hc_bin)
+        hc_only_dir = self.tmp / "hc-only-remote-bin"
+        hc_only_dir.mkdir()
+        hc_wrapper = hc_only_dir / "hc"
+        hc_wrapper.write_text(f'#!/bin/sh\nexec "{hc_bin}" "$@"\n', encoding="utf-8")
+        hc_wrapper.chmod(0o755)
+
+        expected_remote_proc = self.terminal.ProcInfo(
+            shell_pid=4194430,
+            foreground=(
+                self.terminal.Proc(
+                    pid=4194431,
+                    name="codex",
+                    argv=("codex",),
+                    cwd="/srv/demo/remote-box",
+                ),
+            ),
+        )
+        env_cases = (
+            (
+                "with_hc_env",
+                {"HC_TERMINAL_ID": "t1b"},
+            ),
+            (
+                "herdr_absent_no_hc_env",
+                {
+                    "PATH": str(hc_only_dir),
+                    "HC_TERMINAL_ID": None,
+                    "HERDR_ENV": None,
+                    "HERDR_PANE_ID": None,
+                    "HERDR_WORKSPACE_ID": None,
+                },
+            ),
+        )
+
+        for mode, env_cfg in env_cases:
+            with self.env(**env_cfg):
+                self.terminal._reset_hc_cooldown()
+                with self.subTest(mode=mode, op="read"):
+                    self.assertEqual(
+                        self.terminal.read("box/hc-far", source="visible"),
+                        "remote box t7a screen\n",
+                    )
+                    self.assertEqual(
+                        self.terminal.read("box/hc-far", source="recent"),
+                        "remote box t7a hist\nremote box t7a screen\n",
+                    )
+                with self.subTest(mode=mode, op="processes"):
+                    self.assertEqual(self.terminal.processes("box/hc-far"), expected_remote_proc)
+                with self.subTest(mode=mode, op="close"):
+                    self.error("invalid", self.terminal.close, "box/hc-far")
+                    self.assertIn("t7a", fhc.load(self.hc)["machines"][""]["terminals"])
+                    self.assertIn("t7a", fhc.load(self.hc)["machines"]["box"]["terminals"])
+                    self.assertEqual(self.terminal.read("t7a", source="visible"), "local t7a screen\n")
+                    self.assertEqual(self.terminal.read("box/t7a", source="visible"), "remote box t7a screen\n")
+                    self.assertEqual(fhc.killed(self.hc), [])
+                    self.assertEqual(fhc.removed(self.hc), [])
+
 
 if __name__ == "__main__":
     unittest.main()
