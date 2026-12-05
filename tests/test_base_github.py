@@ -167,8 +167,8 @@ class GithubCase(ModuleCase):
         return directory
 
     def sleeping_gh(self):
-        """睡过超时的 gh。不用 exec 的话超时只杀掉 sh，sleep 占着输出管道，用例要等满 2 秒。"""
-        return self.one_off_gh("#!/bin/sh\nexec sleep 2\n")
+        """睡过超时的 gh。不用 exec 的话超时只杀掉 sh，sleep 占着输出管道，用例要等满 5 秒。"""
+        return self.one_off_gh("#!/bin/sh\nexec sleep 5\n")
 
     def path_with_sleep(self, directory):
         """`directory` 排第一，后面留着系统目录：sh 要按名字找到 sleep。"""
@@ -434,7 +434,7 @@ class CannotStartTest(GithubCase):
 
     def test_gh_that_outlives_the_timeout_is_timeout(self):
         with self.path_with_sleep(self.sleeping_gh()), self.raises("timeout") as caught:
-            self.github.call(VIEW_7, timeout=0.5)
+            self.github.call(VIEW_7, timeout=1)
         self.assertIsNone(caught.exception.result)
 
     def test_empty_or_gh_prefixed_argv_is_invalid_and_starts_nothing(self):
@@ -639,9 +639,9 @@ class QuotaTest(GithubCase):
         clock = FakeClock()
         with self.path_with_sleep(self.sleeping_gh()):
             with self.raises("timeout"):
-                self.github.quota(timeout=0.5)
+                self.github.quota(timeout=1)
             with self.raises("timeout"):
-                self.github.wait_for_quota(max_wait=60, timeout=0.5, sleep=clock.sleep, clock=clock.clock)
+                self.github.wait_for_quota(max_wait=60, timeout=1, sleep=clock.sleep, clock=clock.clock)
         self.assertEqual(clock.slept, [])
 
     def test_quota_lets_a_gh_that_cannot_start_through_as_missing(self):

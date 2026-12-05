@@ -22,6 +22,7 @@ ALWAYS_CHECKS = [
     "contract_manifest",    # 接口清单比对
     "lead_contract_copy",   # 接口说明拷贝比对
     "check_ruff",           # 后台 Python 的 ruff 检查，只拦新增（#1415，只查改到的 .py）
+    "check_test_timing",    # 测试 <1s 真实等待 AST 检查
 ]
 
 # ── 只改文档 → 只跑两项契约同步比对，跳过其余检查和测试 ─────────
@@ -41,6 +42,7 @@ FILE_TEST_ALIASES = {
     "jobs/liveness.py": ["tests/test_liveness.py"],
     "web/health.py": ["tests/test_health_api.py"],
     "orcboard": ["tests/test_orcboard_lead_guard.py"],
+    "tools/test_timing_baseline.json": ["tests/test_check_test_timing.py"],
 }
 
 # ── 公共模块：改了它时要跑的测试文件集合 ──────────────────────────
@@ -432,6 +434,11 @@ def run_check_ruff(python: str, files: list[str]) -> bool:
     return result.returncode == 0
 
 
+def run_test_timing(python: str) -> bool:
+    """跑 tools/check_test_timing.py。"""
+    return _run_tool(python, "tools/check_test_timing.py")
+
+
 def layers_check_needed(files: list[str]) -> bool:
     """判断是否需要跑分层检查。"""
     subpackages = {"common", "collect", "domain", "store", "jobs", "act", "web", "ai"}
@@ -556,6 +563,9 @@ def main() -> None:
         failed = True
     if not run_check_ruff(python, files):
         print("check-fast: FAIL check_ruff", file=sys.stderr)
+        failed = True
+    if not run_test_timing(python):
+        print("check-fast: FAIL check_test_timing", file=sys.stderr)
         failed = True
 
     # 改了 tools/move_allow/ 或 --files 列的文件时跑搬家核对
