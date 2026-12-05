@@ -15,8 +15,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from common.dispatch_pause import read_dispatch_paused
+
 COORD_DIRS = (Path(".claude") / "coord", Path(".scratch") / "coord")
-DISPATCH_PAUSED_FILE = "dispatch-paused.json"
 REQUESTS_FILE = "requests.json"
 DECISIONS_FILE = "decisions.md"
 REVIEW_STATS_FILE = "review-stats.jsonl"
@@ -150,85 +151,6 @@ def read_decisions(coord_dir: Path | str | None) -> dict[str, Any]:
         return {"present": True, "error": str(exc), "decisions": [], "count": 0}
     bullets = [line.rstrip() for line in text.splitlines() if line.startswith("- ")]
     return {"present": True, "error": None, "decisions": bullets, "count": len(bullets)}
-
-
-def read_dispatch_paused(coord_dir: Path | str | None) -> dict[str, Any]:
-    """Read <coord-dir>/dispatch-paused.json; fail closed when unreadable/invalid."""
-    if coord_dir is None:
-        return {
-            "present": False,
-            "paused": False,
-            "pause_merge": False,
-            "reason": "",
-            "paused_at": None,
-            "by": None,
-            "error": None,
-        }
-    path = Path(coord_dir) / DISPATCH_PAUSED_FILE
-    if not path.exists() and not path.is_symlink():
-        return {
-            "present": False,
-            "paused": False,
-            "pause_merge": False,
-            "reason": "",
-            "paused_at": None,
-            "by": None,
-            "error": None,
-        }
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        return {
-            "present": True,
-            "paused": True,
-            "pause_merge": True,
-            "reason": f"{DISPATCH_PAUSED_FILE} invalid ({exc})",
-            "paused_at": None,
-            "by": None,
-            "error": str(exc),
-        }
-    if not isinstance(data, dict):
-        return {
-            "present": True,
-            "paused": True,
-            "pause_merge": True,
-            "reason": f"{DISPATCH_PAUSED_FILE} root must be an object",
-            "paused_at": None,
-            "by": None,
-            "error": "root must be an object",
-        }
-    paused_raw = data.get("paused", False)
-    pause_merge_raw = data.get("pause_merge", False)
-    if not isinstance(paused_raw, bool):
-        return {
-            "present": True,
-            "paused": True,
-            "pause_merge": True,
-            "reason": f"{DISPATCH_PAUSED_FILE} paused must be a boolean",
-            "paused_at": None,
-            "by": None,
-            "error": "paused must be a boolean",
-        }
-    if not isinstance(pause_merge_raw, bool):
-        return {
-            "present": True,
-            "paused": True,
-            "pause_merge": True,
-            "reason": f"{DISPATCH_PAUSED_FILE} pause_merge must be a boolean",
-            "paused_at": None,
-            "by": None,
-            "error": "pause_merge must be a boolean",
-        }
-    reason = data.get("reason")
-    return {
-        "present": True,
-        "paused": paused_raw,
-        "pause_merge": pause_merge_raw,
-        "reason": reason.strip() if isinstance(reason, str) else "",
-        "paused_at": data.get("paused_at") if isinstance(data.get("paused_at"), str) else None,
-        "by": data.get("by") if isinstance(data.get("by"), str) else None,
-        "error": None,
-    }
 
 
 def read_open_relays(coord_dir: Path | str | None) -> dict[int, dict[str, Any]]:

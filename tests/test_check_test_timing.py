@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -64,10 +65,14 @@ class TempTimingCase(unittest.TestCase):
         self,
         repo: Path,
         baseline: Path | None = None,
+        *,
+        base: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         cmd = [sys.executable, "-I", str(CHECK_TIMING), "--root", str(repo)]
         if baseline is not None:
             cmd.extend(["--baseline", str(baseline)])
+        if base is not None:
+            cmd.extend(["--base", base])
         return subprocess.run(
             cmd,
             cwd=str(ROOT),
@@ -78,6 +83,29 @@ class TempTimingCase(unittest.TestCase):
             errors="replace",
             timeout=TIMEOUT,
         )
+
+    def git(self, repo: Path, *args: str) -> str:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(
+            {
+                "GIT_AUTHOR_NAME": "test",
+                "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_NAME": "test",
+                "GIT_COMMITTER_EMAIL": "test@example.invalid",
+            }
+        )
+        res = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=TIMEOUT,
+        )
+        self.assertEqual(res.returncode, 0, f"git {' '.join(args)} failed:\n{res.stdout}\n{res.stderr}")
+        return res.stdout.strip()
 
 
 class RealCheckoutTimingTest(unittest.TestCase):
@@ -236,6 +264,104 @@ class ClockCase:
         self.assertIn("tests/test_new.py:4:", res_unreg.stderr)
         self.assertNotIn("tests/test_a.py:", res_unreg.stderr)
 
+    def test_merge_base_ratchet_blocks_increases_and_new_entries(self):
+        one_hit = "import time\n\ndef test_x():\n    time.sleep(0.2)\n"
+        two_hits = "import time\n\ndef test_x():\n    time.sleep(0.2)\n    time.sleep(0.3)\n"
+
+        # 1. main 上有基线 {"tests/test_x.py": 1}，切分支调高到 2 -> 返回 1
+        repo, base_file = self.make_repo(
+            "git-ratchet",
+            {"tests/test_x.py": one_hit},
+            baseline={"tests/test_x.py": 1},
+        )
+        self.git(repo, "init", "-b", "main")
+        self.git(repo, "add", ".")
+        self.git(repo, "commit", "-m", "init main")
+        self.git(repo, "checkout", "-b", "feat")
+        base_file.write_text(json.dumps({"tests/test_x.py": 2}, indent=2) + "\n", encoding="utf-8")
+        (repo / "tests" / "test_x.py").write_text(two_hits, encoding="utf-8")
+        self.git(repo, "add", ".")
+        self.git(repo, "commit", "-m", "raise baseline")
+
+        res_raise = self.run_timing(repo)
+        self.assertEqual(res_raise.returncode, 1, res_raise.stdout + res_raise.stderr)
+        self.assertIn("tests/test_x.py", res_raise.stderr)
+
+        # 2. 自定义 --baseline 且未传 --base 时跳过棘轮（返回 0）；显式传 --base main 时触发棘轮（返回 1）
+        alt_base = self.tmp / "alt-baseline.json"
+        alt_base.write_text(json.dumps({"tests/test_x.py": 2}) + "\n", encoding="utf-8")
+        res_custom = self.run_timing(repo, alt_base)
+        self.assertEqual(res_custom.returncode, 0, res_custom.stdout + res_custom.stderr)
+        res_custom_with_base = self.run_timing(repo, base_file, base="main")
+        self.assertEqual(res_custom_with_base.returncode, 1, res_custom_with_base.stdout + res_custom_with_base.stderr)
+
+        # 3. 切分支直接在基线里新增未列入的新文件（默认基线 0）-> 返回 1
+        base_file.write_text(
+            json.dumps({"tests/test_x.py": 1, "tests/test_new.py": 1}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (repo / "tests" / "test_x.py").write_text(one_hit, encoding="utf-8")
+        res_new_entry = self.run_timing(repo)
+        self.assertEqual(res_new_entry.returncode, 1, res_new_entry.stdout + res_new_entry.stderr)
+        self.assertIn("tests/test_new.py", res_new_entry.stderr)
+
+        # 4. 降低基线或清空基线且消除短等 -> 返回 0
+        base_file.write_text("{}\n", encoding="utf-8")
+        (repo / "tests" / "test_x.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+        res_lower = self.run_timing(repo)
+        self.assertEqual(res_lower.returncode, 0, res_lower.stdout + res_lower.stderr)
+
+        # 5. 无 origin/main 且无 main 时安全降级跳过棘轮，只跑本地当前基线检查
+        no_main_repo, _ = self.make_repo(
+            "git-no-main",
+            {"tests/test_x.py": two_hits},
+            baseline={"tests/test_x.py": 2},
+        )
+        self.git(no_main_repo, "init", "-b", "topic")
+        self.git(no_main_repo, "add", ".")
+        self.git(no_main_repo, "commit", "-m", "topic only")
+        res_no_main = self.run_timing(no_main_repo)
+        self.assertEqual(res_no_main.returncode, 0, res_no_main.stdout + res_no_main.stderr)
+
+        # 6. origin/main 优先于本地 main
+        pref_repo, pref_base = self.make_repo(
+            "git-prefer-origin-main",
+            {"tests/test_x.py": one_hit},
+            baseline={"tests/test_x.py": 1},
+        )
+        self.git(pref_repo, "init", "-b", "main")
+        self.git(pref_repo, "add", ".")
+        self.git(pref_repo, "commit", "-m", "base main 1")
+        main_sha = self.git(pref_repo, "rev-parse", "HEAD")
+        pref_base.write_text(json.dumps({"tests/test_x.py": 2}, indent=2) + "\n", encoding="utf-8")
+        (pref_repo / "tests" / "test_x.py").write_text(two_hits, encoding="utf-8")
+        self.git(pref_repo, "add", ".")
+        self.git(pref_repo, "commit", "-m", "origin main 2")
+        origin_sha = self.git(pref_repo, "rev-parse", "HEAD")
+        self.git(pref_repo, "update-ref", "refs/remotes/origin/main", origin_sha)
+        self.git(pref_repo, "reset", "--hard", main_sha)
+        self.git(pref_repo, "checkout", "-b", "feat", origin_sha)
+        res_origin = self.run_timing(pref_repo)
+        self.assertEqual(res_origin.returncode, 0, res_origin.stdout + res_origin.stderr)
+        res_explicit_main = self.run_timing(pref_repo, base="main")
+        self.assertEqual(res_explicit_main.returncode, 1, res_explicit_main.stdout + res_explicit_main.stderr)
+
+        # 7. merge-base 上尚无基线文件时安全跳过棘轮
+        first_add_repo, first_add_base = self.make_repo(
+            "git-first-baseline",
+            {"tests/test_x.py": one_hit},
+        )
+        self.git(first_add_repo, "init", "-b", "main")
+        self.git(first_add_repo, "add", ".")
+        self.git(first_add_repo, "commit", "-m", "main without baseline")
+        self.git(first_add_repo, "checkout", "-b", "feat")
+        first_add_base.parent.mkdir(parents=True, exist_ok=True)
+        first_add_base.write_text(json.dumps({"tests/test_x.py": 1}) + "\n", encoding="utf-8")
+        self.git(first_add_repo, "add", ".")
+        self.git(first_add_repo, "commit", "-m", "add baseline")
+        res_first_add = self.run_timing(first_add_repo)
+        self.assertEqual(res_first_add.returncode, 0, res_first_add.stdout + res_first_add.stderr)
+
 
 class FastRunnerAndCheckShIntegrationTest(TempTimingCase):
     """验证 check_fast_runner.py、tools/check.sh 与 AGENTS.md 接线。"""
@@ -318,13 +444,25 @@ class FastRunnerAndCheckShIntegrationTest(TempTimingCase):
         ]
         first_exit = next((lineno for lineno, line in lines if re.search(r"\bexit 0\b", line)), None)
         self.assertIsNotNone(first_exit, "tools/check.sh 中未找到 exit 0")
-        calls = [lineno for lineno, line in lines if "tools/check_test_timing.py" in line]
+        calls = [(lineno, line) for lineno, line in lines if "tools/check_test_timing.py" in line]
         self.assertTrue(calls, "tools/check.sh 中未调用 tools/check_test_timing.py")
         self.assertLess(
-            calls[0],
+            calls[0][0],
             first_exit,
-            f"tools/check_test_timing.py（第 {calls[0]} 行）必须位于首个 exit 0（第 {first_exit} 行）之前",
+            f"tools/check_test_timing.py（第 {calls[0][0]} 行）必须位于首个 exit 0（第 {first_exit} 行）之前",
         )
+        invoke_lines = [
+            (lineno, line)
+            for lineno, line in calls
+            if not re.match(r"^\s*(?:if|elif)\s+\[\s+-[ef]\b", line)
+        ]
+        self.assertTrue(invoke_lines, "tools/check.sh 中未找到 tools/check_test_timing.py 执行行")
+        for lineno, line in invoke_lines:
+            self.assertNotRegex(
+                line,
+                r"\|\|\s*(?:true|:)\b",
+                f"tools/check.sh 第 {lineno} 行不得用 || true 弱化 check_test_timing.py：{line!r}",
+            )
 
     def test_agents_md_lists_timing_check_in_always_checks(self):
         lines = [line for line in AGENTS_MD.read_text(encoding="utf-8").splitlines() if "始终要跑的快检" in line]

@@ -204,7 +204,7 @@ def evaluate_review_stats(
         rnd = rec.get("round")
         if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd != 1:
             continue
-        if cutoff is not None and ts_val != float("-inf") and ts_val < cutoff:
+        if cutoff is not None and ts_val < cutoff:
             continue
         r1_total += 1
         if verdict == "FAIL":
