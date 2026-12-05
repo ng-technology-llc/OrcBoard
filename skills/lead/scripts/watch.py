@@ -62,9 +62,9 @@ LOG_TAIL_CHARS = 120
 # Contract lines already printed by this process (contract-warn / contract-unavailable).
 _CONTRACT_LOG_SEEN: set[str] = set()
 # Quick scan (issue #1022): wakes, merges and red markers are read every quick interval while the
-# full scan keeps --interval. A merge-only exit waits MERGE_BATCH_SECONDS for more merges first.
+# full scan keeps --interval. Merge-only exits immediately without batching.
 QUICK_INTERVAL_SECONDS = 45.0
-MERGE_BATCH_SECONDS = 90.0
+MERGE_BATCH_SECONDS = 0.0
 RED_MARKER_NAMES = ("main-red", "deploy-red")
 # A failed post-merge CI check writes `<branch>-ci-red` (main-ci-red for main), one per target (#1794).
 CI_RED_SUFFIX = "-ci-red"
@@ -1559,6 +1559,8 @@ def wait_for_merge_batch(
 
     Any other event ends the wait at once. `sleep` and `clock` are injected by the tests.
     """
+    if window <= 0:
+        return list(first)
     sleep_fn = sleep or time.sleep
     clock_fn = clock or time.monotonic
     events = list(first)
