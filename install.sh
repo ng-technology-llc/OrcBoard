@@ -173,7 +173,7 @@ try:
         p = Path(os.path.expanduser(val.strip()))
         if rel and p.is_dir():
             p = p / rel
-        if p.exists():
+        if p.is_file() if rel else p.exists():
             print(p)
 except Exception:
     pass
@@ -192,6 +192,12 @@ except Exception:
   printf '%s\n' "$HOME/.claude/skills/$_skill/$_rel"
 }
 
+VAULT_PROJECT_SET=0
+if [ -n "${ORCBOARD_VAULT_PROJECT:-}" ]; then VAULT_PROJECT_SET=1; fi
+VAULT_ENV_SET=0
+if [ -n "${ORCBOARD_VAULT_ENV:-}" ]; then VAULT_ENV_SET=1; fi
+VAULT_KEY_SET=0
+if [ -n "${ORCBOARD_VAULT_KEY:-}" ]; then VAULT_KEY_SET=1; fi
 VAULT_PROJECT=${ORCBOARD_VAULT_PROJECT:-orcboard}
 VAULT_ENV=${ORCBOARD_VAULT_ENV:-production}
 VAULT_KEY=${ORCBOARD_VAULT_KEY:-MODELPROXY_API_KEY}
@@ -210,6 +216,9 @@ if [ "$PLATFORM" = linux ]; then
   # 取 key 脚本里路径用单引号括起来；路径里有单引号就括不住，干脆不支持
   case "$HOME" in
     *"'"*) die "HOME（${HOME}）里有单引号，取 key 脚本写不进这个路径。没有写任何文件" ;;
+  esac
+  case "$VAULT_PY" in
+    *"'"*) die "VAULT_PY（${VAULT_PY}）里有单引号，取 key 脚本写不进这个路径。没有写任何文件" ;;
   esac
 fi
 
@@ -622,13 +631,74 @@ if [ "$PLATFORM" = linux ]; then
   esac
 fi
 
-if [ -f "$token" ]; then
-  skip "$token"
-elif [ "$PLATFORM" = linux ]; then
-  # Linux 没有钥匙串：同一个 Python 进程起 Vault 子进程、读它的输出、看退出码，把 value 原样写到标准输出。
-  # 值不进 shell 变量，也不进任何进程的命令行参数；Vault 路径、python3 路径和位置都是安装时定下的字面值。
-  # 调 Vault 前去掉调用方环境里的 Vault 变量，固定走 Vault 技能自己的凭据声明文件；两步的标准错误都丢掉。
-  write_file "$token" 700 <<EOF
+if [ "$PLATFORM" = linux ]; then
+  if [ ! -f "$VAULT_PY" ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      say "  [dry-run] 没有 ${VAULT_PY}，跳过写 ${token}"
+    else
+      say "  缺少 ${VAULT_PY}，暂不写 ${token}"
+    fi
+  else
+    token_state="refresh"
+    if [ -f "$token" ]; then
+      vault_token_info=$("$python_bin" -I -c '
+import os, re, shlex, sys
+from pathlib import Path
+token_path, current_vault, cur_project, cur_env, cur_key, set_project, set_env, set_key = sys.argv[1:9]
+proj_env_re = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
+key_re = re.compile(r"^[A-Z][A-Z0-9_]*$")
+def emit(state, proj, env, key):
+    sys.stdout.write(f"{state} {proj} {env} {key}\n")
+    sys.exit(0)
+try:
+    text = Path(token_path).read_text(encoding="utf-8", errors="replace")
+except OSError:
+    emit("skip", cur_project, cur_env, cur_key)
+if "# 从 Vault 取 modelproxy key" not in text:
+    emit("skip", cur_project, cur_env, cur_key)
+try:
+    tokens = shlex.split(text, comments=True)
+except ValueError:
+    tokens = []
+recorded = None
+rec_project = None
+rec_env = None
+rec_key = None
+for idx, tok in enumerate(tokens):
+    if tok == "-c" and idx + 2 < len(tokens):
+        cand = tokens[idx + 2]
+        if cand and not re.match(r"^(?:\d*[<>]|&>)", cand):
+            recorded = cand
+            if idx + 3 < len(tokens) and proj_env_re.fullmatch(tokens[idx + 3]):
+                rec_project = tokens[idx + 3]
+            if idx + 4 < len(tokens) and proj_env_re.fullmatch(tokens[idx + 4]):
+                rec_env = tokens[idx + 4]
+            if idx + 5 < len(tokens) and key_re.fullmatch(tokens[idx + 5]):
+                rec_key = tokens[idx + 5]
+        break
+if not recorded:
+    emit("keep_unparsed", cur_project, cur_env, cur_key)
+next_project = cur_project if set_project == "1" or not rec_project else rec_project
+next_env = cur_env if set_env == "1" or not rec_env else rec_env
+next_key = cur_key if set_key == "1" or not rec_key else rec_key
+needs_refresh = (
+    not os.path.isfile(recorded)
+    or recorded != current_vault
+    or next_project != rec_project
+    or next_env != rec_env
+    or next_key != rec_key
+)
+emit("refresh" if needs_refresh else "skip", next_project, next_env, next_key)
+' "$token" "$VAULT_PY" "$VAULT_PROJECT" "$VAULT_ENV" "$VAULT_KEY" "$VAULT_PROJECT_SET" "$VAULT_ENV_SET" "$VAULT_KEY_SET")
+      IFS=' ' read -r token_state VAULT_PROJECT VAULT_ENV VAULT_KEY <<EOF
+$vault_token_info
+EOF
+    fi
+    if [ "$token_state" = refresh ]; then
+      # Linux 没有钥匙串：同一个 Python 进程起 Vault 子进程、读它的输出、看退出码，把 value 原样写到标准输出。
+      # 值不进 shell 变量，也不进任何进程的命令行参数；Vault 路径、python3 路径和位置都是安装时定下的字面值。
+      # 调 Vault 前去掉调用方环境里的 Vault 变量，固定走 Vault 技能自己的凭据声明文件；两步的标准错误都丢掉。
+      write_file "$token" 700 <<EOF
 #!/bin/sh
 # 从 Vault 取 modelproxy key（install.sh 第 5 步写出，docs/setup.md 第 4 节）。取不到时退出 1，标准输出什么也不打。
 exec /usr/bin/env -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET -u VAULT_TOKEN -u VAULT_ADDR \\
@@ -650,6 +720,14 @@ if not isinstance(value, str) or not value:
 sys.stdout.write(value)
 ' '$VAULT_PY' '$VAULT_PROJECT' '$VAULT_ENV' '$VAULT_KEY' 2>/dev/null
 EOF
+    elif [ "$token_state" = keep_unparsed ]; then
+      say "  ${token} 含有第 5 步注释但无法解析 Vault 路径，保留原文件不改"
+    else
+      skip "$token"
+    fi
+  fi
+elif [ -f "$token" ]; then
+  skip "$token"
 else
   write_file "$token" 700 <<EOF
 #!/bin/sh
