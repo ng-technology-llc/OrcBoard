@@ -2681,12 +2681,20 @@ class Relay:
         except lead_roles.PrivacyGuardError as error:
             self.wake("error", f"tab load_guard_env: {error}")
 
-    def open_tab(self, label: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    def open_tab(self, label: str, cwd: Path) -> terminal.TermInfo:
         """Open a worker tab carrying the guard environment; the caller reports a failure."""
         self.load_guard_env()
-        return lead_roles.open_herdr_tab(
-            self.workspace, str(cwd), label, self.guard_env, self.run_cmd
+        info = terminal.launch(
+            terminal.LaunchSpec(
+                name=label,
+                place=terminal.Place(project=self.workspace),
+                cwd=Path(cwd),
+                argv=None,
+                env=dict(self.guard_env),
+            )
         )
+        self.log(f"opened tab {label} pane={info.ref} tab={info.group}")
+        return info
 
     def _gh_env(self) -> dict[str, str] | None:
         return {**os.environ, **self.guard_env} if self.guard_env else None
@@ -8406,18 +8414,12 @@ class Relay:
             res = None
 
         if tw_comment is None and res is None:
-            tab_res = self.open_tab(tw_name, impl_worktree)
-            if tab_res.returncode != 0:
-                self.wake("error", f"tab step_test_writer: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}")
             try:
-                tab_json = json.loads(tab_res.stdout)
-                tw_pane = tab_json.get("result", {}).get("root_pane", {}).get("pane_id")
-                tw_tab_id = tab_json.get("result", {}).get("tab_id")
-            except Exception:
-                tw_pane = None
-                tw_tab_id = None
-            if not tw_pane:
-                self.wake("error", "tab step_test_writer: test-writer tab create returned no pane")
+                info = self.open_tab(tw_name, impl_worktree)
+            except terminal.TerminalError as err:
+                self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
+            tw_pane = info.ref
+            tw_tab_id = info.group
 
             brief_path = self.get_brief_path("test-writer")
             prompt = (
@@ -8493,19 +8495,12 @@ class Relay:
         self._active_role = None
 
         # test-writer finished. Dispatch implementer in new tab
-        tab_res = self.open_tab(impl_name, impl_worktree)
-        if tab_res.returncode != 0:
-            self.wake("error", f"tab step_test_writer: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}")
-        impl_pane = None
-        impl_tab_id = None
         try:
-            tab_json = json.loads(tab_res.stdout)
-            impl_pane = tab_json.get("result", {}).get("root_pane", {}).get("pane_id")
-            impl_tab_id = tab_json.get("result", {}).get("tab_id")
-        except Exception:
-            pass
-        if not impl_pane:
-            self.wake("error", "tab step_test_writer: implement tab create returned no pane")
+            info = self.open_tab(impl_name, impl_worktree)
+        except terminal.TerminalError as err:
+            self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
+        impl_pane = info.ref
+        impl_tab_id = info.group
 
         brief_path = self.get_brief_path("implement")
         prompt = (
@@ -8709,23 +8704,14 @@ class Relay:
 
     def _create_worker_tab(self, label: str, cwd: Path) -> tuple[str, str]:
         """Create a Herdr tab for a worker and return (pane_id, tab_id)."""
-        tab_res = self.open_tab(label, cwd)
-        if tab_res.returncode != 0:
+        try:
+            info = self.open_tab(label, cwd)
+        except terminal.TerminalError as err:
             self.wake(
                 "error",
-                f"tab _create_worker_tab: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}",
+                f"tab _create_worker_tab: herdr tab create failed: {err}",
             )
-        pane_id = ""
-        tab_id = ""
-        try:
-            tab_json = json.loads(tab_res.stdout)
-            pane_id = str(tab_json.get("result", {}).get("root_pane", {}).get("pane_id") or "")
-            tab_id = str(tab_json.get("result", {}).get("tab_id") or "")
-        except Exception:
-            pass
-        if not pane_id:
-            self.wake("error", "tab _create_worker_tab: tab create returned no pane")
-        return pane_id, tab_id
+        return info.ref, info.group
 
     def _is_fixer_pinned_to_opus(self) -> bool:
         fixer_pin = (self.pins.get("fixer") or "").split(":", 1)[0]
@@ -9806,20 +9792,12 @@ class Relay:
                 elif (reviewer_worktree / ".git").exists() and self.review_worktree_head(reviewer_worktree) != pr_head:
                     self.checkout_review_worktree(reviewer_worktree, pr_head)
 
-                tab_res = self.open_tab(reviewer_name, reviewer_worktree)
-                if tab_res.returncode != 0:
-                    self.wake("error", f"tab step_review: herdr tab create failed: {tab_res.stderr.strip() or tab_res.stdout.strip()}")
-
-                tab_id = None
-                pane_id = None
                 try:
-                    tab_json = json.loads(tab_res.stdout)
-                    pane_id = tab_json.get("result", {}).get("root_pane", {}).get("pane_id")
-                    tab_id = tab_json.get("result", {}).get("tab_id")
-                except Exception:
-                    pass
-                if not pane_id:
-                    self.wake("error", "tab step_review: review tab create returned no pane")
+                    info = self.open_tab(reviewer_name, reviewer_worktree)
+                except terminal.TerminalError as err:
+                    self.wake("error", f"tab step_review: herdr tab create failed: {err}")
+                pane_id = info.ref
+                tab_id = info.group
                 review_wake_detail = pane_id
 
                 review_token = self.rotate_review_token()
