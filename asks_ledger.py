@@ -22,12 +22,23 @@ _FROM_LEAD = re.compile(
 )
 
 
+_HC_PREFIX = re.compile(r"^<hc(?:[-_][a-z0-9_-]+)?(?:\s|>|/>|$)", re.I)
+
+
 def is_owner_message(message):
     """True when the message was typed by the Owner rather than injected by another source."""
     if not isinstance(message, dict) or message.get("isMeta") is True:
         return False
+    role = message.get("role")
+    if role is not None and role != "user":
+        return False
+    origin = message.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") and origin.get("kind") != "human":
+        return False
     text = str(message.get("text") or "").lstrip()
     if not text:
+        return False
+    if text.startswith(BOARD_PREFIXES) or _NOTICE.match(text) or _HC_PREFIX.match(text):
         return False
     if any(text.startswith(prefix) for prefix in NON_OWNER_PREFIXES):
         return False
@@ -56,6 +67,7 @@ def not_new_words(text):
     if (
         opening.startswith(BOARD_PREFIXES)
         or _NOTICE.match(opening)
+        or _HC_PREFIX.match(opening)
         or any(opening.startswith(prefix) for prefix in NON_OWNER_PREFIXES)
         or _FROM_LEAD.match(opening)
     ):

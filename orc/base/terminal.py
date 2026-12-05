@@ -105,6 +105,46 @@ class Ended:
     reason: str
 
 
+@dataclass(frozen=True)
+class TerminalEvent:
+    """标准化终端事件（状态变更、turn 变更、退出、阻塞等）。"""
+
+    type: str
+    ref: TermRef
+    seq: int | None = None
+    status: str | None = None
+    turn: int | None = None
+    state: str | None = None
+    exit_code: int | None = None
+    reason: str | None = None
+    changed_at_ms: int | None = None
+    changed_at: float | None = None
+    project: str | None = None
+    name: str | None = None
+    labels: Mapping[str, str] = field(default_factory=dict)
+    data: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EphemeralResult:
+    """一次性只读命令执行结果。"""
+
+    output: str
+    exit_code: int | None
+    reason: str
+    timed_out: bool = False
+    blocked: bool = False
+    ref: TermRef | None = None
+    cleaned: bool = True
+    complete: bool = True
+    read_why: str | None = None
+
+    @property
+    def truncated(self) -> bool:
+        """输出是否因滚动缓存截断或全屏状态未完整读回。"""
+        return not self.complete
+
+
 class TerminalError(Exception):
     """终端操作失败的统一异常。"""
 
@@ -179,7 +219,11 @@ def _has_hc_env() -> bool:
 
 
 def _has_herdr_env() -> bool:
-    return bool(os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_WORKSPACE_ID"))
+    return bool(
+        os.environ.get("HERDR_PANE_ID")
+        or os.environ.get("HERDR_WORKSPACE_ID")
+        or os.environ.get("HERDR_ENV") == "1"
+    )
 
 
 def _prefer_hc() -> bool:
@@ -297,6 +341,22 @@ def _validate_labels(labels: object, *, allow_empty: bool = True) -> dict[str, s
     return out
 
 
+def _validate_env(env: object) -> dict[str, str]:
+    """校验环境变量映射：合法变量名且值为字符串。"""
+    if env is None:
+        return {}
+    if not isinstance(env, Mapping):
+        raise TerminalError("env must be a mapping", kind="invalid")
+    out: dict[str, str] = {}
+    for key, value in env.items():
+        if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
+            raise TerminalError(f"invalid env key: {key!r}", kind="invalid")
+        if not isinstance(value, str):
+            raise TerminalError(f"invalid env value for {key}", kind="invalid")
+        out[key] = value
+    return out
+
+
 def _validate_launch_spec(spec: LaunchSpec) -> None:
     """在启动任何外部程序前校验 LaunchSpec 的全部字段。"""
     if not isinstance(spec, LaunchSpec):
@@ -318,13 +378,7 @@ def _validate_launch_spec(spec: LaunchSpec) -> None:
         _validate_kind(spec.kind)
     if spec.argv is not None:
         _validate_argv(spec.argv, allow_empty=spec.kind is not None)
-    if not isinstance(spec.env, Mapping):
-        raise TerminalError("env must be a mapping", kind="invalid")
-    for key, value in spec.env.items():
-        if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
-            raise TerminalError(f"invalid env key: {key!r}", kind="invalid")
-        if not isinstance(value, str):
-            raise TerminalError(f"invalid env value for {key}", kind="invalid")
+    _validate_env(spec.env)
     _validate_labels(spec.labels, allow_empty=True)
     if spec.session_id is not None:
         if (
@@ -906,9 +960,283 @@ def health() -> Health:
     return herdr_res
 
 
-def events(**filters: object) -> Iterator[Ended]:
-    """订阅终端结束事件（本批次暂不支持）。"""
-    raise TerminalError("events is not supported in this batch", kind="unsupported")
+_EVENTS_ALLOWED_FILTERS = frozenset(
+    {
+        "labels",
+        "label",
+        "terminal",
+        "children_of",
+        "doc",
+        "docs",
+        "status",
+        "statuses",
+        "state",
+        "states",
+        "types",
+        "type",
+        "project",
+        "projects",
+        "agent",
+        "name",
+        "reconnect",
+        "max_reconnects",
+        "reconnect_delay",
+        "timeout",
+    }
+)
+_EVENTS_VALID_STATUSES = frozenset({"idle", "working", "done", "blocked", "error", "unknown"})
+_EVENTS_VALID_STATES = frozenset(
+    {"live", "finished", "removed", "lost", "restarted", "working", "idle", "done", "blocked"}
+)
+_EVENTS_TYPE_ALIASES = {"finished": "exit"}
+
+
+def _normalize_label_filter_pairs(raw: object) -> list[str]:
+    if isinstance(raw, Mapping):
+        clean = _validate_labels(raw, allow_empty=False)
+        return [f"{k}={v}" for k, v in clean.items()]
+    if isinstance(raw, str):
+        items: Sequence[object] = (raw,)
+    elif isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
+        items = raw
+    else:
+        raise TerminalError("label filter must be mapping, string, or sequence", kind="invalid")
+    pairs: dict[str, str] = {}
+    for item in items:
+        if not isinstance(item, str) or "=" not in item:
+            raise TerminalError(f"invalid label filter: {item!r}", kind="invalid")
+        k, v = item.split("=", 1)
+        pairs[k] = v
+    clean = _validate_labels(pairs, allow_empty=False)
+    return [f"{k}={v}" for k, v in clean.items()]
+
+
+def _normalize_event_str_values(
+    raw: object,
+    what: str,
+    *,
+    allowed: frozenset[str] | None = None,
+    aliases: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        items: Sequence[object] = (raw,)
+    elif isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
+        items = raw
+    else:
+        raise TerminalError(f"invalid {what}: {raw!r}", kind="invalid")
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str) or not item.strip() or "\n" in item or "\r" in item or "\0" in item:
+            raise TerminalError(f"invalid {what}: {item!r}", kind="invalid")
+        val = aliases.get(item, item) if aliases else item
+        if allowed is not None and val not in allowed:
+            raise TerminalError(f"unsupported {what}: {item!r}", kind="invalid")
+        if val not in out:
+            out.append(val)
+    if not out:
+        raise TerminalError(f"{what} cannot be empty", kind="invalid")
+    return tuple(out)
+
+
+def _normalize_events_filters(filters: Mapping[str, object]) -> dict[str, object]:
+    for key in filters:
+        if key not in _EVENTS_ALLOWED_FILTERS:
+            raise TerminalError(f"unsupported events filter: {key!r}", kind="invalid")
+
+    label_pairs: list[str] = []
+    has_hc_cli_filter = False
+    for key in ("labels", "label"):
+        if key in filters and filters[key] is not None:
+            label_pairs.extend(_normalize_label_filter_pairs(filters[key]))
+            has_hc_cli_filter = True
+
+    terminal_target: str | None = None
+    if "terminal" in filters and filters["terminal"] is not None:
+        raw_term = filters["terminal"]
+        if not isinstance(raw_term, str) or not raw_term.strip() or "\n" in raw_term or "\r" in raw_term:
+            raise TerminalError(f"invalid terminal: {raw_term!r}", kind="invalid")
+        terminal_target = raw_term
+
+    children_of: str | None = None
+    if "children_of" in filters and filters["children_of"] is not None:
+        raw_parent = filters["children_of"]
+        if not isinstance(raw_parent, str) or not raw_parent.strip() or "\n" in raw_parent or "\r" in raw_parent:
+            raise TerminalError(f"invalid children_of: {raw_parent!r}", kind="invalid")
+        children_of = raw_parent
+        has_hc_cli_filter = True
+
+    docs: tuple[str, ...] = ()
+    for key in ("doc", "docs"):
+        if key in filters and filters[key] is not None:
+            docs = docs + _normalize_event_str_values(filters[key], key)
+            has_hc_cli_filter = True
+
+    statuses: tuple[str, ...] | None = None
+    for key in ("status", "statuses"):
+        if key in filters and filters[key] is not None:
+            val = _normalize_event_str_values(filters[key], key, allowed=_EVENTS_VALID_STATUSES)
+            statuses = tuple(dict.fromkeys((statuses or ()) + val))
+
+    states: tuple[str, ...] | None = None
+    for key in ("state", "states"):
+        if key in filters and filters[key] is not None:
+            val = _normalize_event_str_values(filters[key], key, allowed=_EVENTS_VALID_STATES)
+            states = tuple(dict.fromkeys((states or ()) + val))
+
+    types: tuple[str, ...] | None = None
+    for key in ("types", "type"):
+        if key in filters and filters[key] is not None:
+            val = _normalize_event_str_values(filters[key], key, aliases=_EVENTS_TYPE_ALIASES)
+            types = tuple(dict.fromkeys((types or ()) + val))
+
+    projects_filter: tuple[str, ...] | None = None
+    for key in ("project", "projects"):
+        if key in filters and filters[key] is not None:
+            val = _normalize_event_str_values(filters[key], key)
+            projects_filter = tuple(dict.fromkeys((projects_filter or ()) + val))
+
+    names: tuple[str, ...] | None = None
+    for key in ("agent", "name"):
+        if key in filters and filters[key] is not None:
+            val = _normalize_event_str_values(filters[key], key)
+            names = tuple(dict.fromkeys((names or ()) + val))
+
+    reconnect = filters.get("reconnect", True)
+    if not isinstance(reconnect, bool):
+        raise TerminalError(f"invalid reconnect: {reconnect!r}", kind="invalid")
+
+    max_reconnects = filters.get("max_reconnects", 10)
+    if isinstance(max_reconnects, bool) or not isinstance(max_reconnects, int) or max_reconnects < 0:
+        raise TerminalError(f"invalid max_reconnects: {max_reconnects!r}", kind="invalid")
+
+    reconnect_delay = _validate_timeout(filters.get("reconnect_delay", 0.5))
+    raw_timeout = filters.get("timeout")
+    timeout = _validate_timeout(raw_timeout) if raw_timeout is not None else None
+
+    return {
+        "label_pairs": tuple(dict.fromkeys(label_pairs)),
+        "terminal_target": terminal_target,
+        "children_of": children_of,
+        "docs": tuple(dict.fromkeys(docs)),
+        "statuses": statuses,
+        "states": states,
+        "types": types,
+        "projects_filter": projects_filter,
+        "names": names,
+        "reconnect": reconnect,
+        "max_reconnects": max_reconnects,
+        "reconnect_delay": reconnect_delay,
+        "timeout": timeout,
+        "has_hc_cli_filter": has_hc_cli_filter,
+    }
+
+
+def _hc_server_available() -> bool:
+    if shutil.which("hc") is None:
+        return False
+    if not _has_hc_env() and _hc_in_cooldown():
+        return False
+    hc_res = _hc_health()
+    if hc_res.server_ok:
+        return True
+    if hc_res.detail == "readonly":
+        return _hc.server_ok_readonly()
+    return False
+
+
+def _route_events_backend(parsed: Mapping[str, object]) -> None:
+    terminal_target = parsed["terminal_target"]
+    children_of = parsed["children_of"]
+    projects_filter = parsed["projects_filter"]
+    has_hc_cli_filter = bool(parsed["has_hc_cli_filter"])
+    has_event_filter = has_hc_cli_filter or any(
+        parsed[key] is not None
+        for key in ("terminal_target", "statuses", "states", "types", "projects_filter", "names")
+    )
+
+    explicit_hc_target = _has_hc_env()
+    for target in (terminal_target, children_of):
+        if isinstance(target, str):
+            if _is_herdr_target(target):
+                raise TerminalError("herdr does not support events", kind="unsupported")
+            if _is_hc_target(target):
+                explicit_hc_target = True
+                continue
+            try:
+                term = get(target)
+            except TerminalError:
+                term = None
+            if term is not None:
+                if _is_herdr_target(term.ref):
+                    raise TerminalError("herdr does not support events", kind="unsupported")
+                if _is_hc_target(term.ref):
+                    explicit_hc_target = True
+
+    if isinstance(projects_filter, tuple) and not explicit_hc_target and not has_hc_cli_filter:
+        herdr_spaces = _herdr_workspaces(strict=False)
+        hc_spaces = _hc_workspaces(strict=False)
+        if len(projects_filter) == 1:
+            proj_name = projects_filter[0]
+            in_herdr = _herdr_has_place(herdr_spaces, proj_name)
+            in_hc = _hc_has_place(hc_spaces, proj_name)
+            if in_herdr and not in_hc:
+                raise TerminalError("herdr does not support events", kind="unsupported")
+            if in_hc and not in_herdr:
+                explicit_hc_target = True
+        elif projects_filter:
+            if all(_herdr_has_place(herdr_spaces, p) and not _hc_has_place(hc_spaces, p) for p in projects_filter):
+                raise TerminalError("herdr does not support events", kind="unsupported")
+
+    if explicit_hc_target:
+        if shutil.which("hc") is None:
+            raise TerminalError("hc is not installed", kind="missing")
+        return
+
+    if _has_herdr_env():
+        if shutil.which("hc") is None or not has_event_filter:
+            raise TerminalError("herdr does not support events", kind="unsupported")
+        if has_hc_cli_filter or _hc_server_available():
+            return
+        raise TerminalError("herdr does not support events", kind="unsupported")
+
+    if shutil.which("hc") is None:
+        if has_hc_cli_filter and not _herdr_health().server_ok:
+            raise TerminalError("hc is not installed", kind="missing")
+        raise TerminalError("herdr does not support events", kind="unsupported")
+
+    if has_hc_cli_filter:
+        return
+
+    if _hc_server_available():
+        return
+
+    if _herdr_health().server_ok:
+        raise TerminalError("herdr does not support events", kind="unsupported")
+
+
+def events(**filters: object) -> Iterator[TerminalEvent]:
+    """订阅终端事件流（支持 hc；herdr 世界保持 unsupported）。
+
+    首次订阅快照仅用于初始化内部缓存，不主动产出 `created` 事件；其后只产出增量变化及断线重连/missed
+    的对齐差异。若未到本端 `timeout` 即发生流结束，将按断流重连并在重连耗尽后抛出 `TerminalError`。
+    """
+    parsed = _normalize_events_filters(filters)
+    _route_events_backend(parsed)
+    return _hc.events(
+        label_pairs=parsed["label_pairs"],
+        terminal_target=parsed["terminal_target"],
+        children_of=parsed["children_of"],
+        docs=parsed["docs"],
+        statuses=parsed["statuses"],
+        states=parsed["states"],
+        types=parsed["types"],
+        projects_filter=parsed["projects_filter"],
+        names=parsed["names"],
+        reconnect=parsed["reconnect"],
+        max_reconnects=parsed["max_reconnects"],
+        reconnect_delay=parsed["reconnect_delay"],
+        timeout=parsed["timeout"],
+    )
 
 
 def _route_target(
@@ -1184,3 +1512,42 @@ def rename_place(place: str, label: str) -> None:
         _hc.rename_place(place, label)
         return
     _herdr.rename_place(place, label)
+
+
+def run_ephemeral(
+    argv: Sequence[str],
+    *,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    labels: Mapping[str, str] | None = None,
+    timeout: float = 30.0,
+    lines: int | None = None,
+    machine: str | None = None,
+) -> EphemeralResult:
+    """用 `--bg --no-parent`（不带 `--rm`）执行一次性只读命令，等待并读全量输出，并在 finally 中 kill+rm。"""
+    cmd_argv = _validate_argv(argv, allow_empty=False)
+    if cwd is None:
+        cwd_str = str(Path.cwd())
+    else:
+        if not isinstance(cwd, (str, Path)):
+            raise TerminalError(f"invalid cwd: {cwd!r}", kind="invalid")
+        cwd_str = str(cwd)
+        if not cwd_str.strip() or "\n" in cwd_str or "\r" in cwd_str or "\0" in cwd_str:
+            raise TerminalError(f"invalid cwd: {cwd!r}", kind="invalid")
+    clean_env = _validate_env(env)
+    clean_labels = _validate_labels(labels if labels is not None else {}, allow_empty=True)
+    timeout_s = _validate_timeout(timeout)
+    if lines is not None and (isinstance(lines, bool) or not isinstance(lines, int) or lines < 0):
+        raise TerminalError(f"invalid lines: {lines!r}", kind="invalid")
+    if machine is not None:
+        _validate_place(machine, what="machine")
+    return _hc_call(
+        _hc.run_ephemeral,
+        cmd_argv,
+        cwd=cwd_str,
+        env=clean_env,
+        labels=clean_labels,
+        timeout=timeout_s,
+        lines=lines,
+        machine=machine,
+    )
