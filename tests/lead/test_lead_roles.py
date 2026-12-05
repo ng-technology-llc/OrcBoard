@@ -1995,5 +1995,48 @@ class HcRolesLaunchTest(unittest.TestCase):
         self.assertTrue("<env>" in both, "失败输出里应把环境值遮罩为 <env>")
 
 
+class RolesMultiRootResolutionTest(unittest.TestCase):
+    def test_find_pool_script_and_add_dir_expansion(self):
+        with tempfile.TemporaryDirectory(prefix="roles-multi-root-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            skill_dir = root / "lead"
+            skill_dir.mkdir(parents=True)
+
+            codex_pool = home / ".codex" / "skills" / "account-pool" / "scripts" / "pool.py"
+            codex_pool.parent.mkdir(parents=True)
+            codex_pool.write_text("# codex pool\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+                os.environ.pop("LEAD_POOL_SCRIPT", None)
+                os.environ.pop("ORCBOARD_SKILLS_CONFIG", None)
+                self.assertEqual(roles.find_pool_script(skill_dir), codex_pool)
+
+            cfg_pool = root / "cfg-pool.py"
+            cfg_pool.write_text("# cfg pool\n", encoding="utf-8")
+            cfg_file = home / ".config" / "orcboard" / "skills.json"
+            cfg_file.parent.mkdir(parents=True)
+            cfg_file.write_text(json.dumps({"account-pool": str(cfg_pool)}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+                os.environ.pop("LEAD_POOL_SCRIPT", None)
+                self.assertEqual(roles.find_pool_script(skill_dir), cfg_pool)
+
+            env_pool = root / "env-pool.py"
+            env_pool.write_text("# env pool\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(home), "LEAD_POOL_SCRIPT": str(env_pool)}, clear=False):
+                self.assertEqual(roles.find_pool_script(skill_dir), env_pool)
+
+            with mock.patch.dict(os.environ, {"HOME": str(home), "LEAD_POOL_SCRIPT": str(root / "missing.py")}, clear=False):
+                picked = roles.query_pool_pick("flash", skill_dir / "roles.json")
+            self.assertEqual(picked.status, "unavailable")
+            self.assertIn("LEAD_POOL_SCRIPT", picked.error_detail)
+
+            expected_lead_dir = str(Path(roles.__file__).resolve().parents[1])
+            self.assertEqual(
+                roles.add_dir_arguments(["--add-dir", "~/.claude/skills/lead"]),
+                [expected_lead_dir],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,14 +13,41 @@ import sys
 import time
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from common import lead_paths  # noqa: E402
+
 ENABLED: bool = os.environ.get("ORCBOARD_READONLY") == "1"
-AUDIT_SCRIPT: Path = Path("~/.claude/skills/lead/scripts/audit.py").expanduser()  # copy-ok: 路径名
-ROLES_SCRIPT_DEFAULT: Path = Path("~/.claude/skills/lead/scripts/roles.py").expanduser()  # copy-ok: 路径名
+AUDIT_SCRIPT: Path = lead_paths.audit_script_path(repo_dir=_REPO_ROOT)  # copy-ok: 路径名
+ROLES_SCRIPT_DEFAULT: Path = lead_paths.roles_script_path(repo_dir=_REPO_ROOT)  # copy-ok: 路径名
 
 
-def _get_roles_script() -> Path:
-    env = os.environ.get("ORCBOARD_ROLES_PY")
-    return Path(env).expanduser() if env else ROLES_SCRIPT_DEFAULT
+def _allowed_roots() -> tuple[Path, ...]:
+    return lead_paths.allowed_script_roots(repo_dir=_REPO_ROOT)
+
+
+def _get_audit_scripts() -> tuple[Path, ...]:
+    return _valid_builtin_targets(str(lead_paths.AUDIT_REL), lead_paths.ENV_AUDIT_PY)
+
+
+def _get_roles_scripts() -> tuple[Path, ...]:
+    return _valid_builtin_targets(str(lead_paths.ROLES_REL), lead_paths.ENV_ROLES_PY)
+
+
+def _valid_builtin_targets(relpath: str, env_var: str) -> tuple[Path, ...]:
+    roots = _allowed_roots()
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        validated = lead_paths.validate_script_override(env_val, roots=roots)
+        return (validated,) if validated is not None else ()
+    targets: list[Path] = []
+    for cand in lead_paths.builtin_candidate_paths(lead_paths.SKILL_LEAD, relpath, repo_dir=_REPO_ROOT):
+        validated = lead_paths.validate_script_override(cand, roots=roots)
+        if validated is not None and validated not in targets:
+            targets.append(validated)
+    return tuple(targets)
 
 
 class ReadOnlyRefused(OSError):
@@ -77,20 +104,13 @@ def is_allowed(argv: list[str] | tuple[str, ...]) -> bool:
         return is_allowed(argv[idx:])
 
     if prog in ("python", "python3") or Path(str(argv[0])).resolve() == Path(sys.executable).resolve():
+        roots = _allowed_roots()
         if len(argv) == 2:
-            arg1 = Path(str(argv[1])).expanduser()
-            if arg1 == AUDIT_SCRIPT or arg1.resolve() == AUDIT_SCRIPT.resolve():
-                return True
-        elif len(argv) >= 3:
-            arg1 = Path(str(argv[1])).expanduser()
-            roles_script = _get_roles_script()
-            is_roles = (arg1 == roles_script)
-            if not is_roles:
-                try:
-                    is_roles = arg1.resolve() == roles_script.resolve()
-                except OSError:
-                    is_roles = False
-            if is_roles:
+            candidate = lead_paths.validate_script_override(str(argv[1]), roots=roots)
+            return candidate is not None and candidate in _get_audit_scripts()
+        if len(argv) >= 3:
+            candidate = lead_paths.validate_script_override(str(argv[1]), roots=roots)
+            if candidate is not None and candidate in _get_roles_scripts():
                 sub = list(argv[2:])
                 if sub in (["show", "--json"], ["now", "--json"]):
                     return True

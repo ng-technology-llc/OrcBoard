@@ -49,6 +49,11 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from common import lead_paths  # noqa: E402
+
 SERVER = HERE / "server.py"
 
 
@@ -1041,8 +1046,8 @@ def hooks(argv):
     return {"on": hooks_on, "off": hooks_off, "status": hooks_status}[args[0]](path, stream_only=stream_only)
 
 
-DEFAULT_ROLES_PATH = "~/.claude/skills/lead/roles.json"
-DEFAULT_LEAD_ROLES_PY = "~/.claude/skills/lead/scripts/roles.py"
+DEFAULT_ROLES_PATH = str(lead_paths.roles_json_path())
+DEFAULT_LEAD_ROLES_PY = str(lead_paths.roles_script_path())
 LEAD_ARGS = ["--model", "claude-opus-5-5", "--effort", "high", "--permission-mode", "auto"]
 _OLD_LEAD_SUFFIX = re.compile(r"-old\d*$")
 
@@ -1058,7 +1063,7 @@ def _lead_args_from_roles_py():
 
     Returns (args, None) on success, or (None, reason) when the caller must fall back.
     """
-    script = Path(os.environ.get("ORCBOARD_ROLES_PY") or DEFAULT_LEAD_ROLES_PY).expanduser()
+    script = lead_paths.roles_script_path(repo_dir=HERE)
     if not script.is_file():
         return None, f"没有找到 {script}"
     try:
@@ -1085,15 +1090,15 @@ def _lead_args_from_roles_py():
 
 def _lead_args_from_roles_json():
     """The lead agent's args from the roles.json file, or None."""
-    path = os.environ.get("ORCBOARD_ROLES") or DEFAULT_ROLES_PATH
+    target = lead_paths.roles_json_path(repo_dir=HERE)
     try:
-        with open(Path(path).expanduser(), encoding="utf-8") as f:
+        with open(target, encoding="utf-8") as f:
             data = json.load(f)
         role = (data.get("roles") or {}).get("lead") or {}
         agent = (data.get("agents") or {}).get(role.get("use")) or {}
         args = agent.get("args")
         if isinstance(args, list) and args and all(isinstance(arg, str) for arg in args):
-            return [os.path.expanduser(arg) for arg in args]
+            return [lead_paths.expand_skill_arg(arg, repo_dir=HERE) for arg in args]
     except (OSError, TypeError, ValueError, AttributeError):
         pass
     return None
@@ -1148,7 +1153,7 @@ def lead_guard_env_args(repo):
         return [], None
     if privacy != "required":
         return None, f"{path} 的 privacy 只能是 off 或 required，现在是 {privacy!r}"
-    shim = Path(os.environ.get("ORCBOARD_ROLES_PY") or DEFAULT_LEAD_ROLES_PY).expanduser().parent / "shim"
+    shim = lead_paths.roles_script_path(repo_dir=HERE).parent / "shim"
     if not shim.is_dir():
         return None, f"{path} 要求 privacy=required，但守门外壳目录 {shim} 不存在"
     problems = []

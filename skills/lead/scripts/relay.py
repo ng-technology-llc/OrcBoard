@@ -1151,18 +1151,13 @@ def find_script(name: str) -> Path | None:
         return sibling
     lead_dir = scripts_dir.parent
     if name == "pool.py":
-        env_override = os.environ.get("LEAD_POOL_SCRIPT")
-        if env_override and Path(env_override).is_file():
-            return Path(env_override)
-    delivery_sibling = (lead_dir.parent / "account-pool" / "scripts" / name).resolve()
-    if delivery_sibling.is_file():
-        return delivery_sibling
-    repo_sibling = (
-        lead_dir.parent.parent / "personal" / "account-pool" / "scripts" / name
-    ).resolve()
-    if repo_sibling.is_file():
-        return repo_sibling
-    return None
+        return _product.find_pool_script_resolution(skill_dir=lead_dir).path
+    ext_res = _product.resolve_external_skill(
+        "account-pool",
+        Path("scripts") / name,
+        skill_dir=lead_dir,
+    )
+    return ext_res.path
 
 
 _PIN_ROLE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -1294,9 +1289,25 @@ def checkq_wrap(cmd: list[str]) -> list[str]:
     LEAD_CHECKQ=off, or a missing checkq.py, runs cmd unchanged. checkq takes
     the project name from the git directory of its working directory.
     """
-    if os.environ.get(CHECKQ_ENV) == "off" or not CHECKQ_SCRIPT.is_file():
+    if os.environ.get(CHECKQ_ENV) == "off":
         return cmd
-    return [sys.executable, str(CHECKQ_SCRIPT), "run", "--priority", "merge", "--", *cmd]
+    override = os.environ.get(CHECKQ_ENV, "").strip()
+    if override:
+        target = Path(os.path.expanduser(override))
+        if not target.is_file():
+            return cmd
+        return [sys.executable, str(target), "run", "--priority", "merge", "--", *cmd]
+    if CHECKQ_SCRIPT.is_file():
+        return [sys.executable, str(CHECKQ_SCRIPT), "run", "--priority", "merge", "--", *cmd]
+    res = _product.resolve_builtin_skill(
+        "lead",
+        Path("scripts") / "checkq.py",
+        env_var=CHECKQ_ENV,
+        skill_dir=Path(__file__).resolve().parent.parent,
+    )
+    if not res.found or res.path is None:
+        return cmd
+    return [sys.executable, str(res.path), "run", "--priority", "merge", "--", *cmd]
 
 
 CI_RERUNS_FILE = lead_reruns.CI_RERUNS_FILE

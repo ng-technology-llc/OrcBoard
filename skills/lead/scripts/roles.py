@@ -1149,7 +1149,7 @@ def quote_argument(argument: str) -> str:
 
 
 def expand_home_argument(argument: str) -> str:
-    return os.path.expanduser(argument) if argument.startswith("~/") else argument
+    return _product.expand_skill_arg(argument, skill_dir=get_default_table_path().parent)
 
 
 def argument_value(arguments: list[str], *flags: str) -> str | None:
@@ -1531,19 +1531,17 @@ def skipped_agents(values: list[str] | None) -> set[str]:
     return skipped
 
 
+def find_pool_script_resolution(skill_dir: Path) -> _product.SkillResolution:
+    return _product.find_pool_script_resolution(skill_dir=skill_dir)
+
+
 def find_pool_script(skill_dir: Path) -> Path:
-    env_override = os.environ.get("LEAD_POOL_SCRIPT")
-    if env_override:
-        return Path(env_override)
-    delivery_sibling = (skill_dir.parent / "account-pool" / "scripts" / "pool.py").resolve()
-    if delivery_sibling.is_file():
-        return delivery_sibling
-    repo_sibling = (
-        skill_dir.parent.parent / "personal" / "account-pool" / "scripts" / "pool.py"
-    ).resolve()
-    if repo_sibling.is_file():
-        return repo_sibling
-    return delivery_sibling
+    res = find_pool_script_resolution(skill_dir)
+    if res.path is not None:
+        return res.path
+    if res.candidates:
+        return res.candidates[0]
+    return (skill_dir.parent / "account-pool" / "scripts" / "pool.py").resolve()
 
 
 class PoolPickResult:
@@ -1613,7 +1611,8 @@ def query_pool_pick(
 ) -> PoolPickResult:
     pool_script = find_pool_script(table_path.parent)
     if not pool_script.is_file():
-        err = f"pool script not found: {pool_script}"
+        pool_res = find_pool_script_resolution(table_path.parent)
+        err = f"pool script not found: {pool_script}（{pool_res.format_missing()}）"
         return PoolPickResult(
             status="unavailable",
             error_detail=err,
@@ -2767,7 +2766,7 @@ def add_dir_arguments(args: list[str]) -> list[str]:
         elif argument.startswith("--add-dir="):
             value = argument[len("--add-dir=") :]
         if value:
-            targets.append(os.path.expanduser(value))
+            targets.append(expand_home_argument(value))
     return targets
 
 

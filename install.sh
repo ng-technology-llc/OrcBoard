@@ -127,10 +127,75 @@ PLATFORM=$(detect_platform) || exit 2
 UPPER=ABCDEFGHIJKLMNOPQRSTUVWXYZ
 LOWER=abcdefghijklmnopqrstuvwxyz
 DIGITS=0123456789
+REPO=$(cd "$(dirname "$0")" && pwd -P)
+
+_resolve_builtin_skill() {
+  _skill=$1
+  _rel=$2
+  _env=${3:-}
+  if [ -n "$_env" ]; then
+    printf '%s\n' "$_env"
+    return 0
+  fi
+  if [ -f "$REPO/skills/$_skill/$_rel" ]; then
+    printf '%s\n' "$REPO/skills/$_skill/$_rel"
+    return 0
+  fi
+  for _root in .claude/skills .codex/skills .agents/skills; do
+    if [ -f "$HOME/$_root/$_skill/$_rel" ]; then
+      printf '%s\n' "$HOME/$_root/$_skill/$_rel"
+      return 0
+    fi
+  done
+  printf '%s\n' "$REPO/skills/$_skill/$_rel"
+}
+
+_resolve_external_skill() {
+  _skill=$1
+  _rel=$2
+  _env=${3:-}
+  if [ -n "$_env" ]; then
+    printf '%s\n' "$_env"
+    return 0
+  fi
+  _cfg=${ORCBOARD_SKILLS_CONFIG:-$HOME/.config/orcboard/skills.json}
+  if [ -f "$_cfg" ] && command -v python3 >/dev/null 2>&1; then
+    _from_cfg=$(python3 -c '
+import json, os, sys
+from pathlib import Path
+cfg_path, skill, rel = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    data = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+    val = data.get(skill) or (data.get("skills") or {}).get(skill)
+    if isinstance(val, dict):
+        val = val.get("path")
+    if isinstance(val, str) and val.strip():
+        p = Path(os.path.expanduser(val.strip()))
+        if rel and p.is_dir():
+            p = p / rel
+        if p.exists():
+            print(p)
+except Exception:
+    pass
+' "$_cfg" "$_skill" "$_rel" 2>/dev/null || true)
+    if [ -n "$_from_cfg" ]; then
+      printf '%s\n' "$_from_cfg"
+      return 0
+    fi
+  fi
+  for _root in .claude/skills .codex/skills .agents/skills; do
+    if [ -f "$HOME/$_root/$_skill/$_rel" ]; then
+      printf '%s\n' "$HOME/$_root/$_skill/$_rel"
+      return 0
+    fi
+  done
+  printf '%s\n' "$HOME/.claude/skills/$_skill/$_rel"
+}
+
 VAULT_PROJECT=${ORCBOARD_VAULT_PROJECT:-orcboard}
 VAULT_ENV=${ORCBOARD_VAULT_ENV:-production}
 VAULT_KEY=${ORCBOARD_VAULT_KEY:-MODELPROXY_API_KEY}
-VAULT_PY=$HOME/.claude/skills/vault-project-secrets/scripts/vault_project_secrets.py
+VAULT_PY=$(_resolve_external_skill vault-project-secrets scripts/vault_project_secrets.py "${ORCBOARD_VAULT_PY:-}")
 if [ "$PLATFORM" = linux ]; then
   # project、env 只允许字母、数字和 -，首尾是字母或数字；key 要以大写字母开头，后面只有大写字母、数字和 _（Vault 的命名规则）
   case "$VAULT_PROJECT" in
@@ -180,7 +245,6 @@ vault_check() {
     </dev/null >/dev/null 2>&1
 }
 
-REPO=$(cd "$(dirname "$0")" && pwd -P)
 LOCAL_BIN=$HOME/.local/bin
 case ":$PATH:" in
   *":$LOCAL_BIN:"*) LOCAL_BIN_ON_PATH=1 ;;
@@ -251,8 +315,16 @@ need_tool() {
   fi
 }
 
+USE_HC=0
+USE_HERDR=0
+if command -v hc >/dev/null 2>&1 && { ! command -v herdr >/dev/null 2>&1 || [ -n "${HC_TERMINAL_ID:-}" ]; }; then
+  USE_HC=1
+elif command -v herdr >/dev/null 2>&1; then
+  USE_HERDR=1
+fi
+
 if [ "$PLATFORM" = linux ]; then
-  step "1. 工具：git、Python 3.11 以上、gh、herdr、Claude Code、Codex（docs/setup.md 第 1 步）"
+  step "1. 工具：git、Python 3.11 以上、gh、hc/herdr、Claude Code、Codex（docs/setup.md 第 1 步）"
   if git --version >/dev/null 2>&1; then
     skip "git"
   else
@@ -268,13 +340,15 @@ if [ "$PLATFORM" = linux ]; then
   else
     need_tool "没有 gh：sudo apt install gh，或照官方安装页 https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
   fi
-  if command -v herdr >/dev/null 2>&1; then
+  if [ "$USE_HC" = 1 ]; then
+    skip "hc"
+  elif command -v herdr >/dev/null 2>&1; then
     skip "herdr"
   else
-    need_tool "没有 herdr：照官方安装页 https://herdr.dev 装 0.9.5 以上"
+    need_tool "没有 hc 或 herdr：安装 hc 或照官方安装页 https://herdr.dev 装 herdr 0.9.5 以上"
   fi
 else
-  step "1. 工具：git、Homebrew、Python 3.11 以上、gh、herdr、Claude Code、Codex（docs/setup.md 第 1 步）"
+  step "1. 工具：git、Homebrew、Python 3.11 以上、gh、hc/herdr、Claude Code、Codex（docs/setup.md 第 1 步）"
   if git --version >/dev/null 2>&1; then
     skip "git"
   elif [ "$DRY_RUN" = 1 ]; then
@@ -307,7 +381,13 @@ else
   fi
 
   if command -v gh >/dev/null 2>&1; then skip "gh"; else brew_install gh; fi
-  if command -v herdr >/dev/null 2>&1; then skip "herdr"; else brew_install herdr; fi
+  if [ "$USE_HC" = 1 ]; then
+    skip "hc"
+  elif command -v herdr >/dev/null 2>&1; then
+    skip "herdr"
+  else
+    brew_install herdr
+  fi
 fi
 
 if has_node; then
@@ -351,15 +431,16 @@ else
   brew_install --cask codex
 fi
 
-integ=""
-if command -v herdr >/dev/null 2>&1; then
+if [ "$USE_HERDR" = 1 ]; then
   integ=$(herdr integration status 2>/dev/null || true)
+  case "$integ" in
+    *"claude: current"*) skip "herdr 的 Claude Code 集成" ;;
+    *) act "herdr integration install claude" herdr integration install claude ;;
+  esac
+  say "  注意：herdr 的服务要先启动一次 Herdr；doctor 的 herdr server 行会报告。"
+elif [ "$USE_HC" = 1 ]; then
+  skip "终端集成（当前使用 hc，跳过 herdr integration）"
 fi
-case "$integ" in
-  *"claude: current"*) skip "herdr 的 Claude Code 集成" ;;
-  *) act "herdr integration install claude" herdr integration install claude ;;
-esac
-say "  注意：herdr 的服务要先启动一次 Herdr；doctor 的 herdr server 行会报告。"
 
 # ---------------------------------------------------------------- 2. GitHub 登录
 step "2. GitHub 登录与仓库权限（docs/setup.md 第 5 步）"
@@ -400,20 +481,29 @@ fi
 
 # ---------------------------------------------------------------- 3. skills
 step "3. 投递 skills（docs/setup.md 第 3 步）"
-if [ -f "$HOME/.claude/skills/lead/SKILL.md" ] \
-  && [ -f "$HOME/.claude/skills/herdr/SKILL.md" ] \
-  && [ -f "$HOME/.claude/skills/account-pool/scripts/pool.py" ]; then
-  skip "skills（lead、herdr、account-pool 已投递）"
+lead_skill=$(_resolve_builtin_skill lead SKILL.md)
+pool_py=$(_resolve_external_skill account-pool scripts/pool.py "${LEAD_POOL_SCRIPT:-}")
+herdr_skill=$(_resolve_external_skill herdr SKILL.md "${ORCBOARD_HERDR_SKILL:-}")
+herdr_skill_ok=1
+if [ "$USE_HERDR" = 1 ] && [ ! -f "$herdr_skill" ]; then
+  herdr_skill_ok=0
+fi
+if [ -f "$lead_skill" ] && [ -f "$pool_py" ] && [ "$herdr_skill_ok" = 1 ]; then
+  if [ "$USE_HERDR" = 1 ]; then
+    skip "skills（lead、herdr、account-pool 已就绪）"
+  else
+    skip "skills（lead、account-pool 已就绪）"
+  fi
 elif [ -z "$SKILLS_REPO" ]; then
   if [ "$PLATFORM" = linux ]; then
     skills_hint="；再在技能仓库检出里跑一次 python3 tools/sync_sources.py --install-agent，等它投递完"
   else
     skills_hint=""
   fi
-  need_tool "技能（lead、herdr、account-pool）还没投递到这台机器，也没有设 ORCBOARD_SKILLS_REPO：把它设成技能仓库的「组织/仓库」${skills_hint}"
+  need_tool "外部技能（如 account-pool）还没就绪（已查 ~/.claude/skills、~/.codex/skills、~/.agents/skills），也没有设 ORCBOARD_SKILLS_REPO：把它设成技能仓库的「组织/仓库」${skills_hint}"
 elif [ "$PLATFORM" = linux ]; then
   # Linux 上技能由技能仓库的 systemd 定时器投递（tools/sync_sources.py --install-agent），不跑 bootstrap_mac.py，也不替人装
-  need_tool "技能（lead、herdr、account-pool）还没投递到这台机器：在 ${SKILLS_NAME} 检出里跑一次 python3 tools/sync_sources.py --install-agent，装上技能同步的定时器，等它投递完"
+  need_tool "外部技能（如 account-pool）还没就绪：在 ${SKILLS_NAME} 检出里跑一次 python3 tools/sync_sources.py --install-agent，装上技能同步的定时器，等它投递完"
 else
   # 同级目录指主检出的同级：在 worktree 里跑时，也按主检出算
   common=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
@@ -777,7 +867,7 @@ fi
 
 # ---------------------------------------------------------------- 8. 自检
 step "8. 自检：角色表检查，再跑 orcboard doctor（docs/setup.md 第 4、7 节）"
-roles_py=$HOME/.claude/skills/lead/scripts/roles.py
+roles_py=$(_resolve_builtin_skill lead scripts/roles.py "${ORCBOARD_ROLES_PY:-}")
 if [ "$DRY_RUN" = 1 ]; then
   say "  [dry-run] 将：python3 ${roles_py} check（只读，看角色表是否有效）"
   say "  [dry-run] 将：orcboard doctor（只读）。dry-run 不跑它：它会探测正在跑的看板，并运行 auth.command 看退出码。"

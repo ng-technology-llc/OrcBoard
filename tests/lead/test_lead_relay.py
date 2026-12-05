@@ -1299,5 +1299,55 @@ class HcRelayUnitTest(unittest.TestCase):
         self.assertEqual(new_tab_mock.call_args.kwargs.get("resume_session"), "sid-tw-9")
 
 
+class RelayMultiRootResolutionTest(unittest.TestCase):
+    def test_find_script_and_checkq_wrap_multi_root(self):
+        with tempfile.TemporaryDirectory(prefix="relay-multi-root-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            agents_pool = home / ".agents" / "skills" / "account-pool" / "scripts" / "pool.py"
+            agents_pool.parent.mkdir(parents=True)
+            agents_pool.write_text("# agents\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+                os.environ.pop("LEAD_POOL_SCRIPT", None)
+                os.environ.pop("ORCBOARD_SKILLS_CONFIG", None)
+                self.assertEqual(relay.find_script("pool.py"), agents_pool)
+
+            custom_checkq = root / "custom-checkq.py"
+            custom_checkq.write_text("# checkq\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"LEAD_CHECKQ": str(custom_checkq)}, clear=False):
+                self.assertEqual(
+                    relay.checkq_wrap(["echo", "ok"]),
+                    [sys.executable, str(custom_checkq), "run", "--priority", "merge", "--", "echo", "ok"],
+                )
+            with mock.patch.dict(os.environ, {"LEAD_CHECKQ": "off"}, clear=False):
+                self.assertEqual(relay.checkq_wrap(["echo", "ok"]), ["echo", "ok"])
+
+            codex_checkq = home / ".codex" / "skills" / "lead" / "scripts" / "checkq.py"
+            codex_checkq.parent.mkdir(parents=True)
+            codex_checkq.write_text("# codex checkq\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False), \
+                    mock.patch.object(relay, "CHECKQ_SCRIPT", root / "missing-checkq.py"):
+                os.environ.pop("LEAD_CHECKQ", None)
+                wrapped = relay.checkq_wrap(["echo", "ok"])
+            self.assertEqual(
+                wrapped,
+                [sys.executable, str(SCRIPTS / "checkq.py"), "run", "--priority", "merge", "--", "echo", "ok"],
+            )
+
+            detached_skill = root / "detached-lead"
+            (detached_skill / "scripts").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False), \
+                    mock.patch.object(relay, "CHECKQ_SCRIPT", root / "missing-checkq.py"), \
+                    mock.patch.object(relay._product, "_infer_repo_dir", return_value=None):
+                os.environ.pop("LEAD_CHECKQ", None)
+                detached_wrapped = relay.checkq_wrap(["echo", "detached"])
+            self.assertEqual(
+                detached_wrapped,
+                [sys.executable, str(codex_checkq), "run", "--priority", "merge", "--", "echo", "detached"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
