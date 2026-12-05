@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import readonly
-from orc.base import terminal
+from orc.base import github, terminal
 from tests.support import fake_hc, run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -493,6 +493,122 @@ class DoctorSelfInstalledSkillsTest(unittest.TestCase):
                     any(r.status == "ok" and self.COMMIT[:7] in r.detail for r in results),
                     "体检没有报出自装的版本（project_commit）：\n" + "\n".join(r.line() for r in results),
                 )
+
+    def test_self_installed_without_account_pool_reports_warn_only_and_exits_zero(self):
+        self.addCleanup(run.clear_fakes)
+        doctor = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-no-pool-") as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            repo = root / "repo"
+            home.mkdir()
+            repo.mkdir()
+            self._self_install(home / ".claude" / "skills")
+            self.assertFalse((home / ".claude" / "skills" / "account-pool").exists())
+
+            (repo / "orcboard").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            (repo / "skills" / "lead" / "scripts").mkdir(parents=True, exist_ok=True)
+            (repo / "skills" / "lead" / "SKILL.md").write_text("# lead\n", encoding="utf-8")
+            (repo / "skills" / "lead" / "scripts" / "roles.py").write_text("# roles\n", encoding="utf-8")
+
+            link = home / ".local" / "bin" / "orcboard"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(repo / "orcboard")
+
+            unit = home / ".config" / "systemd" / "user" / "orcboard.service"
+            unit.parent.mkdir(parents=True)
+            unit.write_text("[Unit]\nDescription=OrcBoard\n", encoding="utf-8")
+
+            token_cmd = home / ".codex" / "bin" / "modelproxy-token"
+            token_cmd.parent.mkdir(parents=True)
+            token_cmd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            codex_body = (
+                'model_provider = "modelproxy"\n'
+                '[model_providers.modelproxy]\n'
+                'name = "Model proxy"\n'
+                '[model_providers.modelproxy.auth]\n'
+                f'command = "{token_cmd}"\n'
+            )
+            (home / ".codex" / "config.toml").write_text(codex_body, encoding="utf-8")
+            (home / ".codex" / "modelproxy.config.toml").write_text(codex_body, encoding="utf-8")
+
+            hook_script = repo / "tools" / "hooks" / "ask_card_hook.py"
+            hook_script.parent.mkdir(parents=True)
+            hook_script.write_text("# hook\n", encoding="utf-8")
+            (home / ".claude" / "settings.json").write_text(
+                json.dumps({
+                    "hooks": {
+                        "PermissionRequest": [
+                            {"hooks": [{"type": "command", "command": f'python3 "{hook_script}"'}]}
+                        ]
+                    }
+                }),
+                encoding="utf-8",
+            )
+
+            hc_state = root / "hc-state.json"
+            fake_hc.init_state(hc_state)
+            fake_hc.install_fake_hc(hc_state)
+            terminal._reset_hc_cooldown()
+
+            def which_fn(name):
+                if name == "herdr":
+                    return None
+                if name == "orcboard":
+                    return str(repo / "orcboard")
+                if name in {"claude", "gh", "git", "codex", "hc", "loginctl"}:
+                    return f"/fake/bin/{name}"
+                return None
+
+            def runner(cmd):
+                joined = " ".join(str(part) for part in cmd)
+                if "rev-parse --git-common-dir" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, str(repo / ".git") + "\n", "")
+                if "core.hooksPath" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, ".githooks\n", "")
+                if "show-user" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "yes\n", "")
+                if "orcboard" in joined and "status" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "在运行（pid 99999）\n", "")
+                if "roles.py" in joined and "check" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "roles.py check ok\n", "")
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+
+            env = {"HOME": str(home), "ORCBOARD_PORT": "19999"}
+            skill_results = doctor.check_skills(home, repo=repo, env=env, herdr_active=False)
+            self.assertFalse(
+                any(r.name == "skill account-pool" for r in skill_results),
+                [r.line() for r in skill_results],
+            )
+
+            buf = io.StringIO()
+            real_which = shutil.which
+            with mock.patch.object(readonly, "ENABLED", False), \
+                 mock.patch.dict(os.environ, run.fake_env()), \
+                 mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "herdr" else real_which(cmd, *a, **kw)), \
+                 mock.patch.object(
+                     github,
+                     "call",
+                     return_value=github.Result(argv=("auth", "status"), returncode=0, stdout="", stderr="", kind=None),
+                 ):
+                code = doctor.main(
+                    out=buf,
+                    home=home,
+                    repo=repo,
+                    env=env,
+                    which_fn=which_fn,
+                    runner=runner,
+                    python=sys.executable,
+                    version_info=(3, 12, 0),
+                    quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+                    http_get=lambda *a, **kw: None,
+                    platform="linux",
+                )
+            output = buf.getvalue()
+            self.assertEqual(code, 0, output)
+            self.assertNotIn("missing: skill account-pool", output)
+            self.assertNotIn("missing:", output)
+            self.assertIn("warn: account pool", output)
 
 
 if __name__ == "__main__":

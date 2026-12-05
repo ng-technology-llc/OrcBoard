@@ -173,7 +173,7 @@ try:
         p = Path(os.path.expanduser(val.strip()))
         if rel and p.is_dir():
             p = p / rel
-        if p.exists():
+        if p.is_file() if rel else p.exists():
             print(p)
 except Exception:
     pass
@@ -210,6 +210,9 @@ if [ "$PLATFORM" = linux ]; then
   # 取 key 脚本里路径用单引号括起来；路径里有单引号就括不住，干脆不支持
   case "$HOME" in
     *"'"*) die "HOME（${HOME}）里有单引号，取 key 脚本写不进这个路径。没有写任何文件" ;;
+  esac
+  case "$VAULT_PY" in
+    *"'"*) die "VAULT_PY（${VAULT_PY}）里有单引号，取 key 脚本写不进这个路径。没有写任何文件" ;;
   esac
 fi
 
@@ -620,15 +623,52 @@ if [ "$PLATFORM" = linux ]; then
   case "$python_bin" in
     *"'"*) die "python3 的路径（${python_bin}）里有单引号，取 key 脚本写不进这个路径" ;;
   esac
+  case "$VAULT_PY" in
+    *"'"*) die "VAULT_PY（${VAULT_PY}）里有单引号，取 key 脚本写不进这个路径" ;;
+  esac
 fi
 
-if [ -f "$token" ]; then
-  skip "$token"
-elif [ "$PLATFORM" = linux ]; then
-  # Linux 没有钥匙串：同一个 Python 进程起 Vault 子进程、读它的输出、看退出码，把 value 原样写到标准输出。
-  # 值不进 shell 变量，也不进任何进程的命令行参数；Vault 路径、python3 路径和位置都是安装时定下的字面值。
-  # 调 Vault 前去掉调用方环境里的 Vault 变量，固定走 Vault 技能自己的凭据声明文件；两步的标准错误都丢掉。
-  write_file "$token" 700 <<EOF
+if [ "$PLATFORM" = linux ]; then
+  if [ ! -f "$VAULT_PY" ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      say "  [dry-run] 没有 ${VAULT_PY}，跳过写 ${token}"
+    else
+      say "  缺少 ${VAULT_PY}，暂不写 ${token}"
+    fi
+  else
+    refresh_token=0
+    if [ ! -f "$token" ]; then
+      refresh_token=1
+    elif "$python_bin" -I -c '
+import os, shlex, sys
+from pathlib import Path
+token_path, current_vault = sys.argv[1], sys.argv[2]
+try:
+    text = Path(token_path).read_text(encoding="utf-8", errors="replace")
+except OSError:
+    sys.exit(1)
+if "# 从 Vault 取 modelproxy key" not in text:
+    sys.exit(1)
+recorded = None
+try:
+    tokens = shlex.split(text, comments=True)
+except ValueError:
+    tokens = []
+for idx, tok in enumerate(tokens):
+    if tok == "-c" and idx + 2 < len(tokens):
+        recorded = tokens[idx + 2]
+        break
+if not recorded or not os.path.isfile(recorded) or recorded != current_vault:
+    sys.exit(0)
+sys.exit(1)
+' "$token" "$VAULT_PY"; then
+      refresh_token=1
+    fi
+    if [ "$refresh_token" = 1 ]; then
+      # Linux 没有钥匙串：同一个 Python 进程起 Vault 子进程、读它的输出、看退出码，把 value 原样写到标准输出。
+      # 值不进 shell 变量，也不进任何进程的命令行参数；Vault 路径、python3 路径和位置都是安装时定下的字面值。
+      # 调 Vault 前去掉调用方环境里的 Vault 变量，固定走 Vault 技能自己的凭据声明文件；两步的标准错误都丢掉。
+      write_file "$token" 700 <<EOF
 #!/bin/sh
 # 从 Vault 取 modelproxy key（install.sh 第 5 步写出，docs/setup.md 第 4 节）。取不到时退出 1，标准输出什么也不打。
 exec /usr/bin/env -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET -u VAULT_TOKEN -u VAULT_ADDR \\
@@ -650,6 +690,12 @@ if not isinstance(value, str) or not value:
 sys.stdout.write(value)
 ' '$VAULT_PY' '$VAULT_PROJECT' '$VAULT_ENV' '$VAULT_KEY' 2>/dev/null
 EOF
+    else
+      skip "$token"
+    fi
+  fi
+elif [ -f "$token" ]; then
+  skip "$token"
 else
   write_file "$token" 700 <<EOF
 #!/bin/sh
