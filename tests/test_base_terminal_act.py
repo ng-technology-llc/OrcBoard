@@ -1647,20 +1647,21 @@ class HcRunEphemeralTest(HcActCase):
     def test_run_ephemeral_scrubs_inherited_core_env_without_leaking_values_into_argv(self):
         gh_var = "GITHUB_" + "TOKEN"
         ak_var = "ANTHROPIC_" + "API_KEY"
-        fhc.set_core_env(
-            self.hc,
-            {
-                "R246_CANARY": "core-canary-demo-1",
-                gh_var: "demo-gh-val-1",
-                ak_var: "demo-ak-val-2",
-                "CUSTOM_FLAG": "from-core",
-                "HC_TERMINAL_ID": "t99",
-            },
-        )
+        sym_var = "npm_config_//registry.example.com/:_auth" + "Token"
+        core_env = {
+            "R246_CANARY": "core-canary-demo-1",
+            "X": "core-single-demo-1",
+            sym_var: "demo-npm-val-1",
+            gh_var: "demo-gh-val-1",
+            ak_var: "demo-ak-val-2",
+            "CUSTOM_FLAG": "from-core",
+            "HC_TERMINAL_ID": "t99",
+        }
+        fhc.set_core_env(self.hc, core_env)
         fhc.set_exec_argv(self.hc, True)
 
         probe_cmd = (
-            'for k in R246_CANARY "$1" "$2" HC_TERMINAL_ID CUSTOM_FLAG; do '
+            'for k in R246_CANARY X "$1" "$2" HC_TERMINAL_ID CUSTOM_FLAG; do '
             'eval "v=\\${$k:-absent}"; printf "%s|" "$v"; done; printf "\\n"'
         )
         res = self.t.run_ephemeral(
@@ -1670,17 +1671,53 @@ class HcRunEphemeralTest(HcActCase):
             timeout=5,
         )
         self.assertEqual(res.exit_code, 0)
-        self.assertEqual(res.output, "absent|absent|absent|absent|caller-demo-val|\n")
+        self.assertEqual(res.output, "absent|absent|absent|absent|absent|caller-demo-val|\n")
         rec = fhc.launched(self.hc)[-1]
-        self.assertNotIn("caller-demo-val", "\n".join(rec["argv"]))
-        self.assertNotIn("core-canary-demo-1", "\n".join(rec["argv"]))
+        argv_joined = "\n".join(rec["argv"])
+        for secret_val in ("caller-demo-val", "core-canary-demo-1", "core-single-demo-1", "demo-npm-val-1"):
+            self.assertNotIn(secret_val, argv_joined)
 
         env_res = self.t.run_ephemeral(["env"], cwd=self.tree, env={"CUSTOM_FLAG": "caller-val-2"}, timeout=5)
         self.assertEqual(env_res.exit_code, 0)
         seen_keys = {line.split("=", 1)[0] for line in env_res.output.splitlines() if "=" in line}
         allowed = set(hc_backend._SAFE_CHILD_ENV_KEYS) | {"GIT_TERMINAL_PROMPT", "CUSTOM_FLAG", "SHLVL"}
         self.assertTrue(seen_keys <= allowed, f"unexpected env keys leaked into child: {seen_keys - allowed}")
+        self.assertNotIn("X", seen_keys)
+        self.assertNotIn(sym_var, seen_keys)
         self.assertIn("CUSTOM_FLAG", seen_keys)
+
+        bash_bin = shutil.which("bash")
+        if not bash_bin:
+            note = "本机 PATH 上没有 bash，跳过用 bash 复核 run_ephemeral 清理脚本"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(f"CI 上必须有 bash 以核对清理脚本，不能跳过：{note}")
+            print(f"\ntest_base_terminal_act: {note}", file=sys.stderr)
+            self.skipTest(note)
+
+        env_rec = fhc.launched(self.hc)[-1]
+        for bash_flags in (["--posix"], []):
+            with self.subTest(bash_flags=bash_flags):
+                bash_proc = subprocess.run(
+                    [bash_bin, *bash_flags, *env_rec["argv"][1:]],
+                    cwd=self.tree,
+                    env={**core_env, **env_rec["env"]},
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10,
+                )
+                self.assertEqual(bash_proc.returncode, 0, bash_proc.stderr)
+                bash_lines = bash_proc.stdout.splitlines()
+                bash_keys = {line.split("=", 1)[0] for line in bash_lines if "=" in line}
+                self.assertTrue(
+                    bash_keys <= allowed,
+                    f"unexpected env keys leaked under bash {bash_flags}: {bash_keys - allowed}",
+                )
+                self.assertNotIn("X", bash_keys)
+                self.assertNotIn(sym_var, bash_keys)
+                self.assertIn("CUSTOM_FLAG=caller-val-2", bash_lines)
 
     def test_run_ephemeral_reads_full_history_by_default_and_marks_incomplete_when_truncated(self):
         fhc.set_exec_argv(self.hc, True)

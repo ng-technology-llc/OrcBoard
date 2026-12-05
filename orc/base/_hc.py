@@ -1348,8 +1348,13 @@ def _minimal_child_env(
 
 
 def _build_ephemeral_argv(argv: Sequence[str], keep_keys: Iterable[str]) -> list[str]:
-    """用 POSIX shell 在子进程侧按变量名清掉白名单外的核心继承变量，不把变量值放进 argv。"""
+    """用 POSIX shell（及 awk + env -u 兜底非标识符变量）在子进程侧清理白名单外的核心继承变量，不把变量值放进 argv。"""
     allowed = "|".join(sorted(set(keep_keys)))
+    keep_case = f"{allowed}) ;; " if allowed else ""
+    awk_prog = (
+        'BEGIN{m=split(k,a,"|");for(i=1;i<=m;i++)if(a[i]!="")keep[a[i]]=1;'
+        'for(n in ENVIRON)if(n!=""&&index(n,"=")==0&&!(n in keep))print n}'
+    )
     script = (
         "set -f; "
         "_orc_s=$(export -p); "
@@ -1367,19 +1372,33 @@ def _build_ephemeral_argv(argv: Sequence[str], keep_keys: Iterable[str]) -> list
         "*) _orc_v=$_orc_l ;; "
         "esac; "
         'case "$_orc_v" in '
-        f"{allowed}) ;; "
-        '[A-Za-z_][A-Za-z0-9_]*) unset "$_orc_v" 2>/dev/null || true ;; '
+        f"{keep_case}"
+        '[A-Za-z_]*) unset "$_orc_v" 2>/dev/null || true ;; '
         "esac; "
         "done; "
         'if [ -n "${BASH_VERSION:-}" ]; then '
         'for _orc_l in $(export -fp 2>/dev/null); do '
         'case "$_orc_l" in '
         '"declare -fx "*) _orc_v=${_orc_l#declare -fx }; _orc_v=${_orc_v%%=*}; unset -f "$_orc_v" 2>/dev/null || true ;; '
+        '"export -f "*) _orc_v=${_orc_l#export -f }; _orc_v=${_orc_v%%=*}; unset -f "$_orc_v" 2>/dev/null || true ;; '
         "esac; "
         "done; "
         "fi; "
+        f"_orc_e=$(command awk -v k={shlex.quote(allowed)} {shlex.quote(awk_prog)}) || exit $?; "
+        '_orc_args=""; '
+        "for _orc_v in $_orc_e; do "
+        '_orc_args="$_orc_args\n-u\n$_orc_v"; '
+        "done; "
+        'if [ -n "$_orc_args" ]; then '
+        "_orc_args=${_orc_args#?}; "
+        'set -- $_orc_args -- "$@"; '
         "IFS=$_orc_i; "
-        "unset _orc_s _orc_i _orc_l _orc_v; "
+        "unset _orc_s _orc_i _orc_l _orc_v _orc_e _orc_args; "
+        "set +f; "
+        'exec env "$@"; '
+        "fi; "
+        "IFS=$_orc_i; "
+        "unset _orc_s _orc_i _orc_l _orc_v _orc_e _orc_args; "
         "set +f; "
         'exec "$@"'
     )
