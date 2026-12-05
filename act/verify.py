@@ -16,7 +16,7 @@ import logging
 import os
 import re
 
-from collect.transcript_formats import PARSERS
+from collect.transcript_formats import PARSERS, _strip_hc_tags
 from common.remote_ids import is_remote
 from common.timefmt import _parse_ts
 
@@ -32,10 +32,30 @@ KEYS_ONLY = ("dialog_key",)  # a key press is one digit: nothing in a transcript
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 
 
+def _clean_verify_text(text):
+    """Normalize line endings and strip any injected <hc ...> tags before comparison."""
+    cleaned, _ = _strip_hc_tags(str(text or "").replace("\r\n", "\n").replace("\r", ""))
+    return cleaned.strip()
+
+
+def _record_ts(record, message):
+    attachment = record.get("attachment") if isinstance(record.get("attachment"), dict) else {}
+    raw = record.get("timestamp") or record.get("at") or attachment.get("timestamp") or message.at
+    at = _parse_ts(raw)
+    if at is not None and at > 1e12:
+        at = at / 1000.0
+    return at
+
+
+def _line_key(raw, record):
+    msg = record.get("message") if isinstance(record.get("message"), dict) else {}
+    return str(record.get("uuid") or record.get("id") or msg.get("id") or hashlib.sha1(raw).hexdigest()[:16])
+
+
 def checkable(item):
     """Whether a transcript can prove this message: not a key press, not shorter than MIN_PROOF_CHARS, and not on a
     remote machine, whose transcripts this board cannot read (#2617)."""
-    text = str(item.get("sent_text") or item.get("text") or "").strip()
+    text = _clean_verify_text(item.get("sent_text") or item.get("text") or "")
     return item.get("kind") not in KEYS_ONLY and len(text) >= MIN_PROOF_CHARS and not is_remote(item.get("pane"))
 
 
@@ -83,8 +103,10 @@ def _user_messages(chunk, kind):
         except Exception:
             continue
         for message in messages:
-            at = _parse_ts(record.get("timestamp") or record.get("at") or message.at)
-            yield message.text.strip(), at, str(record.get("uuid") or record.get("id") or hashlib.sha1(raw).hexdigest()[:16])
+            cleaned = _clean_verify_text(message.text)
+            if not cleaned:
+                continue
+            yield cleaned, _record_ts(record, message), _line_key(raw, record)
 
 
 def _whole_lines(data):
@@ -102,7 +124,7 @@ def check_transcript(item, poller=None, claimed=()):
     "next_offset" in the answer is where the next look should start."""
     if not checkable(item):
         return {"proof": None, "reason": "短句或按键，核对不了"}
-    wanted = str(item.get("sent_text") or item.get("text") or "").strip()
+    wanted = _clean_verify_text(item.get("sent_text") or item.get("text") or "")
     since = float(item.get("sending_ts") or item.get("status_ts") or 0)
     mark = item.get("verify") if isinstance(item.get("verify"), dict) else None
     found = _transcript_path(item, poller)

@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import json
 import os
+import queue
 import re
 import shlex
 import threading
@@ -156,12 +157,56 @@ def _parse_hc_error(stderr: str, stdout: str, returncode: int, remote: str | Non
     return _format_hc_error(hc_kind, msg, returncode, remote)
 
 
+class _StreamProcess:
+    """Wrap a long-lived `hc` streaming process without exposing process internals outside `_run`."""
+
+    def __init__(self, proc: Any, *, cmd_label: str, remote: str | None = None) -> None:
+        self._proc = proc
+        self.cmd_label = cmd_label
+        self.remote = remote
+        self.stdout = proc.stdout
+        self.stderr = proc.stderr
+
+    def poll(self) -> int | None:
+        return self._proc.poll()
+
+    def close(self) -> tuple[int | None, str]:
+        err_text = ""
+        try:
+            rc = self._proc.poll()
+            if rc is None:
+                self._proc.terminate()
+                for _ in range(20):
+                    rc = self._proc.poll()
+                    if rc is not None:
+                        break
+                    time.sleep(0.01)
+                if rc is None:
+                    self._proc.kill()
+                    self._proc.wait()
+            if self.stderr is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    err_text = self.stderr.read() or ""
+            rc = self._proc.poll()
+            if rc is None:
+                with contextlib.suppress(OSError, ValueError):
+                    rc = self._proc.wait()
+            return rc, err_text
+        finally:
+            for pipe in (self.stdout, self.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        pipe.close()
+
+
 def _run(
     *args: str,
     timeout: float = 10,
     input_text: str | None = None,
     remote: str | None = None,
-) -> str:
+    stream: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> Any:
     """运行 `hc <args>`；全模块唯一导入与调用进程执行库的地方。"""
     import subprocess
 
@@ -169,8 +214,21 @@ def _run(
         raise terminal.TerminalError("hc command missing", kind="invalid")
     argv = ["hc", *args]
     cmd_label = args[0]
+    run_env = dict(env) if env is not None else None
     try:
         readonly.check_exec(argv)
+        if stream:
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=run_env,
+            )
+            return _StreamProcess(proc, cmd_label=cmd_label, remote=remote)
         out = subprocess.run(
             argv,
             input=input_text,
@@ -179,6 +237,7 @@ def _run(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=run_env,
         )
     except readonly.ReadOnlyRefused as exc:
         raise terminal.TerminalError(str(exc), kind="readonly", remote=remote) from exc
@@ -204,11 +263,18 @@ def _is_readonly() -> bool:
     return bool(getattr(readonly, "ENABLED", False)) or os.environ.get("ORCBOARD_READONLY") == "1"
 
 
-def _rpc_call(method: str, params: dict | None = None, *, timeout: float = 10, machine: str | None = None) -> dict:
+def _rpc_call(
+    method: str,
+    params: dict | None = None,
+    *,
+    timeout: float = 10,
+    machine: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict:
     if _is_readonly():
         raise terminal.TerminalError("readonly: refused hc connect", kind="readonly", remote=machine)
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-    raw = _run("connect", timeout=timeout, input_text=json.dumps(payload) + "\n", remote=machine)
+    raw = _run("connect", timeout=timeout, input_text=json.dumps(payload) + "\n", remote=machine, env=env)
     lines = [line.strip() for line in (raw or "").splitlines() if line.strip()]
     if not lines:
         raise terminal.TerminalError(f"hc {method}: empty response", kind="error", remote=machine)
@@ -1198,6 +1264,916 @@ def close(target: str, *, whole_group: bool = False) -> bool:
     return True
 
 
+def server_ok_readonly() -> bool:
+    """在只读模式下绕过被禁的 `--version`，直接查 `hc server status --json` 判断服务是否在线。"""
+    try:
+        _run("server", "status", "--json")
+    except terminal.TerminalError:
+        return False
+    return True
+
+
 def focus(target: str) -> None:
     _resolve_target(target, allow_remote=True)
     raise terminal.TerminalError("hc does not support focus", kind="unsupported")
+
+
+_SAFE_HC_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "USER",
+    "LOGNAME",
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
+    "HC_SESSION",
+    "HC_SOCKET",
+    "ORCBOARD_FAKE_HC_STATE",
+    "ORCBOARD_FAKE_ROOT",
+    "ORCBOARD_READONLY",
+    "ORC_FAKE_BIN",
+    "PYTHONNOUSERSITE",
+)
+_SAFE_CHILD_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+)
+_EVENT_CLIENT_STATUSES = frozenset({"idle", "working", "done", "blocked", "error", "unknown"})
+
+
+def _minimal_hc_env() -> dict[str, str]:
+    """为 `hc` CLI 构造最小环境：保留寻址/运行时/测试状态键，隔离会话父终端和外部密钥。"""
+    return {k: os.environ[k] for k in _SAFE_HC_ENV_KEYS if k in os.environ and os.environ[k]}
+
+
+def _minimal_child_env(extra_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """为一次性子命令构造最小环境并合并调用方显式传入的键值。"""
+    env = {k: os.environ[k] for k in _SAFE_CHILD_ENV_KEYS if k in os.environ and os.environ[k]}
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    if extra_env:
+        env.update(extra_env)
+    return env
+
+
+def run_ephemeral(
+    argv: Sequence[str],
+    *,
+    cwd: str,
+    env: Mapping[str, str],
+    labels: Mapping[str, str],
+    timeout: float,
+    lines: int,
+    machine: str | None = None,
+) -> terminal.EphemeralResult:
+    """在 `--bg --no-parent`（不带 `--rm`）隔离终端里跑一次性命令，等待结束并读输出，finally 显式 kill+rm。"""
+    if _is_readonly():
+        raise terminal.TerminalError("readonly: refused run_ephemeral", kind="readonly", remote=machine)
+    hc_env = _minimal_hc_env()
+    child_env = _minimal_child_env(env)
+    env_secrets = list(env.values())
+
+    params: dict[str, Any] = {
+        "argv": list(argv),
+        "cwd": cwd,
+        "env": child_env,
+        "labels": dict(labels),
+        "no_parent": True,
+        "no_notify": True,
+        "wait": False,
+        "rm": False,
+    }
+    if machine is not None:
+        params["on"] = machine
+
+    try:
+        started = _rpc_call("terminal.run", params, timeout=max(10.0, timeout + 5.0), env=hc_env)
+    except terminal.TerminalError as exc:
+        raise terminal._redact_error(exc, env_secrets, "<env>") from None
+
+    ref = started.get("address") or started.get("terminal")
+    if not isinstance(ref, str) or not ref:
+        raise terminal.TerminalError("hc terminal.run: missing address", kind="error", remote=machine)
+
+    timed_out = False
+    blocked = False
+    exit_code: int | None = None
+    reason = "exit"
+    output = ""
+    cleaned = True
+    primary_exc: BaseException | None = None
+    cleanup_err: terminal.TerminalError | None = None
+
+    try:
+        deadline = time.monotonic() + timeout
+        waited_once = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if waited_once and remaining <= 0:
+                timed_out = True
+                reason = "timeout"
+                break
+            budget = max(0.0, remaining)
+            wait_res = _rpc_call(
+                "terminal.wait",
+                {"terminal": ref, "timeout": budget},
+                timeout=budget + 10.0,
+                env=hc_env,
+            )
+            waited_once = True
+            w_reason = str(wait_res.get("reason") or "")
+            if wait_res.get("ended") is False:
+                timed_out = True
+                reason = w_reason or "timeout"
+                break
+            if w_reason == "exit" or wait_res.get("exit_code") is not None or wait_res.get("signal") is not None:
+                exit_code = _int_or_none(wait_res.get("exit_code"))
+                reason = "signal" if wait_res.get("signal") is not None and exit_code is None else "exit"
+                break
+            if w_reason == "blocked" or wait_res.get("status") == "blocked":
+                blocked = True
+                reason = "blocked"
+                break
+            raw_get = _run("get", ref, "--json", timeout=max(10.0, remaining + 5.0), env=hc_env)
+            try:
+                raw_term = json.loads(raw_get)
+            except (ValueError, TypeError) as exc:
+                raise terminal.TerminalError(f"hc get {ref}: {exc}", kind="error", remote=machine) from exc
+            if not isinstance(raw_term, dict):
+                raise terminal.TerminalError(f"hc get {ref}: expected dict", kind="error", remote=machine)
+            if raw_term.get("state") == "finished":
+                exit_code = _int_or_none(raw_term.get("exit_code"))
+                reason = str(raw_term.get("reason") or "exit")
+                break
+            if _agent_status_of(raw_term) == "blocked":
+                blocked = True
+                reason = "blocked"
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                reason = "timeout"
+                break
+            time.sleep(min(_POLL_INTERVAL, remaining))
+
+        read_timeout = REMOTE_READ_TIMEOUT if machine else 10.0
+        raw_read = _run("read", ref, "--lines", str(lines), "--json", timeout=read_timeout, env=hc_env)
+        try:
+            payload = json.loads(raw_read)
+            raw_text = payload.get("text") if isinstance(payload, dict) else None
+            if not isinstance(raw_text, str):
+                raise TypeError("missing text string")
+        except (ValueError, TypeError) as exc:
+            raise terminal.TerminalError(f"hc read {ref}: {exc}", kind="error", remote=machine) from exc
+        output = _strip_ansi(raw_text)
+    except BaseException as exc:
+        primary_exc = exc
+        raise
+    finally:
+        try:
+            try:
+                _run("kill", ref, "--json", timeout=10, env=hc_env)
+            except terminal.TerminalError as exc:
+                if exc.kind != "gone":
+                    cleaned = False
+                    if cleanup_err is None:
+                        cleanup_err = exc
+        finally:
+            try:
+                _run("rm", ref, "--json", timeout=10, env=hc_env)
+            except terminal.TerminalError as exc:
+                if exc.kind != "gone":
+                    cleaned = False
+                    if cleanup_err is None:
+                        cleanup_err = exc
+
+    if primary_exc is None and cleanup_err is not None:
+        raise terminal._redact_error(cleanup_err, env_secrets, "<env>") from None
+
+    return terminal.EphemeralResult(
+        output=output,
+        exit_code=exit_code,
+        reason=reason,
+        timed_out=timed_out,
+        blocked=blocked,
+        ref=ref,
+        cleaned=cleaned,
+    )
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _extract_ts_ms(mapping: Mapping[str, Any]) -> int | None:
+    for key in ("changed_at_ms", "status_ms", "finished_ms", "updated_ms", "created_ms", "at_ms", "ts_ms"):
+        val = mapping.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+        if isinstance(val, float):
+            return int(val)
+    return None
+
+
+def _norm_status_value(raw: object) -> str | None:
+    if isinstance(raw, dict):
+        raw = raw.get("state")
+    if isinstance(raw, str) and raw in _EVENT_CLIENT_STATUSES:
+        return raw
+    if isinstance(raw, str) and raw:
+        return "unknown"
+    return None
+
+
+def _resolve_event_term_meta(
+    ref: str,
+    data: Mapping[str, Any],
+    term_cache: dict[str, dict[str, Any]],
+) -> tuple[dict[str, str], str | None, str | None]:
+    cached = term_cache.get(ref) or {}
+    raw_labels = data.get("labels")
+    labels = dict(cached.get("labels") or {})
+    if isinstance(raw_labels, Mapping):
+        for k, v in raw_labels.items():
+            if not isinstance(k, str):
+                continue
+            if v is None or v == "":
+                labels.pop(k, None)
+            else:
+                labels[k] = str(v)
+
+    project = labels.get("orc.project") or data.get("project") or cached.get("project")
+    if not isinstance(project, str) or not project.strip():
+        cwd = data.get("cwd") or cached.get("cwd")
+        if labels or (isinstance(cwd, str) and cwd):
+            project = _project_for_term({"labels": labels, "cwd": cwd if isinstance(cwd, str) else ""})
+        else:
+            project = None
+    name = (
+        data.get("name")
+        or labels.get("orc.agent")
+        or cached.get("name")
+        or labels.get("orc.tab_label")
+    )
+    if not isinstance(name, str) or not name:
+        title = data.get("title") or cached.get("title")
+        name = _strip_ansi(title) if isinstance(title, str) and title else None
+    return labels, project if isinstance(project, str) and project else None, name if isinstance(name, str) and name else None
+
+
+def _make_event(
+    *,
+    ev_type: str,
+    ref: str,
+    seq: int | None,
+    status: str | None = None,
+    turn: int | None = None,
+    state: str | None = None,
+    exit_code: int | None = None,
+    reason: str | None = None,
+    changed_at_ms: int | None = None,
+    project: str | None = None,
+    name: str | None = None,
+    labels: Mapping[str, str] = (),
+    data: Mapping[str, object] = (),
+) -> terminal.TerminalEvent:
+    changed_at = round(changed_at_ms / 1000.0, 3) if changed_at_ms is not None else None
+    return terminal.TerminalEvent(
+        type=ev_type,
+        ref=ref,
+        seq=seq,
+        status=status,
+        turn=turn,
+        state=state,
+        exit_code=exit_code,
+        reason=reason,
+        changed_at_ms=changed_at_ms,
+        changed_at=changed_at,
+        project=project,
+        name=name,
+        labels=dict(labels),
+        data=dict(data),
+    )
+
+
+def _snapshot_entry_from_raw(raw: Mapping[str, Any], term_cache: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+    ref = str(raw.get("address") or raw.get("terminal") or "")
+    labels, project, name = _resolve_event_term_meta(ref, raw, {})
+    status = _norm_status_value(raw.get("status"))
+    state = raw.get("state") if isinstance(raw.get("state"), str) else ("live" if raw else None)
+    turn = _int_or_none(raw.get("turn"))
+    changed_ms = _extract_ts_ms(raw)
+    entry = {
+        "ref": ref,
+        "labels": labels,
+        "project": project,
+        "name": name,
+        "cwd": raw.get("cwd") if isinstance(raw.get("cwd"), str) else None,
+        "title": raw.get("title") if isinstance(raw.get("title"), str) else None,
+        "status": status,
+        "state": state,
+        "turn": turn,
+        "exit_code": _int_or_none(raw.get("exit_code")),
+        "reason": raw.get("reason") if isinstance(raw.get("reason"), str) else None,
+        "status_ms": changed_ms,
+    }
+    if ref:
+        term_cache[ref] = entry
+    return ref, entry
+
+
+def _reconcile_snapshot(
+    old_cache: dict[str, dict[str, Any]],
+    new_raw_terminals: Sequence[Mapping[str, Any]],
+    *,
+    seq: int | None,
+) -> tuple[dict[str, dict[str, Any]], list[terminal.TerminalEvent]]:
+    new_cache: dict[str, dict[str, Any]] = {}
+    emitted: list[terminal.TerminalEvent] = []
+    for raw in new_raw_terminals:
+        if not isinstance(raw, Mapping):
+            continue
+        ref, cur = _snapshot_entry_from_raw(raw, new_cache)
+        if not ref:
+            continue
+        prev = old_cache.get(ref)
+        if prev is None:
+            emitted.append(
+                _make_event(
+                    ev_type="created",
+                    ref=ref,
+                    seq=seq,
+                    status=cur["status"],
+                    turn=cur["turn"],
+                    state=cur["state"],
+                    changed_at_ms=cur["status_ms"],
+                    project=cur["project"],
+                    name=cur["name"],
+                    labels=cur["labels"],
+                    data=dict(raw),
+                )
+            )
+            if cur["state"] == "finished":
+                emitted.append(
+                    _make_event(
+                        ev_type="exit",
+                        ref=ref,
+                        seq=seq,
+                        state="finished",
+                        exit_code=cur["exit_code"],
+                        reason=cur["reason"] or "exited",
+                        changed_at_ms=cur["status_ms"],
+                        project=cur["project"],
+                        name=cur["name"],
+                        labels=cur["labels"],
+                        data=dict(raw),
+                    )
+                )
+            elif cur["status"] == "blocked":
+                emitted.append(
+                    _make_event(
+                        ev_type="blocked",
+                        ref=ref,
+                        seq=seq,
+                        status="blocked",
+                        turn=cur["turn"],
+                        state="blocked",
+                        reason=cur["reason"],
+                        changed_at_ms=cur["status_ms"],
+                        project=cur["project"],
+                        name=cur["name"],
+                        labels=cur["labels"],
+                        data=dict(raw),
+                    )
+                )
+            continue
+
+        if cur["labels"] != prev.get("labels"):
+            emitted.append(
+                _make_event(
+                    ev_type="labels",
+                    ref=ref,
+                    seq=seq,
+                    status=cur["status"],
+                    turn=cur["turn"],
+                    state=cur["state"],
+                    changed_at_ms=cur["status_ms"],
+                    project=cur["project"],
+                    name=cur["name"],
+                    labels=cur["labels"],
+                    data={"labels": cur["labels"]},
+                )
+            )
+        if prev.get("state") != "finished" and cur["state"] == "finished":
+            emitted.append(
+                _make_event(
+                    ev_type="exit",
+                    ref=ref,
+                    seq=seq,
+                    state="finished",
+                    exit_code=cur["exit_code"],
+                    reason=cur["reason"] or "exited",
+                    changed_at_ms=cur["status_ms"],
+                    project=cur["project"],
+                    name=cur["name"],
+                    labels=cur["labels"],
+                    data=dict(raw),
+                )
+            )
+        elif cur["status"] != prev.get("status") and cur["status"] is not None:
+            is_blocked = cur["status"] == "blocked"
+            emitted.append(
+                _make_event(
+                    ev_type="blocked" if is_blocked else "status",
+                    ref=ref,
+                    seq=seq,
+                    status=cur["status"],
+                    turn=cur["turn"],
+                    state="blocked" if is_blocked else cur["status"],
+                    reason=cur["reason"] if is_blocked else None,
+                    changed_at_ms=cur["status_ms"],
+                    project=cur["project"],
+                    name=cur["name"],
+                    labels=cur["labels"],
+                    data=dict(raw),
+                )
+            )
+        if cur["turn"] is not None and prev.get("turn") is not None and cur["turn"] > prev["turn"]:
+            emitted.append(
+                _make_event(
+                    ev_type="turn",
+                    ref=ref,
+                    seq=seq,
+                    status=cur["status"],
+                    turn=cur["turn"],
+                    state=cur["status"] or cur["state"],
+                    changed_at_ms=cur["status_ms"],
+                    project=cur["project"],
+                    name=cur["name"],
+                    labels=cur["labels"],
+                    data={"turn": cur["turn"], "state": cur["status"]},
+                )
+            )
+
+    for ref, prev in old_cache.items():
+        if ref not in new_cache and prev.get("state") != "removed":
+            emitted.append(
+                _make_event(
+                    ev_type="removed",
+                    ref=ref,
+                    seq=seq,
+                    state="removed",
+                    reason="removed",
+                    changed_at_ms=_now_ms(),
+                    project=prev.get("project"),
+                    name=prev.get("name"),
+                    labels=prev.get("labels") or {},
+                    data={},
+                )
+            )
+    return new_cache, emitted
+
+
+def _normalize_event_params(
+    params: Mapping[str, Any],
+    term_cache: dict[str, dict[str, Any]],
+) -> terminal.TerminalEvent | None:
+    ref = str(params.get("terminal") or "")
+    raw_type = str(params.get("type") or "")
+    if not ref or not raw_type:
+        return None
+    seq = _int_or_none(params.get("seq"))
+    raw_data = params.get("data")
+    data: dict[str, Any] = dict(raw_data) if isinstance(raw_data, Mapping) else {}
+    cached = term_cache.setdefault(ref, {"ref": ref, "labels": {}})
+
+    labels, project, name = _resolve_event_term_meta(ref, data, term_cache)
+    cached["labels"] = labels
+    cached["project"] = project
+    cached["name"] = name
+    if isinstance(data.get("cwd"), str):
+        cached["cwd"] = data["cwd"]
+    if isinstance(data.get("title"), str):
+        cached["title"] = data["title"]
+
+    ts_ms = _extract_ts_ms(data)
+    fallback_ms = ts_ms if ts_ms is not None else cached.get("status_ms")
+    if fallback_ms is None:
+        fallback_ms = _now_ms()
+
+    if raw_type in ("finished", "exit"):
+        exit_code = _int_or_none(data.get("exit_code"))
+        reason = data.get("reason")
+        if not isinstance(reason, str) or not reason:
+            reason = "signal" if data.get("signal") is not None and exit_code is None else "exited"
+        cached["state"] = "finished"
+        cached["status"] = None
+        cached["exit_code"] = exit_code
+        cached["reason"] = reason
+        cached["status_ms"] = fallback_ms
+        return _make_event(
+            ev_type="exit",
+            ref=ref,
+            seq=seq,
+            state="finished",
+            exit_code=exit_code,
+            reason=reason,
+            changed_at_ms=fallback_ms,
+            project=project,
+            name=name,
+            labels=labels,
+            data=data,
+        )
+
+    if raw_type == "removed":
+        term_cache.pop(ref, None)
+        return _make_event(
+            ev_type="removed",
+            ref=ref,
+            seq=seq,
+            state="removed",
+            reason=str(data.get("reason") or "removed"),
+            changed_at_ms=fallback_ms,
+            project=project,
+            name=name,
+            labels=labels,
+            data=data,
+        )
+
+    if raw_type == "blocked":
+        reason = data.get("reason") if isinstance(data.get("reason"), str) else None
+        cached["status"] = "blocked"
+        cached["state"] = "blocked"
+        cached["reason"] = reason
+        cached["status_ms"] = fallback_ms
+        return _make_event(
+            ev_type="blocked",
+            ref=ref,
+            seq=seq,
+            status="blocked",
+            turn=cached.get("turn"),
+            state="blocked",
+            reason=reason,
+            changed_at_ms=fallback_ms,
+            project=project,
+            name=name,
+            labels=labels,
+            data=data,
+        )
+
+    if raw_type == "status":
+        status = _norm_status_value(data.get("status"))
+        status_obj = data.get("status") if isinstance(data.get("status"), Mapping) else {}
+        reason = status_obj.get("reason") if isinstance(status_obj.get("reason"), str) else (
+            data.get("reason") if isinstance(data.get("reason"), str) else None
+        )
+        norm_type = "blocked" if status == "blocked" else "status"
+        cached["status"] = status
+        cached["state"] = status or cached.get("state")
+        cached["reason"] = reason
+        cached["status_ms"] = fallback_ms
+        return _make_event(
+            ev_type=norm_type,
+            ref=ref,
+            seq=seq,
+            status=status,
+            turn=cached.get("turn"),
+            state=status,
+            reason=reason,
+            changed_at_ms=fallback_ms,
+            project=project,
+            name=name,
+            labels=labels,
+            data=data,
+        )
+
+    if raw_type == "turn":
+        turn_val = _int_or_none(data.get("turn"))
+        turn_status = _norm_status_value(data.get("state"))
+        if turn_status is None:
+            turn_status = cached.get("status")
+        cached["turn"] = turn_val
+        if turn_status is not None:
+            cached["status"] = turn_status
+        cached["state"] = turn_status or cached.get("state")
+        cached["status_ms"] = fallback_ms
+        return _make_event(
+            ev_type="turn",
+            ref=ref,
+            seq=seq,
+            status=turn_status,
+            turn=turn_val,
+            state=turn_status or cached.get("state"),
+            changed_at_ms=fallback_ms,
+            project=project,
+            name=name,
+            labels=labels,
+            data=data,
+        )
+
+    if raw_type == "created":
+        status = _norm_status_value(data.get("status"))
+        turn_val = _int_or_none(data.get("turn"))
+        t_state = data.get("state") if isinstance(data.get("state"), str) else "live"
+        cached["status"] = status
+        cached["turn"] = turn_val
+        cached["state"] = t_state
+        cached["status_ms"] = fallback_ms
+        return _make_event(
+            ev_type="created",
+            ref=ref,
+            seq=seq,
+            status=status,
+            turn=turn_val,
+            state=t_state,
+            changed_at_ms=fallback_ms,
+            project=project,
+            name=name,
+            labels=labels,
+            data=data,
+        )
+
+    t_state = data.get("state") if isinstance(data.get("state"), str) else (
+        raw_type if raw_type in ("lost", "restarted") else cached.get("state")
+    )
+    if t_state is not None:
+        cached["state"] = t_state
+    return _make_event(
+        ev_type=raw_type,
+        ref=ref,
+        seq=seq,
+        status=cached.get("status"),
+        turn=cached.get("turn"),
+        state=t_state,
+        changed_at_ms=fallback_ms,
+        project=project,
+        name=name,
+        labels=labels,
+        data=data,
+    )
+
+
+def _event_matches(
+    ev: terminal.TerminalEvent,
+    *,
+    statuses: tuple[str, ...] | None,
+    states: tuple[str, ...] | None,
+    types: tuple[str, ...] | None,
+    projects_filter: tuple[str, ...] | None,
+    names: tuple[str, ...] | None,
+) -> bool:
+    if types is not None and ev.type not in types:
+        return False
+    if statuses is not None and ev.status not in statuses:
+        return False
+    if states is not None and ev.state not in states:
+        return False
+    if projects_filter is not None and ev.project not in projects_filter:
+        return False
+    if names is not None and ev.name not in names:
+        return False
+    return True
+
+
+def _build_events_cli_args(
+    *,
+    label_pairs: Sequence[str],
+    terminal_target: str | None,
+    children_of: str | None,
+    docs: Sequence[str],
+) -> list[str]:
+    """仅拼接 `hc events` 真正支持的 CLI 参数（--json / --terminal / --children-of / --label / --doc）。"""
+    args = ["events", "--json"]
+    if terminal_target is not None:
+        args.extend(["--terminal", terminal_target])
+    if children_of is not None:
+        args.extend(["--children-of", children_of])
+    for pair in label_pairs:
+        args.extend(["--label", pair])
+    for doc_name in docs:
+        args.extend(["--doc", doc_name])
+    return args
+
+
+def _read_lines_queued(
+    proc: _StreamProcess,
+    *,
+    deadline: float | None,
+):
+    q: queue.Queue[str | None] = queue.Queue()
+
+    def _pump() -> None:
+        try:
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    q.put(raw_line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            q.put(None)
+
+    worker = threading.Thread(target=_pump, name="hc-events-reader", daemon=True)
+    worker.start()
+    while True:
+        wait_for: float | None = None
+        if deadline is not None:
+            wait_for = deadline - time.monotonic()
+            if wait_for <= 0:
+                return
+        try:
+            line = q.get(timeout=wait_for)
+        except queue.Empty:
+            return
+        if line is None:
+            return
+        yield line
+
+
+def _fetch_ls_snapshot(label_pairs: Sequence[str], terminal_target: str | None) -> list[dict[str, Any]]:
+    args = ["ls", "--all", "--json"]
+    for pair in label_pairs:
+        args.extend(["--label", pair])
+    raw = _run(*args, timeout=10)
+    try:
+        parsed = json.loads(raw)
+        rows = parsed.get("terminals")
+        if not isinstance(rows, list):
+            return []
+    except (ValueError, TypeError):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if terminal_target is not None and row.get("address") != terminal_target and row.get("name") != terminal_target:
+            continue
+        out.append(row)
+    return out
+
+
+def events(
+    *,
+    label_pairs: Sequence[str] = (),
+    terminal_target: str | None = None,
+    children_of: str | None = None,
+    docs: Sequence[str] = (),
+    statuses: tuple[str, ...] | None = None,
+    states: tuple[str, ...] | None = None,
+    types: tuple[str, ...] | None = None,
+    projects_filter: tuple[str, ...] | None = None,
+    names: tuple[str, ...] | None = None,
+    reconnect: bool = True,
+    max_reconnects: int = 3,
+    reconnect_delay: float = 0.05,
+    timeout: float | None = None,
+):
+    """包装 `hc events --json`：客户端过滤状态/类型/项目，支持断流重连与快照对齐。"""
+    resolved_terminal: str | None = None
+    if terminal_target is not None:
+        _, _, resolved_terminal = _resolve_target(terminal_target, allow_remote=True)
+    resolved_children: str | None = None
+    if children_of is not None:
+        _, _, resolved_children = _resolve_target(children_of, allow_remote=True)
+
+    cli_args = _build_events_cli_args(
+        label_pairs=label_pairs,
+        terminal_target=resolved_terminal,
+        children_of=resolved_children,
+        docs=docs,
+    )
+    deadline = (time.monotonic() + timeout) if timeout is not None else None
+    term_cache: dict[str, dict[str, Any]] = {}
+    has_initialized = False
+    reconnects_used = 0
+    last_seq: int | None = None
+
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            return
+        proc = _run(*cli_args, stream=True)
+        timed_out_exit = False
+        saw_subscribe = False
+        rc: int | None = None
+        err_text = ""
+        try:
+            for raw_line in _read_lines_queued(proc, deadline=deadline):
+                text = raw_line.strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except (ValueError, TypeError) as exc:
+                    raise terminal.TerminalError(f"hc events: {exc}", kind="error") from exc
+                if not isinstance(msg, dict):
+                    continue
+
+                if "error" in msg and isinstance(msg["error"], dict):
+                    err = msg["error"]
+                    data = err.get("data") if isinstance(err.get("data"), dict) else {}
+                    hc_kind = data.get("kind") if isinstance(data.get("kind"), str) else None
+                    kind, fmt_msg, code = _format_hc_error(
+                        hc_kind, str(err.get("message") or hc_kind or "hc events failed"), 1, None
+                    )
+                    raise terminal.TerminalError(fmt_msg, kind=kind, code=code)
+
+                if not saw_subscribe and "terminals" in msg and "method" not in msg:
+                    saw_subscribe = True
+                    snap_seq = _int_or_none(msg.get("seq"))
+                    if snap_seq is not None:
+                        last_seq = snap_seq
+                    raw_terms = msg.get("terminals")
+                    term_list = raw_terms if isinstance(raw_terms, list) else []
+                    if not has_initialized:
+                        has_initialized = True
+                        for raw_term in term_list:
+                            if isinstance(raw_term, Mapping):
+                                _snapshot_entry_from_raw(raw_term, term_cache)
+                    else:
+                        new_cache, reconciled = _reconcile_snapshot(term_cache, term_list, seq=snap_seq)
+                        term_cache = new_cache
+                        for ev in reconciled:
+                            if _event_matches(
+                                ev,
+                                statuses=statuses,
+                                states=states,
+                                types=types,
+                                projects_filter=projects_filter,
+                                names=names,
+                            ):
+                                yield ev
+                    continue
+
+                method = msg.get("method")
+                params = msg.get("params") if isinstance(msg.get("params"), Mapping) else {}
+                p_seq = _int_or_none(params.get("seq"))
+                if p_seq is not None:
+                    last_seq = p_seq
+                if method == "heartbeat":
+                    continue
+                if method == "missed":
+                    latest_rows = _fetch_ls_snapshot(label_pairs, resolved_terminal)
+                    new_cache, reconciled = _reconcile_snapshot(term_cache, latest_rows, seq=p_seq or last_seq)
+                    term_cache = new_cache
+                    for ev in reconciled:
+                        if _event_matches(
+                            ev,
+                            statuses=statuses,
+                            states=states,
+                            types=types,
+                            projects_filter=projects_filter,
+                            names=names,
+                        ):
+                            yield ev
+                    continue
+                if method == "event":
+                    ev = _normalize_event_params(params, term_cache)
+                    if ev is not None and _event_matches(
+                        ev,
+                        statuses=statuses,
+                        states=states,
+                        types=types,
+                        projects_filter=projects_filter,
+                        names=names,
+                    ):
+                        yield ev
+
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out_exit = True
+        finally:
+            rc, err_text = proc.close()
+
+        if timed_out_exit:
+            return
+
+        if rc == 0 and saw_subscribe:
+            return
+
+        kind, msg_txt, code = _parse_hc_error(err_text, "", rc if rc is not None else 1, None)
+        if kind in ("missing", "invalid", "readonly"):
+            raise terminal.TerminalError(msg_txt, kind=kind, code=code)
+        if not saw_subscribe and not has_initialized:
+            raise terminal.TerminalError(msg_txt, kind=kind, code=code)
+        if not reconnect or reconnects_used >= max_reconnects:
+            if rc not in (0, None):
+                raise terminal.TerminalError(msg_txt, kind=kind, code=code)
+            return
+        reconnects_used += 1
+        if reconnect_delay > 0:
+            sleep_for = reconnect_delay
+            if deadline is not None:
+                sleep_for = min(sleep_for, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0:
+                time.sleep(sleep_for)

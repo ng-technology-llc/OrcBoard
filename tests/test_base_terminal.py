@@ -75,6 +75,23 @@ FIELDS = {
     "ProcInfo": ("shell_pid", "foreground"),
     "Health": ("version", "server_ok", "detail"),
     "Ended": ("ref", "exit_code", "reason"),
+    "TerminalEvent": (
+        "type",
+        "ref",
+        "seq",
+        "status",
+        "turn",
+        "state",
+        "exit_code",
+        "reason",
+        "changed_at_ms",
+        "changed_at",
+        "project",
+        "name",
+        "labels",
+        "data",
+    ),
+    "EphemeralResult": ("output", "exit_code", "reason", "timed_out", "blocked", "ref", "cleaned"),
 }
 
 # 只读白名单：只多放行 `herdr pane read`（本机和 --machine），别的照旧。
@@ -597,6 +614,51 @@ class ReadonlyInstanceTest(TerminalCase):
             health = self.terminal.health()
         self.assertEqual(health, self.terminal.Health(version=None, server_ok=False, detail="readonly"))
 
+    def test_readonly_instance_allows_hc_events_without_writing(self):
+        hc_state = self.tmp / "hc" / "state.json"
+        fhc.init_state(hc_state)
+        fhc.install_fake_hc(hc_state)
+        fhc.add_terminal(
+            hc_state,
+            ALPHA,
+            tid="t1b",
+            name="orc-ro1",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "alpha", "orc.kind": "claude"},
+        )
+        fhc.set_status(hc_state, "t1b", "working")
+        fhc.set_status(hc_state, "t1b", "done")
+
+        self.assertTrue(readonly.is_allowed(["hc", "events", "--json", "--label", "orc.managed=1"]))
+        for blocked in (
+            ["hc", "connect"],
+            ["hc", "run", "--bg", "--no-parent", "--", "true"],
+            ["hc", "send", "t1b", "hi"],
+            ["hc", "kill", "t1b"],
+            ["hc", "rm", "t1b"],
+        ):
+            self.assertFalse(readonly.is_allowed(blocked), blocked)
+
+        before_records = list(fhc.load(hc_state)["records"])
+        with self.env(**run.fake_env()), mock.patch.object(readonly, "ENABLED", True), \
+                mock.patch.dict(readonly._last_refused, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch("orc.base._hc._rpc_call", side_effect=AssertionError("readonly events must not call hc connect")):
+                evs = list(self.terminal.events(label="orc.managed=1"))
+            for blocked_call in (
+                lambda: self.terminal.send("t1b", "blocked"),
+                lambda: self.terminal.run_ephemeral(["echo", "hi"], cwd=ALPHA),
+                lambda: self.hc_backend.close("t1b"),
+            ):
+                err = self.error("readonly", blocked_call)
+                self.assertEqual(err.kind, "readonly")
+        self.assertEqual([(e.type, e.ref, e.status) for e in evs[:2]], [("status", "t1b", "working"), ("status", "t1b", "done")])
+        self.assertEqual(evs[2].type, "turn")
+        self.assertEqual(evs[2].turn, 1)
+        after_records = [r for r in fhc.load(hc_state)["records"] if r["action"] != "events"]
+        self.assertEqual(after_records, [r for r in before_records if r["action"] != "events"])
+
 
 class ReadonlyWhitelistTest(unittest.TestCase):
     """白名单本身，不经口子。"""
@@ -618,10 +680,34 @@ class ReadonlyWhitelistTest(unittest.TestCase):
 # ---------------------------------------------------------------------------------------- 事件
 
 
-class EventsTest(ModuleCase):
-    def test_events_is_unsupported_in_this_batch(self):
+class EventsTest(TerminalCase):
+    def test_events_keeps_herdr_world_unsupported(self):
         self.error("unsupported", self.terminal.events)
         self.error("unsupported", self.terminal.events, project="alpha")
+        self.error("unsupported", self.terminal.events, terminal=CLAUDE)
+        self.error("unsupported", self.terminal.events, children_of=CLAUDE)
+
+    def test_events_dual_world_routes_hc_and_keeps_herdr_explicit_unsupported(self):
+        hc_state = self.tmp / "hc" / "state.json"
+        fhc.init_state(hc_state)
+        fhc.install_fake_hc(hc_state)
+        fhc.add_terminal(
+            hc_state,
+            GAMMA,
+            tid="t1b",
+            name="orc-c1",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "gamma"},
+        )
+        fhc.set_status(hc_state, "t1b", "working")
+        with self.env(**run.fake_env()):
+            self.error("unsupported", self.terminal.events, terminal=CLAUDE)
+            self.error("unsupported", self.terminal.events, project="alpha")
+            with self.env(HERDR_PANE_ID=CLAUDE):
+                self.error("unsupported", self.terminal.events)
+            got = list(self.terminal.events(label="orc.managed=1"))
+        self.assertEqual([(e.type, e.ref, e.status, e.project) for e in got], [("status", "t1b", "working", "gamma")])
 
 
 # ---------------------------------------------------------------------------------------- 给看板过渡用的两个

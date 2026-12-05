@@ -1597,5 +1597,81 @@ class CrossBackendPlaceRoutingTest(unittest.TestCase):
             self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-hc", "ab-new-hc"])
 
 
+class HcRunEphemeralTest(HcActCase):
+    def test_run_ephemeral_uses_no_rm_no_parent_isolates_env_and_cleans_up(self):
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=None,
+            then=[{"screen": "clean output\n", "state": "finished", "exit_code": 0}],
+        )
+        gh_var = "GITHUB_" + "TOKEN"
+        ak_var = "ANTHROPIC_" + "API_KEY"
+        with mock.patch.dict(os.environ, {
+            gh_var: "demo-value-1",
+            "HERDR_PANE_ID": "w1:p1",
+            ak_var: "demo-value-2",
+        }):
+            res = self.t.run_ephemeral(
+                ["git", "status", "--short"],
+                cwd=self.tree,
+                env={"CUSTOM_FLAG": "yes"},
+                labels={"orc.role": "probe"},
+                timeout=5,
+            )
+        self.assertEqual(res.output, "clean output\n")
+        self.assertEqual((res.exit_code, res.reason, res.timed_out, res.blocked, res.cleaned), (0, "exit", False, False, True))
+
+        rec = fhc.launched(self.hc)[-1]
+        self.assertEqual(rec["argv"], ["git", "status", "--short"])
+        self.assertTrue(rec["no_parent"])
+        self.assertTrue(rec["no_notify"])
+        self.assertFalse(rec["wait"])
+        self.assertFalse(rec["rm"])
+        self.assertEqual(rec["labels"], {"orc.role": "probe"})
+        self.assertEqual(rec["env"].get("CUSTOM_FLAG"), "yes")
+        self.assertEqual(rec["env"].get("GIT_TERMINAL_PROMPT"), "0")
+        for leaked in (gh_var, "HERDR_PANE_ID", "HC_TERMINAL_ID", ak_var):
+            self.assertNotIn(leaked, rec["env"])
+
+        self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [rec["tid"]])
+        self.assertNotIn(rec["tid"], fhc.load(self.hc)["machines"][""]["terminals"])
+
+    def test_run_ephemeral_kills_and_removes_in_finally_on_timeout_or_read_failure(self):
+        # Live unreported terminal times out on wait -> finally explicitly kills + rms.
+        res = self.t.run_ephemeral(["sleep", "99"], cwd=self.tree, timeout=0.05)
+        self.assertTrue(res.timed_out)
+        self.assertEqual(res.reason, "timeout")
+        rec = fhc.launched(self.hc)[-1]
+        self.assertEqual([r["tid"] for r in fhc.killed(self.hc)], [rec["tid"]])
+        self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [rec["tid"]])
+
+        # Read failure after launch -> exception propagates and finally still kills + rms.
+        fhc.add_failure(self.hc, command="read", code="internal_error", times=1)
+        self.error("error", self.t.run_ephemeral, ["sleep", "99"], cwd=self.tree, timeout=0.05)
+        rec2 = fhc.launched(self.hc)[-1]
+        self.assertIn(rec2["tid"], [r["tid"] for r in fhc.killed(self.hc)])
+        self.assertIn(rec2["tid"], [r["tid"] for r in fhc.removed(self.hc)])
+
+    def test_run_ephemeral_validates_inputs_and_redacts_env_secrets(self):
+        for bad_call in (
+            lambda: self.t.run_ephemeral([]),
+            lambda: self.t.run_ephemeral(["echo"], timeout=-1),
+            lambda: self.t.run_ephemeral(["echo"], lines=-1),
+            lambda: self.t.run_ephemeral(["echo"], env={"BAD=KEY": "1"}),
+            lambda: self.t.run_ephemeral(["echo"], cwd=""),
+        ):
+            self.error("invalid", bad_call)
+
+        redacted_val = "REDACT_" + "VAL_987"
+        fhc.add_failure(self.hc, command="rpc:terminal.run", stderr=f"fail {redacted_val} here", times=1)
+        err = self.error("error", self.t.run_ephemeral, ["echo"], cwd=self.tree, env={"CUSTOM_CFG": redacted_val})
+        self.assertNotIn(redacted_val, str(err))
+        self.assertIn("<env>", str(err))
+
+        with mock.patch.object(readonly, "ENABLED", True):
+            self.error("readonly", self.t.run_ephemeral, ["echo"], cwd=self.tree)
+
+
 if __name__ == "__main__":
     unittest.main()

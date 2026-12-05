@@ -941,5 +941,33 @@ class CommentPagesTest(CacheCase):
         self.assertEqual(self.http(), [200, 200, 403], "第三页撞限额：照抛，不拿前两页的 200 条充数")
 
 
+class ConditionalChangesTest(CacheCase):
+    NEEDS = ("rest_get", "conditional_get", "recent_changes")
+
+    def test_recent_changes_returns_issues_pulls_labels_and_uses_zero_quota_on_304(self):
+        fg.add_issue(self.state, 21, title="bug report", state="OPEN", labels=("bug", "p1"))
+        fg.add_pr(self.state, 22, title="feat pr", state="OPEN", head_ref="feat", head_sha=HEAD)
+
+        first = self.github.recent_changes(repo=REPO, state="all")
+        self.assertEqual((first.status, first.not_modified, first.from_cache), (200, False, False))
+        self.assertTrue(first.etag)
+        items_by_num = {item["number"]: item for item in first.items}
+        self.assertEqual((items_by_num[21]["kind"], items_by_num[22]["kind"]), ("issue", "pull"))
+        self.assertTrue({"bug", "p1"} <= set(first.labels))
+        self.assertEqual(fg.spent(self.state, "core"), 1)
+
+        second = self.github.recent_changes(repo=REPO, state="all")
+        self.assertEqual((second.status, second.not_modified, second.from_cache), (304, True, True))
+        self.assertEqual(second.etag, first.etag)
+        self.assertEqual(second.body, first.body)
+        self.assertEqual(second.items, first.items)
+        self.assertEqual(fg.spent(self.state, "core"), 1, "HTTP 304 零 REST 配额消耗且保留全部缓存字段")
+
+        only_pulls = self.github.recent_changes(repo=REPO, state="all", kind="pulls")
+        self.assertEqual([item["number"] for item in only_pulls.items], [22, 8])
+        self.assertTrue(only_pulls.not_modified)
+        self.assertEqual(fg.spent(self.state, "core"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

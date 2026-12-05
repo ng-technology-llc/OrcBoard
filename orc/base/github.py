@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import readonly
 
@@ -258,6 +259,34 @@ class Response:
     from_cache: bool
 
 
+@dataclass(frozen=True)
+class ConditionalResult:
+    """条件查询的结构化结果：明确给出是否未变更（304）、ETag 与条目列表。"""
+
+    status: int
+    not_modified: bool
+    from_cache: bool
+    etag: str | None
+    body: str
+    data: object
+    items: tuple[dict[str, Any], ...]
+
+    @property
+    def labels(self) -> tuple[str, ...]:
+        seen: list[str] = []
+        for item in self.items:
+            names = item.get("label_names")
+            if isinstance(names, (tuple, list)):
+                for name in names:
+                    if isinstance(name, str) and name not in seen:
+                        seen.append(name)
+            elif item.get("kind") == "label" and isinstance(item.get("name"), str):
+                name = item["name"]
+                if name and name not in seen:
+                    seen.append(name)
+        return tuple(seen)
+
+
 def cache_dir() -> Path:
     """返回当前家目录下的 GitHub REST 缓存目录，不存在时以 700 权限创建。"""
     directory = Path.home() / ".cache" / "orcboard" / "github"
@@ -394,6 +423,166 @@ def rest_get(
     if not (res.stderr or "").strip() and status is not None:
         detail = f"HTTP {status}"
     raise GitHubError(f"gh api: {detail}", kind, result=res)
+
+
+def _normalize_since(since: object) -> str | None:
+    if since is None:
+        return None
+    if isinstance(since, datetime):
+        dt = since if since.tzinfo is not None else since.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(since, (int, float)) and not isinstance(since, bool) and math.isfinite(since):
+        return datetime.fromtimestamp(float(since), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(since, str) and since.strip():
+        return since.strip()
+    raise GitHubError(f"invalid since: {since!r}", "invalid")
+
+
+def _normalize_labels_param(labels: object) -> str | None:
+    if labels is None:
+        return None
+    if isinstance(labels, str):
+        cleaned = ",".join(part.strip() for part in labels.split(",") if part.strip())
+        if not cleaned:
+            raise GitHubError("labels filter cannot be empty", "invalid")
+        return cleaned
+    if isinstance(labels, Sequence) and not isinstance(labels, (bytes, bytearray)):
+        parts: list[str] = []
+        for item in labels:
+            if not isinstance(item, str) or not item.strip():
+                raise GitHubError(f"invalid label filter: {item!r}", "invalid")
+            parts.append(item.strip())
+        if not parts:
+            raise GitHubError("labels filter cannot be empty", "invalid")
+        return ",".join(parts)
+    raise GitHubError(f"invalid labels: {labels!r}", "invalid")
+
+
+def _normalize_item(item: Mapping[str, Any], *, default_kind: str | None = None) -> dict[str, Any]:
+    out = dict(item)
+    if default_kind == "label":
+        out["kind"] = "label"
+        out.setdefault("is_pull", False)
+        return out
+    is_pull = bool(item.get("pull_request")) or default_kind == "pull"
+    raw_labels = item.get("labels")
+    names: list[str] = []
+    if isinstance(raw_labels, Sequence) and not isinstance(raw_labels, (str, bytes, bytearray)):
+        for entry in raw_labels:
+            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
+                names.append(entry["name"])
+            elif isinstance(entry, str):
+                names.append(entry)
+    out["kind"] = "pull" if is_pull else "issue"
+    out["is_pull"] = is_pull
+    out["label_names"] = tuple(names)
+    return out
+
+
+def conditional_get(
+    path: str,
+    *,
+    repo: str | None = None,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    item_kind: str | None = None,
+) -> ConditionalResult:
+    """在 `rest_get()` 之上执行 ETag 条件查询并返回结构化条目；HTTP 304 复用缓存不消耗额度。"""
+    response = rest_get(path, repo=repo, cwd=cwd, env=env)
+    raw_body = response.body
+    if raw_body.strip():
+        try:
+            data = json.loads(raw_body)
+        except (TypeError, ValueError) as exc:
+            raise GitHubError("conditional_get response is not valid JSON", "failed") from exc
+    else:
+        data = []
+
+    if isinstance(data, list):
+        items = tuple(_normalize_item(row, default_kind=item_kind) for row in data if isinstance(row, Mapping))
+    elif isinstance(data, Mapping):
+        items = (_normalize_item(data, default_kind=item_kind),)
+    else:
+        items = ()
+
+    return ConditionalResult(
+        status=response.status,
+        not_modified=(response.status == 304 or response.from_cache),
+        from_cache=response.from_cache,
+        etag=response.etag,
+        body=response.body,
+        data=data,
+        items=items,
+    )
+
+
+def recent_changes(
+    *,
+    repo: str | None = None,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    kind: str = "all",
+    state: str = "all",
+    sort: str = "updated",
+    direction: str = "desc",
+    since: str | float | int | datetime | None = None,
+    labels: str | Sequence[str] | None = None,
+    per_page: int = 100,
+    page: int = 1,
+) -> ConditionalResult:
+    """按仓做条件增量查询（近期 issue、PR、label），HTTP 304 时零 REST 额度消耗并保留缓存字段。"""
+    if kind not in ("all", "issues", "pulls", "labels"):
+        raise GitHubError(f"invalid kind: {kind!r}", "invalid")
+    if state not in ("open", "closed", "all"):
+        raise GitHubError(f"invalid state: {state!r}", "invalid")
+    if sort not in ("created", "updated", "comments"):
+        raise GitHubError(f"invalid sort: {sort!r}", "invalid")
+    if direction not in ("asc", "desc"):
+        raise GitHubError(f"invalid direction: {direction!r}", "invalid")
+    if isinstance(per_page, bool) or not isinstance(per_page, int) or not (1 <= per_page <= 100):
+        raise GitHubError(f"invalid per_page: {per_page!r}", "invalid")
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        raise GitHubError(f"invalid page: {page!r}", "invalid")
+
+    if kind == "labels":
+        query = urlencode({"per_page": per_page, "page": page})
+        path = f"repos/{{owner}}/{{repo}}/labels?{query}"
+        return conditional_get(path, repo=repo, cwd=cwd, env=env, item_kind="label")
+
+    params: dict[str, object] = {
+        "state": state,
+        "sort": sort,
+        "direction": direction,
+        "per_page": per_page,
+        "page": page,
+    }
+    since_str = _normalize_since(since)
+    if since_str is not None:
+        params["since"] = since_str
+    labels_str = _normalize_labels_param(labels)
+    if labels_str is not None:
+        params["labels"] = labels_str
+
+    path = f"repos/{{owner}}/{{repo}}/issues?{urlencode(params)}"
+    result = conditional_get(path, repo=repo, cwd=cwd, env=env)
+    if kind == "issues":
+        filtered = tuple(item for item in result.items if not item.get("is_pull"))
+    elif kind == "pulls":
+        filtered = tuple(item for item in result.items if item.get("is_pull"))
+    else:
+        filtered = result.items
+
+    if filtered == result.items:
+        return result
+    return ConditionalResult(
+        status=result.status,
+        not_modified=result.not_modified,
+        from_cache=result.from_cache,
+        etag=result.etag,
+        body=result.body,
+        data=result.data,
+        items=filtered,
+    )
 
 
 def changed(
