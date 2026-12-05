@@ -5,6 +5,8 @@
 """
 
 from datetime import timedelta
+import json
+import shutil
 import unittest
 
 from orc.base import terminal
@@ -21,7 +23,7 @@ from tests.lead.test_base_watch import (
 from tests.support import fake_github as fg
 from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
-from tests.support.run import lead
+from tests.support.run import lead, run
 
 HERDR_UNAVAILABLE_LINE = "stuck: watch herdr 调不通，本轮没查工人"
 UNHANDLED_9001_LINE = f"stuck: relay-9001 BLOCKED 未答：{BLOCKED_TEXT}"
@@ -201,6 +203,90 @@ class CrossWorldWatchWakeCase(BaseCase):
         tracked = set(self.watch_json()["workers"])
         self.assertEqual(tracked, {"orc-x9001", "orc-x9002", "orc-x9003"})
         self.assertNotIn("orc-x9004", tracked)
+
+
+class SelfInstalledSkillSyncCase(BaseCase):
+    """#235 过渡兼容：本项目的领队技能由产品自装（托管标记 `managed_by == "orcboard"`）时，
+    外部技能同步（`~/.ng-skill-sync`）对本仓库记下的全量失败、上机冒烟失败不再报；没有自装时照旧报。"""
+
+    ROOTS = (".claude/skills", ".codex/skills", ".agents/skills")
+
+    def setUp(self):
+        super().setUp()
+        self.git("commit", "--allow-empty", "-q", "-m", "编的提交")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        done = run(["git", "rev-parse", "HEAD"], cwd=self.project, env={"HOME": str(self.home)})
+        self.assertEqual(done.code, 0, done.err)
+        self.sha = done.out.strip()
+        sync = self.home / ".ng-skill-sync"
+        sync.mkdir()
+        other = str(self.tmp / "other-project")
+        (sync / "sources.json").write_text(json.dumps({"sources": {
+            "demo": {"local": str(self.project)},
+            "other": {"local": other},
+        }}), encoding="utf-8")
+        (sync / "full-gate.json").write_text(json.dumps({
+            "current": {
+                "commit": self.sha,
+                "state": "failed",
+                "layers": [{"name": "unit", "result": "passed"}, {"name": "smoke", "result": "failed"}],
+                "reason": "编的原因：冒烟一层没过",
+                "log": "logs/full-gate-1.log",
+            },
+        }), encoding="utf-8")
+        (sync / "project-gates.json").write_text(json.dumps({"sources": {
+            "demo": {
+                "local": str(self.project),
+                "failed": {"commit": self.sha, "reason": "编的原因：领队脚本起不来", "log": "logs/smoke-1.log"},
+                "delivered_commit": "1" * 40,
+            },
+            "other": {
+                "local": other,
+                "failed": {"commit": "2" * 40, "reason": "别的项目", "log": "logs/smoke-2.log"},
+            },
+        }}), encoding="utf-8")
+        self.full_gate_line = f"stuck: full-gate:{self.sha} 后台全量失败：提交 {self.sha[:8]}"
+        self.smoke_line = f"stuck: project-gate:{self.sha} 领队技能上机冒烟没过：提交 {self.sha[:8]}"
+
+    def self_install(self, rel, managed_by="orcboard"):
+        lead_dir = self.home / rel / "lead"
+        (lead_dir / "scripts").mkdir(parents=True, exist_ok=True)
+        (lead_dir / "SKILL.md").write_text("---\nname: lead\n---\n", encoding="utf-8")
+        marker = {
+            "project_commit": self.sha,
+            "content_hash": "sha256:" + "6d" * 32,
+            "installed_at": "2026-12-03T10:00:00Z",
+        }
+        if managed_by is not None:
+            marker["managed_by"] = managed_by
+        (lead_dir / ".ng-managed.json").write_text(json.dumps(marker), encoding="utf-8")
+        return lead_dir
+
+    def sync_lines(self):
+        (self.coord / "watch.json").unlink(missing_ok=True)
+        done = self.watch()
+        self.assertEqual(done.code, 0, done.out + done.err)
+        return [
+            line for line in done.out.splitlines()
+            if line.startswith((self.full_gate_line, self.smoke_line))
+        ]
+
+    def test_self_installed_lead_silences_external_sync_alerts_for_this_repo(self):
+        for rel in self.ROOTS:
+            with self.subTest(root=rel):
+                lead_dir = self.self_install(rel)
+                try:
+                    self.assertEqual(self.sync_lines(), [], f"领队技能已自装在 {rel}，仍报外部同步的告警")
+                finally:
+                    shutil.rmtree(self.home / rel.split("/")[0])
+                self.assertFalse(lead_dir.exists())
+
+        # 外部同步投递的（标记里没有 managed_by == "orcboard"）：照旧报，两样各一行。
+        self.self_install(".claude/skills", managed_by=None)
+        lines = self.sync_lines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(any(line.startswith(self.full_gate_line) for line in lines), lines)
+        self.assertTrue(any(line.startswith(self.smoke_line) for line in lines), lines)
 
 
 if __name__ == "__main__":
