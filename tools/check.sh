@@ -160,6 +160,9 @@ fi
 if [ -f "tools/lead_contract_copy.py" ]; then
   "$PYTHON" -I tools/lead_contract_copy.py --check
 fi
+if [ -f "tools/check_test_timing.py" ]; then
+  "$PYTHON" -I tools/check_test_timing.py
+fi
 
 SKIP_PYTHON_UNITTEST="${SKIP_PYTHON_UNITTEST:-}"
 if [ "${SKIP_PYTHON_TESTS:-}" = "1" ] || [ "$SKIP_PYTHON_UNITTEST" = "1" ] || [ "$SKIP_PYTHON_UNITTEST" = "yes" ]; then
