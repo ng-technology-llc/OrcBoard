@@ -140,3 +140,13 @@
 - `--json` 的 schema：`docs/contract/schemas/commands/term-ack.schema.json`（失败时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
 - 会用到的退出码：0、1（`gone`：没有这个终端）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。
 - 会写哪些文件：无（只关闭目标终端窗格或标签页）。
+
+### `orcboard term open`
+
+- 命令：`orcboard term open <name> --cwd <目录> (--here | --project <名>) [--kind <类型>] [--prelude <行>] [--focus] [--timeout <秒>] [--title <标题>] [--json] [-- <命令> [<参数>…]]`
+- 做什么（一句）：在当前工作区或指定项目工作区新开标签页，并按需执行前置命令、运行命令行或启动 AI。
+- 参数：`<name>`（终端或 AI 名字，必填）、`--cwd <目录>`（工作目录，必填）、`--here` 与 `--project <名>`（工作区二选一，互斥必填：`--here` 使用 `HERDR_WORKSPACE_ID` 所在当前工作区，`--project <名>` 按项目名或工作区编号打开，不新建工作区）、`--kind <类型>`（启动的 AI 类型，如 `claude`、`codex`；未带 `--` 时传空参数列表启动 AI）、`--prelude <行>`（在启动目标命令或 AI 前先在窗格中执行的一行前置命令）、`--focus`（打开后切到前台聚焦，默认不切走焦点）、`--timeout <秒>`（启动超时秒数，默认 `30`）、`--title <标题>`（标签页标题，默认用 `<name>`）、`--json`（输出 JSON 对象）、`-- <命令> [<参数>…]`（可选的启动命令或传给 `--kind` 的 AI 参数列表，允许以 `-` 开头；未带 `--` 且未给 `--kind` 时仅开 shell 窗格）。
+- 文字输出的行首词：`opened:`（`opened: <ref>`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/term-open.schema.json`（失败时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
+- 会用到的退出码：0、1（`gone`：新窗格打开后立即消失）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。
+- 会写哪些文件：无（只新建终端标签页并在需要时运行命令或启动 AI；失败时回滚关闭半截标签页）。

@@ -1,4 +1,4 @@
-"""底座终端能力的命令外壳：orcboard term list|show|read|send|keys|wait|close。"""
+"""底座终端能力的命令外壳：orcboard term list|show|read|send|keys|wait|close|open。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from orc import entry
 from orc.base import terminal
@@ -26,11 +27,20 @@ def _parse(parser: argparse.ArgumentParser, args: list[str]) -> argparse.Namespa
 
 
 class _NoEchoParser(argparse.ArgumentParser):
-    """用法错时不回显参数原文：send 的参数里可能是要发的话。"""
+    """用法错时不回显参数原文：避免把未发送的话或未执行的命令参数打到标准错误。"""
+
+    def __init__(
+        self,
+        *args: Any,
+        error_hint: str = "参数不对（以 - 开头的话先写 -- 再写话）",
+        **kwargs: Any,
+    ) -> None:
+        self._error_hint = error_hint
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> None:
         self.print_usage(sys.stderr)
-        self.exit(entry.USAGE, f"{self.prog}: error: 参数不对（以 - 开头的话先写 -- 再写话）\n")
+        self.exit(entry.USAGE, f"{self.prog}: error: {self._error_hint}\n")
 
 
 def _text_cell(value: object) -> str:
@@ -312,6 +322,77 @@ def cmd_close(args: list[str]) -> int:
     return entry.OK
 
 
+def _split_open_args(args: list[str]) -> tuple[list[str], list[str] | None]:
+    """在首个独立 -- 处切分 term open 参数与被启动命令参数。"""
+    if "--" not in args:
+        return args, None
+    idx = args.index("--")
+    return args[:idx], args[idx + 1 :]
+
+
+def cmd_open(args: list[str]) -> int:
+    """在当前或指定工作区打开新标签页，并按需执行命令或启动 AI。"""
+    head, cmd_args = _split_open_args(args)
+    parser = _NoEchoParser(
+        prog="orcboard term open",
+        usage=(
+            "%(prog)s <name> --cwd <目录> (--here | --project <名>) "
+            "[--kind <类型>] [--prelude <行>] [--focus] [--timeout <秒>] "
+            "[--title <标题>] [--json] [-- <命令> [<参数>…]]"
+        ),
+        description="打开终端标签页，可选运行命令或启动 AI（带 -- 时将后续参数作为命令参数）。",
+        error_hint="参数不对（要执行的命令或传给 AI 的参数写在 -- 后面）",
+    )
+    parser.add_argument("name", help="终端或 AI 名字")
+    parser.add_argument("--cwd", required=True, help="工作目录（必填）")
+    place_group = parser.add_mutually_exclusive_group(required=True)
+    place_group.add_argument("--here", action="store_true", help="在当前所在工作区打开")
+    place_group.add_argument("--project", default=None, help="在指定项目工作区打开")
+    parser.add_argument("--kind", default=None, help="AI 类型")
+    parser.add_argument("--prelude", default=None, help="启动目标前先在窗格执行的命令")
+    parser.add_argument("--focus", action="store_true", help="打开后切到前台聚焦")
+    parser.add_argument("--timeout", type=float, default=30.0, help="启动超时秒数（默认 30）")
+    parser.add_argument("--title", default=None, help="标签页标题")
+    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出")
+    ns = _parse(parser, head)
+    if isinstance(ns, int):
+        return ns
+
+    if cmd_args is not None:
+        argv: list[str] | None = cmd_args
+    elif ns.kind is not None:
+        argv = []
+    else:
+        argv = None
+
+    try:
+        if not ns.cwd or not ns.cwd.strip():
+            raise terminal.TerminalError("cwd cannot be empty", kind="invalid")
+        if "\n" in ns.cwd or "\r" in ns.cwd:
+            raise terminal.TerminalError(f"invalid cwd: {ns.cwd!r}", kind="invalid")
+        place = terminal.Place() if ns.here else terminal.Place(project=ns.project)
+        spec = terminal.LaunchSpec(
+            name=ns.name,
+            place=place,
+            cwd=Path(ns.cwd),
+            argv=argv,
+            kind=ns.kind,
+            prelude=ns.prelude,
+            focus=ns.focus,
+            start_timeout=ns.timeout,
+            title=ns.title,
+        )
+        info = terminal.launch(spec)
+    except terminal.TerminalError as exc:
+        return entry.from_terminal_error(exc, json_mode=ns.json)
+
+    if ns.json:
+        _print_json({"ok": True, "term": _term_dict(info)})
+    else:
+        print(f"opened: {info.ref}")
+    return entry.OK
+
+
 WORDS: dict[str, Callable[[list[str]], int]] = {
     "list": cmd_list,
     "show": cmd_show,
@@ -320,4 +401,5 @@ WORDS: dict[str, Callable[[list[str]], int]] = {
     "keys": cmd_keys,
     "wait": cmd_wait,
     "close": cmd_close,
+    "open": cmd_open,
 }
