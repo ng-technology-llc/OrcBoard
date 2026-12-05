@@ -21,6 +21,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 STATE_ENV = "ORCBOARD_FAKE_HC_STATE"
@@ -774,7 +775,32 @@ def _server_status(state: dict) -> dict:
     return out
 
 
-def _handle_rpc_request(state: dict, req: dict, execs: list[tuple[list[str], str]]) -> dict:
+def _record_rule_sleep(rule: dict, delays: list[float] | None) -> None:
+    if delays is None:
+        return
+    raw = rule.get("sleep")
+    if raw is not None:
+        delay = float(raw)
+        if delay > 0:
+            delays.append(delay)
+
+
+def _apply_cli_failure(
+    rule: dict, delays: list[float] | None, *, default_exit: int = 1
+) -> tuple[int, str, str]:
+    _record_rule_sleep(rule, delays)
+    if rule.get("stdout") is not None or rule.get("stderr") is not None:
+        return int(rule.get("exit", default_exit)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
+    _raise_for_failure(rule)
+    raise AssertionError("unreachable")
+
+
+def _handle_rpc_request(
+    state: dict,
+    req: dict,
+    execs: list[tuple[list[str], str]],
+    delays: list[float] | None = None,
+) -> dict:
     req_id = req.get("id")
     method = req.get("method", "")
     params = req.get("params") or {}
@@ -784,6 +810,7 @@ def _handle_rpc_request(state: dict, req: dict, execs: list[tuple[list[str], str
     who = target_str if raw_target is not None else (params.get("name") if isinstance(params.get("name"), str) else None)
     rule = _match_failure(state, f"rpc:{method}", who=who, machine=target_machine)
     if rule is not None:
+        _record_rule_sleep(rule, delays)
         return {
             "jsonrpc": "2.0",
             "id": req_id,
@@ -936,15 +963,18 @@ def _parse_run_cli(sub: list[str]) -> dict:
     }
 
 
-def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -> tuple[int, str, str]:
+def _run_cli(
+    state: dict,
+    argv: list[str],
+    execs: list[tuple[list[str], str]],
+    delays: list[float] | None = None,
+) -> tuple[int, str, str]:
     if not argv:
         return 2, "", "Usage: hc [COMMAND]\n"
     if argv[0] in ("--version", "-V"):
         rule = _match_failure(state, "--version")
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 0)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays, default_exit=0)
         return 0, f"hc {state.get('version', VERSION)}\n", ""
 
     args = list(argv)
@@ -959,9 +989,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
     if cmd == "connect":
         rule = _match_failure(state, "connect")
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         _server_not_running_check(state)
         responses: list[str] = []
         raw_in = sys.stdin.read()
@@ -974,7 +1002,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
             except json.JSONDecodeError as exc:
                 responses.append(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}))
                 continue
-            responses.append(json.dumps(_handle_rpc_request(state, req, execs), ensure_ascii=False))
+            responses.append(json.dumps(_handle_rpc_request(state, req, execs, delays), ensure_ascii=False))
         return 0, ("\n".join(responses) + ("\n" if responses else "")), ""
 
     _server_not_running_check(state)
@@ -982,27 +1010,21 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
     if cmd == "server" and sub[:1] == ["status"]:
         rule = _match_failure(state, "server status")
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         payload = _server_status(state)
         return 0, json.dumps(payload, ensure_ascii=False) + "\n", ""
 
     if cmd == "machine" and sub[:1] == ["ls"]:
         rule = _match_failure(state, "machine ls")
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         machines = [_machine_view(m, w) for m, w in state["machines"].items() if m != ""]
         return 0, json.dumps({"machines": machines}, ensure_ascii=False) + "\n", ""
 
     if cmd == "ls":
         rule = _match_failure(state, "ls")
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         include_all = "--all" in sub
         rest = [a for a in sub if a not in ("--all", "--table")]
         raw_labels, rest = _parse_flag_pairs(rest, "--label")
@@ -1021,9 +1043,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "get", who=target, machine=machine)
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         m_name, tid, term = _resolve_terminal(state, target)
         _react(state, "poll", m_name, tid, execs)
         return 0, json.dumps(_terminal_view(m_name, tid, term), ensure_ascii=False) + "\n", ""
@@ -1035,9 +1055,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "read", who=target, machine=machine)
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         _, _, term = _resolve_terminal(state, target)
         payload = _read_terminal(term, lines)
         if as_json:
@@ -1049,6 +1067,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "kill", who=target, machine=machine)
         if rule is not None:
+            _record_rule_sleep(rule, delays)
             _raise_for_failure(rule)
         view = _kill_terminal(state, target)
         return 0, json.dumps(view, ensure_ascii=False) + "\n", ""
@@ -1058,6 +1077,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "rm", who=target, machine=machine)
         if rule is not None:
+            _record_rule_sleep(rule, delays)
             _raise_for_failure(rule)
         view = _rm_terminal(state, target)
         return 0, json.dumps(view, ensure_ascii=False) + "\n", ""
@@ -1067,9 +1087,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine = str(params.get("on") or "")
         rule = _match_failure(state, "run", who=params.get("name"), machine=machine)
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         view = _run_terminal(state, params, execs)
         if as_json:
             return 0, json.dumps(view, ensure_ascii=False) + "\n", ""
@@ -1090,9 +1108,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "send", who=target, machine=machine)
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         res = _send_terminal(state, target, text, force=force, if_status=if_status, wait=wait, execs=execs)
         return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
 
@@ -1102,9 +1118,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "keys", who=target, machine=machine)
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         res = _keys_terminal(state, target, keys, execs=execs)
         return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
 
@@ -1116,9 +1130,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "wait", who=target, machine=machine)
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         timeout_val = float(timeout_vals[-1]) if timeout_vals else None
         res = _wait_terminal(state, target, timeout=timeout_val, execs=execs)
         return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
@@ -1129,9 +1141,7 @@ def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -
         machine, _ = _split_target(target)
         rule = _match_failure(state, "label", who=target, machine=machine)
         if rule is not None:
-            if rule.get("stdout") is not None or rule.get("stderr") is not None:
-                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
-            _raise_for_failure(rule)
+            return _apply_cli_failure(rule, delays)
         res = _label_terminal(state, target, pairs)
         return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
 
@@ -1145,14 +1155,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     args = list(sys.argv[1:] if argv is None else argv)
     execs: list[tuple[list[str], str]] = []
+    delays: list[float] = []
     with _locked(state_path) as state:
         try:
-            code, stdout, stderr = _run_cli(state, args, execs)
+            code, stdout, stderr = _run_cli(state, args, execs, delays)
         except _CliError as exc:
             err_obj = {"error": {"kind": exc.kind, "message": exc.message}}
             if exc.hint:
                 err_obj["error"]["hint"] = exc.hint
             code, stdout, stderr = exc.code, "", json.dumps(err_obj, ensure_ascii=False) + "\n"
+    for delay in delays:
+        time.sleep(delay)
     if execs:
         with open(Path(state_path).parent / "exec.log", "ab") as log:
             for cmd_argv, exec_stdin in execs:
@@ -1339,8 +1352,12 @@ def add_failure(
     exit: int = 1,
     times: int | None = None,
     machine: str | None = None,
+    sleep: float = 0.0,
 ) -> None:
     """添加一次/多次命令失败规则（如 `command="connect"`、`command="rpc:terminal.list"` 等）。"""
+    delay = float(sleep)
+    if delay < 0:
+        raise ValueError(f"sleep must be >= 0, got {sleep!r}")
     with _locked(path) as doc:
         doc["failures"].append(
             {
@@ -1353,6 +1370,7 @@ def add_failure(
                 "exit": int(exit),
                 "times": times,
                 "machine": machine,
+                "sleep": delay,
                 "seen": 0,
                 "hits": 0,
             }
