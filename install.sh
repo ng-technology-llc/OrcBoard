@@ -9,8 +9,8 @@
 #
 # 每一步先检查，已经做好的打印「已有，跳过」，所以可以反复跑。
 # Mac 上四处要人亲手做，脚本会停下来等：Homebrew 要的系统密码、Claude Code 登录（没登录时才要）、gh auth login、钥匙串里的 key。
-# Linux 上不用 brew、不跑 sudo：缺 git、Python、gh、herdr、Codex 就停下，给出 apt 或官方安装页；技能由技能仓库的
-# tools/sync_sources.py --install-agent 投递；PATH 写进 ~/.profile；开机自启是 systemd 用户服务。要人亲手做的几处：
+# Linux 上不用 brew、不跑 sudo：缺 git、Python、gh、herdr、Codex 就停下，给出 apt 或官方安装页；自有技能由
+# orcboard skills install 安装，外部技能（如 account-pool）按需读取不阻断安装；PATH 写进 ~/.profile；开机自启是 systemd 用户服务。要人亲手做的几处：
 # Claude Code 登录（没登录时才要）、gh auth login、Vault 凭据（第 5、6 步改从 Vault 取 modelproxy key，docs/setup.md 第 4 节）、
 # linger 没开时跑 sudo loginctl enable-linger（最后「还要你手工做的」里会列出）。
 # Vault 里的位置可以用 ORCBOARD_VAULT_PROJECT、ORCBOARD_VAULT_ENV、ORCBOARD_VAULT_KEY 覆盖，写进取 key 脚本的是校验过的字面值。
@@ -173,7 +173,7 @@ try:
         p = Path(os.path.expanduser(val.strip()))
         if rel and p.is_dir():
             p = p / rel
-        if p.exists():
+        if p.is_file() if rel else p.exists():
             print(p)
 except Exception:
     pass
@@ -192,6 +192,12 @@ except Exception:
   printf '%s\n' "$HOME/.claude/skills/$_skill/$_rel"
 }
 
+VAULT_PROJECT_SET=0
+if [ -n "${ORCBOARD_VAULT_PROJECT:-}" ]; then VAULT_PROJECT_SET=1; fi
+VAULT_ENV_SET=0
+if [ -n "${ORCBOARD_VAULT_ENV:-}" ]; then VAULT_ENV_SET=1; fi
+VAULT_KEY_SET=0
+if [ -n "${ORCBOARD_VAULT_KEY:-}" ]; then VAULT_KEY_SET=1; fi
 VAULT_PROJECT=${ORCBOARD_VAULT_PROJECT:-orcboard}
 VAULT_ENV=${ORCBOARD_VAULT_ENV:-production}
 VAULT_KEY=${ORCBOARD_VAULT_KEY:-MODELPROXY_API_KEY}
@@ -210,6 +216,9 @@ if [ "$PLATFORM" = linux ]; then
   # 取 key 脚本里路径用单引号括起来；路径里有单引号就括不住，干脆不支持
   case "$HOME" in
     *"'"*) die "HOME（${HOME}）里有单引号，取 key 脚本写不进这个路径。没有写任何文件" ;;
+  esac
+  case "$VAULT_PY" in
+    *"'"*) die "VAULT_PY（${VAULT_PY}）里有单引号，取 key 脚本写不进这个路径。没有写任何文件" ;;
   esac
 fi
 
@@ -480,7 +489,20 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. skills
-step "3. 投递 skills（docs/setup.md 第 3 步）"
+step "3. 安装自有 skills 并检查外部技能（docs/setup.md 第 3 步）"
+if [ "$DRY_RUN" = 1 ]; then
+  act "orcboard skills install（安装 OrcBoard 自有技能 lead、catch-up 到 ~/.claude/skills、~/.codex/skills、~/.agents/skills）" "$REPO/orcboard" skills install
+else
+  say "  → orcboard skills install（安装 OrcBoard 自有技能 lead、catch-up）"
+  skills_rc=0
+  "$REPO/orcboard" skills install || skills_rc=$?
+  if [ "$skills_rc" -eq 3 ]; then
+    say "  注意：目标位置存在外部同步或未托管目录（退出 3），已按迁移指引保留原目录；继续完成后续安装步骤"
+  elif [ "$skills_rc" -ne 0 ]; then
+    die "orcboard skills install 失败（退出码 ${skills_rc}）"
+  fi
+fi
+
 lead_skill=$(_resolve_builtin_skill lead SKILL.md)
 pool_py=$(_resolve_external_skill account-pool scripts/pool.py "${LEAD_POOL_SCRIPT:-}")
 herdr_skill=$(_resolve_external_skill herdr SKILL.md "${ORCBOARD_HERDR_SKILL:-}")
@@ -494,51 +516,16 @@ if [ -f "$lead_skill" ] && [ -f "$pool_py" ] && [ "$herdr_skill_ok" = 1 ]; then
   else
     skip "skills（lead、account-pool 已就绪）"
   fi
-elif [ -z "$SKILLS_REPO" ]; then
-  if [ "$PLATFORM" = linux ]; then
-    skills_hint="；再在技能仓库检出里跑一次 python3 tools/sync_sources.py --install-agent，等它投递完"
-  else
-    skills_hint=""
-  fi
-  need_tool "外部技能（如 account-pool）还没就绪（已查 ~/.claude/skills、~/.codex/skills、~/.agents/skills），也没有设 ORCBOARD_SKILLS_REPO：把它设成技能仓库的「组织/仓库」${skills_hint}"
-elif [ "$PLATFORM" = linux ]; then
-  # Linux 上技能由技能仓库的 systemd 定时器投递（tools/sync_sources.py --install-agent），不跑 bootstrap_mac.py，也不替人装
-  need_tool "外部技能（如 account-pool）还没就绪：在 ${SKILLS_NAME} 检出里跑一次 python3 tools/sync_sources.py --install-agent，装上技能同步的定时器，等它投递完"
 else
-  # 同级目录指主检出的同级：在 worktree 里跑时，也按主检出算
-  common=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-  if [ -n "$common" ]; then main_root=$(dirname "$common"); else main_root=$REPO; fi
-  skills_repo=$(dirname "$main_root")/$SKILLS_NAME
-
-  if [ -f "$skills_repo/tools/bootstrap_mac.py" ]; then
-    skip "${SKILLS_NAME}（${skills_repo}）"
-  else
-    act "clone $SKILLS_NAME 到 $skills_repo" \
-      git clone "https://github.com/${SKILLS_REPO}.git" "$skills_repo"
-  fi
-
-  if [ "$DRY_RUN" = 1 ]; then
-    say "  [dry-run] 将：python3 tools/bootstrap_mac.py（在 $skills_repo 里）"
-  else
-    boot_log=$(mktemp "${TMPDIR:-/tmp}/orcboard-bootstrap.XXXXXX")
-    say "  → python3 tools/bootstrap_mac.py（在 $skills_repo 里）"
-    set +e
-    (cd "$skills_repo" && python3 tools/bootstrap_mac.py) 2>&1 | tee "$boot_log"
-    boot_rc=${PIPESTATUS[0]}
-    set -e
-    case "$boot_rc" in
-      0)
-        say "  bootstrap_mac.py 全部完成"
-        rm -f "$boot_log"
-        ;;
-      2)
-        say "  bootstrap_mac.py 退出码 2：已投递，还有手工项，继续。手工项会在最后再列一遍。"
-        manual_log=$boot_log
-        ;;
-      *)
-        die "bootstrap_mac.py 退出码 ${boot_rc}（1 某一步失败，3 缺前提）。看上面的输出，修好后重跑 ./install.sh"
-        ;;
-    esac
+  missing_ext=""
+  if [ ! -f "$pool_py" ]; then missing_ext="account-pool"; fi
+  if [ "$herdr_skill_ok" = 0 ]; then missing_ext="${missing_ext:+$missing_ext、}herdr"; fi
+  if [ -n "$missing_ext" ]; then
+    if [ -n "$SKILLS_REPO" ]; then
+      say "  注意：外部技能（${missing_ext}）未就绪；多账号调度或旧 herdr 集成可由外部技能仓库（${SKILLS_REPO}）按需提供，不阻断 OrcBoard 安装"
+    else
+      say "  注意：外部技能（${missing_ext}）未就绪（已查 ~/.claude/skills、~/.codex/skills、~/.agents/skills）；如需多账号调度或旧 herdr 集成，可由外部技能仓库或 ~/.config/orcboard/skills.json 提供，不阻断 OrcBoard 安装"
+    fi
   fi
 fi
 
@@ -644,13 +631,74 @@ if [ "$PLATFORM" = linux ]; then
   esac
 fi
 
-if [ -f "$token" ]; then
-  skip "$token"
-elif [ "$PLATFORM" = linux ]; then
-  # Linux 没有钥匙串：同一个 Python 进程起 Vault 子进程、读它的输出、看退出码，把 value 原样写到标准输出。
-  # 值不进 shell 变量，也不进任何进程的命令行参数；Vault 路径、python3 路径和位置都是安装时定下的字面值。
-  # 调 Vault 前去掉调用方环境里的 Vault 变量，固定走 Vault 技能自己的凭据声明文件；两步的标准错误都丢掉。
-  write_file "$token" 700 <<EOF
+if [ "$PLATFORM" = linux ]; then
+  if [ ! -f "$VAULT_PY" ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      say "  [dry-run] 没有 ${VAULT_PY}，跳过写 ${token}"
+    else
+      say "  缺少 ${VAULT_PY}，暂不写 ${token}"
+    fi
+  else
+    token_state="refresh"
+    if [ -f "$token" ]; then
+      vault_token_info=$("$python_bin" -I -c '
+import os, re, shlex, sys
+from pathlib import Path
+token_path, current_vault, cur_project, cur_env, cur_key, set_project, set_env, set_key = sys.argv[1:9]
+proj_env_re = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
+key_re = re.compile(r"^[A-Z][A-Z0-9_]*$")
+def emit(state, proj, env, key):
+    sys.stdout.write(f"{state} {proj} {env} {key}\n")
+    sys.exit(0)
+try:
+    text = Path(token_path).read_text(encoding="utf-8", errors="replace")
+except OSError:
+    emit("skip", cur_project, cur_env, cur_key)
+if "# 从 Vault 取 modelproxy key" not in text:
+    emit("skip", cur_project, cur_env, cur_key)
+try:
+    tokens = shlex.split(text, comments=True)
+except ValueError:
+    tokens = []
+recorded = None
+rec_project = None
+rec_env = None
+rec_key = None
+for idx, tok in enumerate(tokens):
+    if tok == "-c" and idx + 2 < len(tokens):
+        cand = tokens[idx + 2]
+        if cand and not re.match(r"^(?:\d*[<>]|&>)", cand):
+            recorded = cand
+            if idx + 3 < len(tokens) and proj_env_re.fullmatch(tokens[idx + 3]):
+                rec_project = tokens[idx + 3]
+            if idx + 4 < len(tokens) and proj_env_re.fullmatch(tokens[idx + 4]):
+                rec_env = tokens[idx + 4]
+            if idx + 5 < len(tokens) and key_re.fullmatch(tokens[idx + 5]):
+                rec_key = tokens[idx + 5]
+        break
+if not recorded:
+    emit("keep_unparsed", cur_project, cur_env, cur_key)
+next_project = cur_project if set_project == "1" or not rec_project else rec_project
+next_env = cur_env if set_env == "1" or not rec_env else rec_env
+next_key = cur_key if set_key == "1" or not rec_key else rec_key
+needs_refresh = (
+    not os.path.isfile(recorded)
+    or recorded != current_vault
+    or next_project != rec_project
+    or next_env != rec_env
+    or next_key != rec_key
+)
+emit("refresh" if needs_refresh else "skip", next_project, next_env, next_key)
+' "$token" "$VAULT_PY" "$VAULT_PROJECT" "$VAULT_ENV" "$VAULT_KEY" "$VAULT_PROJECT_SET" "$VAULT_ENV_SET" "$VAULT_KEY_SET")
+      IFS=' ' read -r token_state VAULT_PROJECT VAULT_ENV VAULT_KEY <<EOF
+$vault_token_info
+EOF
+    fi
+    if [ "$token_state" = refresh ]; then
+      # Linux 没有钥匙串：同一个 Python 进程起 Vault 子进程、读它的输出、看退出码，把 value 原样写到标准输出。
+      # 值不进 shell 变量，也不进任何进程的命令行参数；Vault 路径、python3 路径和位置都是安装时定下的字面值。
+      # 调 Vault 前去掉调用方环境里的 Vault 变量，固定走 Vault 技能自己的凭据声明文件；两步的标准错误都丢掉。
+      write_file "$token" 700 <<EOF
 #!/bin/sh
 # 从 Vault 取 modelproxy key（install.sh 第 5 步写出，docs/setup.md 第 4 节）。取不到时退出 1，标准输出什么也不打。
 exec /usr/bin/env -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET -u VAULT_TOKEN -u VAULT_ADDR \\
@@ -672,6 +720,14 @@ if not isinstance(value, str) or not value:
 sys.stdout.write(value)
 ' '$VAULT_PY' '$VAULT_PROJECT' '$VAULT_ENV' '$VAULT_KEY' 2>/dev/null
 EOF
+    elif [ "$token_state" = keep_unparsed ]; then
+      say "  ${token} 含有第 5 步注释但无法解析 Vault 路径，保留原文件不改"
+    else
+      skip "$token"
+    fi
+  fi
+elif [ -f "$token" ]; then
+  skip "$token"
 else
   write_file "$token" 700 <<EOF
 #!/bin/sh

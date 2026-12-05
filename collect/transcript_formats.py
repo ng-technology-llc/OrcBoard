@@ -13,6 +13,8 @@ SPAWN = re.compile(
     r"(?:herdr agent start |started:\s+name=|hc run\b[^\n]*?[ \t]--name(?:=|[ \t]+))([a-z][a-z0-9_-]{0,31})\b(?![a-z0-9_-])"
 )
 USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
+HC_BLOCK = re.compile(r"<(hc(?:[-_][a-z0-9_-]+)?)(?:\s[^>]*)?>.*?</\1\s*>", re.S | re.I)
+HC_TAG = re.compile(r"</?hc(?:[-_][a-z0-9_-]+)?(?:\s[^>]*)?>", re.I)
 PASTED = re.compile(r"</?pasted_content[^>]*>")
 PANE_PROMPT = re.compile(r"^\s*[❯>][ \t]*")
 AGY_REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
@@ -71,12 +73,26 @@ def _clip(text, limit):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def _strip_hc_tags(text):
+    """Strip injected <hc ...> blocks/tags and report whether any matched."""
+    raw = text or ""
+    cleaned = HC_BLOCK.sub("", raw)
+    cleaned = HC_TAG.sub("", cleaned)
+    if cleaned != raw:
+        return cleaned.strip(), True
+    return raw, False
+
+
 def _query_only(text):
     """Grok and Cursor wrap the real request in <user_query>; everything else is injected context."""
-    m = USER_QUERY.search(text)
+    cleaned, had_hc = _strip_hc_tags(text)
+    m = USER_QUERY.search(cleaned)
     if m:
-        return m[1]
-    return None if text.lstrip().startswith("<") else text
+        inner, _ = _strip_hc_tags(m[1])
+        return inner if inner.strip() else ("" if had_hc else None)
+    if had_hc and not cleaned.strip():
+        return ""
+    return None if cleaned.lstrip().startswith("<") else cleaned
 
 
 def _codex_owner(d):
@@ -121,11 +137,18 @@ def _claude(d):
         if (
             attachment.get("type") == "queued_command"
             and attachment.get("commandMode") == "prompt"
-            and (attachment.get("origin") or {}).get("kind") == "human"
         ):
+            origin_kind = (attachment.get("origin") or {}).get("kind")
             text, images = _claude_text_and_images(attachment.get("prompt"))
-            if (text.strip() or images) and not text.startswith(("<command-", "<local-command")):
-                yield Message("user", text, images=images)
+            text, had_hc = _strip_hc_tags(text)
+            if not text.startswith(("<command-", "<local-command")):
+                if origin_kind == "human":
+                    if text.strip() or images:
+                        yield Message("user", text, images=images)
+                    elif had_hc:
+                        yield Message("event", "")
+                elif (had_hc or text.strip()) and ((origin_kind and origin_kind != "human") or had_hc or text.lstrip().startswith("<")):
+                    yield Message("event", "")
     if d.get("type") == "user" and isinstance(content, list):
         for block in content:
             if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -134,13 +157,17 @@ def _claude(d):
                               error=_first_line(_result_text(block.get("content"))) if failed else "")
     if d.get("type") == "user" and not d.get("isMeta"):
         text, images = _claude_text_and_images(content)
+        text, had_hc = _strip_hc_tags(text)
+        origin_kind = (d.get("origin") or {}).get("kind")
         if not text.startswith(("<command-", "<local-command")):
-            if (d.get("origin") or {}).get("kind") == "human":
+            if origin_kind == "human":
                 if text or images:
                     yield Message("user", text, images=images)
-            elif text.lstrip().startswith("<"):
-                # Task notifications and other injected context start a new reply
-                # round without becoming something the user said.
+                elif had_hc:
+                    yield Message("event", "")
+            elif (had_hc or text.strip()) and ((origin_kind and origin_kind != "human") or had_hc or text.lstrip().startswith("<")):
+                # Task notifications, <hc> injections, and non-human events start
+                # a new reply round without becoming something the user said.
                 yield Message("event", "")
     elif d.get("type") == "assistant":
         for t in _texts(d.get("message", {}).get("content")):
@@ -170,19 +197,36 @@ def _codex(d):
     if isinstance(item, dict):
         role = {"UserMessage": "user", "AgentMessage": "agent"}.get(item.get("type"))
         if role:
+            origin_kind = (d.get("origin") or {}).get("kind")
             for t in _texts(item.get("content")):
                 if role == "user":
                     owner = _codex_owner(d)
+                    if origin_kind and origin_kind != "human":
+                        yield Message("event", "")
+                        continue
+                    t, had_hc = _strip_hc_tags(t)
                     if owner is False:
+                        if had_hc:
+                            yield Message("event", "")
+                        continue
+                    if not t.strip():
+                        if had_hc:
+                            yield Message("event", "")
                         continue
                 yield Message(role, t)
 
 
 def _grok(d):
+    origin_kind = (d.get("origin") or {}).get("kind")
     if d.get("type") == "user":
+        if origin_kind and origin_kind != "human":
+            yield Message("event", "")
+            return
         for t in _texts(d.get("content")):
             q = _query_only(t)
-            if q:
+            if q == "":
+                yield Message("event", "")
+            elif q:
                 yield Message("user", q)
     elif d.get("type") == "assistant":
         for t in _texts(d.get("content")):
@@ -191,10 +235,16 @@ def _grok(d):
 
 def _cursor(d):
     role = d.get("role")
+    origin_kind = (d.get("origin") or {}).get("kind")
     for t in _texts((d.get("message") or {}).get("content")):
         if role == "user":
+            if origin_kind and origin_kind != "human":
+                yield Message("event", "")
+                continue
             q = _query_only(t)
-            if q:
+            if q == "":
+                yield Message("event", "")
+            elif q:
                 yield Message("user", q)
         elif role == "assistant":
             yield Message("agent", t)
@@ -205,7 +255,11 @@ def _agy(d):
     if kind == "USER_INPUT" and d.get("source") == "USER_EXPLICIT":
         m = AGY_REQUEST.search(d.get("content") or "")
         if m:
-            yield Message("user", m[1])
+            cleaned, had_hc = _strip_hc_tags(m[1])
+            if had_hc and not cleaned.strip():
+                yield Message("event", "")
+            else:
+                yield Message("user", cleaned)
     elif kind == "PLANNER_RESPONSE":
         if d.get("content"):
             yield Message("agent", d["content"])

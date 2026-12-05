@@ -5,10 +5,12 @@
   check_fast_runner.py <from>..<to>      检查指定提交范围
 """
 
+import importlib.util
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +24,7 @@ ALWAYS_CHECKS = [
     "contract_manifest",    # 接口清单比对
     "lead_contract_copy",   # 接口说明拷贝比对
     "check_ruff",           # 后台 Python 的 ruff 检查，只拦新增（#1415，只查改到的 .py）
+    "check_test_timing",    # 测试 <1s 真实等待 AST 检查
 ]
 
 # ── 只改文档 → 只跑两项契约同步比对，跳过其余检查和测试 ─────────
@@ -30,7 +33,8 @@ DOC_ONLY_EXTENSIONS = {".md", ".scratch", ".txt"}
 # ── 文件本身不是模块、但测试它的是某个测试文件 ─────────────────────
 # 按文件名匹配找不到对应测试时，用这张表指明测试文件。
 FILE_TEST_ALIASES = {
-    "tools/check_fast_runner.py": ["tests/test_check_fast.py"],
+    "tools/check_fast_runner.py": ["tests/test_check_fast.py", "tests/test_check_fast_lead.py"],
+    "tools/test_deps.py": ["tests/test_check_fast.py", "tests/test_check_fast_lead.py"],
     "tools/get_gitleaks.py": ["tests/test_get_gitleaks.py"],
     "tools/secret_gate.py": ["tests/test_secret_gate.py"],
     ".githooks/pre-commit": ["tests/test_check_fast.py", "tests/test_secret_gate.py"],
@@ -41,6 +45,7 @@ FILE_TEST_ALIASES = {
     "jobs/liveness.py": ["tests/test_liveness.py"],
     "web/health.py": ["tests/test_health_api.py"],
     "orcboard": ["tests/test_orcboard_lead_guard.py"],
+    "tools/test_timing_baseline.json": ["tests/test_check_test_timing.py"],
 }
 
 # ── 公共模块：改了它时要跑的测试文件集合 ──────────────────────────
@@ -176,13 +181,13 @@ def changed_files(commit_range: str | None) -> list[str]:
             print(f"check-fast: 提交范围格式应为 <from>..<to>，收到 {commit_range!r}", file=sys.stderr)
             sys.exit(1)
         result = subprocess.run(
-            ["git", "diff", "--name-only", parts[0], parts[1]],
+            ["git", "diff", "--name-only", "--no-renames", parts[0], parts[1]],
             capture_output=True, text=True, cwd=ROOT,
         )
     else:
         # 提交前：读已暂存的文件
         result = subprocess.run(
-            ["git", "diff", "--name-only", "--cached"],
+            ["git", "diff", "--name-only", "--no-renames", "--cached"],
             capture_output=True, text=True, cwd=ROOT,
         )
         if result.returncode != 0:
@@ -191,7 +196,7 @@ def changed_files(commit_range: str | None) -> list[str]:
         staged = result.stdout.strip().splitlines()
         # 也检查未暂存但已修改的文件（工作树改动）
         result2 = subprocess.run(
-            ["git", "diff", "--name-only", "HEAD"],
+            ["git", "diff", "--name-only", "--no-renames", "HEAD"],
             capture_output=True, text=True, cwd=ROOT,
         )
         unstaged = result2.stdout.strip().splitlines() if result2.returncode == 0 else []
@@ -210,6 +215,27 @@ def is_doc_only(files: list[str]) -> bool:
     )
 
 
+def _load_test_deps():
+    """从当前 ROOT 载入 tools/test_deps.py；缺失时返回 None。"""
+    deps_path = ROOT / "tools" / "test_deps.py"
+    if not deps_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("check_fast_test_deps", deps_path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _add_all_root_tests(test_files: dict[str, str], tests_dir: Path, reason: str) -> None:
+    """将 tests/test_*.py 全部加入待跑测试集合。"""
+    for t_path in sorted(tests_dir.glob("test_*.py")):
+        if t_path.is_file():
+            test_files[t_path.relative_to(ROOT).as_posix()] = reason
+
+
 def select_tests(files: list[str]) -> tuple[list[str], list[str]]:
     """根据改动文件选出需要跑的测试文件路径和跳过原因。
 
@@ -217,6 +243,7 @@ def select_tests(files: list[str]) -> tuple[list[str], list[str]]:
     """
     test_files: dict[str, str] = {}  # path -> reason
     reasons: list[str] = []
+    support_files: list[str] = []
     tests_dir = ROOT / "tests"
 
     for f in files:
@@ -237,14 +264,20 @@ def select_tests(files: list[str]) -> tuple[list[str], list[str]]:
                 reasons.append(f"测试文件 {f} 已被删除，其余由 CI 的整套把关")
             continue
 
-        # 2. 改了 tests/ 下的非测试文件（fixture 等）→ 跑所有测试
+        # 2a. 改了 tests/lead/ → 不拉入全量根测试（交由 check-fast.sh 领队分支和 CI 处理）
+        if f.startswith("tests/lead/"):
+            reasons.append(f"改了领队测试路径 {f}，跳过全量根测试（交由 check-fast.sh 领队分支和 CI 处理）")
+            continue
+
+        # 2b. 改了 tests/support/ → 暂记后按 AST 传递引用选测
+        if f.startswith("tests/support/"):
+            support_files.append(f)
+            continue
+
+        # 2c. 改了 tests/__init__.py、tests/_*.py 或其他 tests/ 非测试文件 → 跑所有根测试
         if f.startswith("tests/"):
-            # 改了 fixture 或 _isolation.py 之类，安全起见跑全部
             reasons.append(f"改了 {f}，跑全部测试")
-            all_tests = sorted(str(t.relative_to(ROOT)) for t in tests_dir.glob("test_*.py"))
-            for t in all_tests:
-                if (ROOT / t).is_file():
-                    test_files[t] = f"改了 {f}"
+            _add_all_root_tests(test_files, tests_dir, f"改了 {f}")
             continue
 
         # 3. 改了 tools/ 下的文件
@@ -343,6 +376,27 @@ def select_tests(files: list[str]) -> tuple[list[str], list[str]]:
             continue  # 纯文档，跳过
         reasons.append(f"改了 {f}，其余由 CI 的整套把关")
 
+    if support_files:
+        deps_mod = _load_test_deps()
+        label = "、".join(support_files)
+        if deps_mod is None:
+            reasons.append(f"改了 {label}（缺少 tools/test_deps.py），跑全部根测试")
+            _add_all_root_tests(test_files, tests_dir, f"改了 {label}")
+        else:
+            selection = deps_mod.select_dependents(support_files, root=ROOT)
+            if selection.fallback:
+                reasons.append(f"改了 {label}，无法按引用收窄，跑全部根测试")
+                _add_all_root_tests(test_files, tests_dir, f"改了 {label}")
+            elif selection.root_tests:
+                reasons.append(
+                    f"改了 {label}，选出传递引用它的 {len(selection.root_tests)} 个根测试文件，其余由 CI 的整套把关"
+                )
+                for t in selection.root_tests:
+                    if (ROOT / t).is_file():
+                        test_files[t] = f"引用了 {label}"
+            else:
+                reasons.append(f"改了 {label}，无根测试引用，跳过全量根测试，其余由 CI 的整套把关")
+
     # 保证选出的集合每一项都是磁盘上真实存在的测试文件（整套测试的子集）
     valid_tests = [t for t in sorted(test_files.keys()) if (ROOT / t).is_file()]
     return valid_tests, reasons
@@ -432,6 +486,11 @@ def run_check_ruff(python: str, files: list[str]) -> bool:
     return result.returncode == 0
 
 
+def run_test_timing(python: str) -> bool:
+    """跑 tools/check_test_timing.py。"""
+    return _run_tool(python, "tools/check_test_timing.py")
+
+
 def layers_check_needed(files: list[str]) -> bool:
     """判断是否需要跑分层检查。"""
     subpackages = {"common", "collect", "domain", "store", "jobs", "act", "web", "ai"}
@@ -484,24 +543,21 @@ def run_tests(python: str, test_files: list[str]) -> bool:
     if not test_files:
         return True
 
-    tmp_base = os.environ.get("TMPDIR", "/tmp")
-    test_home = subprocess.run(
-        ["mktemp", "-d", f"{tmp_base.rstrip('/')}/orcboard-tests.XXXXXX"],
-        capture_output=True, text=True,
-    ).stdout.strip()
+    shards_script = ROOT / "tools" / "run_py_shards.py"
+    if shards_script.is_file() and len(test_files) > 1:
+        cmd = [python, str(shards_script), *test_files, "-v"]
+    else:
+        cmd = [python, "-m", "unittest"] + test_files + ["-v"]
 
-    env = os.environ.copy()
-    env["HOME"] = test_home
-    env["ORCBOARD_TEST_HOME"] = test_home
-    env["ORCBOARD_STATE"] = f"{test_home}/.local/state/orcboard/state.json"
+    tmp_base = os.environ.get("TMPDIR") or None
+    with tempfile.TemporaryDirectory(prefix="orcboard-tests.", dir=tmp_base) as test_home:
+        env = os.environ.copy()
+        env["HOME"] = test_home
+        env["ORCBOARD_TEST_HOME"] = test_home
+        env["ORCBOARD_STATE"] = f"{test_home}/.local/state/orcboard/state.json"
 
-    result = subprocess.run(
-        [python, "-m", "unittest"] + test_files + ["-v"],
-        cwd=ROOT, env=env,
-    )
-
-    subprocess.run(["rm", "-rf", test_home], capture_output=True)
-    return result.returncode == 0
+        result = subprocess.run(cmd, cwd=ROOT, env=env)
+        return result.returncode == 0
 
 
 def main() -> None:
@@ -556,6 +612,9 @@ def main() -> None:
         failed = True
     if not run_check_ruff(python, files):
         print("check-fast: FAIL check_ruff", file=sys.stderr)
+        failed = True
+    if not run_test_timing(python):
+        print("check-fast: FAIL check_test_timing", file=sys.stderr)
         failed = True
 
     # 改了 tools/move_allow/ 或 --files 列的文件时跑搬家核对

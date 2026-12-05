@@ -2068,5 +2068,205 @@ class RolesMultiRootResolutionTest(unittest.TestCase):
                         self.assertNotIn(checkout_lead, proc.stdout, proc.stdout)
 
 
+class DispatchPausedBrakeTest(WorldCase):
+    """dispatch-paused.json 物理刹车覆盖 roles.py 所有派工入口，corrupt 失败闭，不拦 relay-restart（#249）。"""
+
+    def test_dispatch_refused_for_new_tab_existing_pane_and_resume_when_paused(self):
+        pause_payload = json.dumps(
+            {
+                "paused": True,
+                "pause_merge": True,
+                "reason": "leader unresponsive",
+                "paused_at": "2026-12-01T10:00:00Z",
+                "by": "owner",
+            }
+        )
+        for label, use_new_tab in (("new-tab", True), ("existing-pane", False)):
+            with self.subTest(mode=label):
+                world = DispatchWorld(self)
+                world.write(world.coord / "dispatch-paused.json", pause_payload)
+                code, text = world.dispatch("normal", new_tab=use_new_tab)
+                self.assertEqual(code, 4, text)
+                self.assertIn("dispatch_paused", text)
+                self.assertIn("leader unresponsive", text)
+                self.assert_nothing_started(world, text)
+
+        with self.subTest(mode="resume"):
+            world = DispatchWorld(self)
+            world.write(world.coord / "dispatch-paused.json", pause_payload)
+            worktree = world.worktrees / WORKER
+            worktree.mkdir(parents=True, exist_ok=True)
+            done = lead(
+                "roles.py",
+                "dispatch",
+                "implement",
+                "--new-tab",
+                "--cwd",
+                str(worktree),
+                "--prefix",
+                "orc",
+                "--issue",
+                str(ISSUE),
+                "--resume",
+                "sess-xyz",
+                "--prompt",
+                PROMPT,
+                "--coord-dir",
+                str(world.coord),
+                cwd=world.repo,
+                env=world.env,
+            )
+            text = done.out + done.err
+            self.assertEqual(done.code, 4, text)
+            self.assertIn("dispatch_paused", text)
+            self.assert_nothing_started(world, text)
+
+    def test_dispatch_without_coord_dir_resolves_coord_via_worktree_cwd(self):
+        world = DispatchWorld(self)
+        world.write(world.repo / "README.md", "# demo\n")
+        world.git("add", "README.md")
+        world.git("commit", "-q", "-m", "init")
+        world.worktrees.mkdir(parents=True, exist_ok=True)
+        worktree = world.worktrees / WORKER
+        world.git("worktree", "add", "-q", "-b", f"issue-{ISSUE}", str(worktree))
+        repo_coord = world.repo / ".scratch" / "coord"
+        repo_coord.mkdir(parents=True, exist_ok=True)
+        world.write(
+            repo_coord / "dispatch-paused.json",
+            json.dumps({"paused": True, "pause_merge": False, "reason": "cwd resolved"}),
+        )
+
+        done = lead(
+            "roles.py",
+            "dispatch",
+            "implement",
+            "--new-tab",
+            "--cwd",
+            str(worktree),
+            "--prefix",
+            "orc",
+            "--issue",
+            str(ISSUE),
+            "--prompt",
+            PROMPT,
+            cwd=self.tmp if hasattr(self, "tmp") else world.tmp,
+            env=world.env,
+        )
+        text = done.out + done.err
+        self.assertEqual(done.code, 4, text)
+        self.assertIn("dispatch_paused", text)
+        self.assertIn("cwd resolved", text)
+        self.assert_nothing_started(world, text)
+
+    def test_dispatch_corrupt_pause_file_fails_closed(self):
+        for label, writer in (
+            ("invalid-json", lambda p: p.write_text("{bad json", encoding="utf-8")),
+            ("non-bool-paused", lambda p: p.write_text(json.dumps({"paused": "yes"}), encoding="utf-8")),
+            ("broken-symlink", lambda p: p.symlink_to(p.parent / "nonexistent.json")),
+        ):
+            with self.subTest(case=label):
+                world = DispatchWorld(self)
+                writer(world.coord / "dispatch-paused.json")
+                code, text = world.dispatch("normal")
+                self.assertEqual(code, 4, text)
+                self.assertIn("dispatch_paused", text)
+                self.assert_nothing_started(world, text)
+
+    def test_dispatch_allowed_when_paused_false_even_if_pause_merge_true(self):
+        world = DispatchWorld(self)
+        world.write(
+            world.coord / "dispatch-paused.json",
+            json.dumps({"paused": False, "pause_merge": True, "reason": "merge hold only"}),
+        )
+        code, text = world.dispatch("normal")
+        self.assertEqual(code, 0, text)
+        self.assertTrue(world.started(), text)
+
+    def test_read_dispatch_paused_unreadable_redacts_coord_dir(self):
+        world = DispatchWorld(self)
+        pause_file = world.coord / "dispatch-paused.json"
+        world.write(pause_file, json.dumps({"paused": False}))
+        if os.geteuid() != 0:
+            pause_file.chmod(0o000)
+            self.addCleanup(lambda: pause_file.exists() and pause_file.chmod(0o644))
+            state = roles.read_dispatch_paused(world.coord)
+        else:
+            with mock.patch.object(
+                Path,
+                "read_text",
+                side_effect=PermissionError(13, "Permission denied", str(pause_file)),
+            ):
+                state = roles.read_dispatch_paused(world.coord)
+        self.assertTrue(state["paused"])
+        self.assertTrue(state["pause_merge"])
+        self.assertEqual(state["error"], "PermissionError")
+        self.assertIn("PermissionError", state["reason"])
+        self.assertIn("dispatch-paused.json", state["reason"])
+        self.assertNotIn(str(world.coord), state["reason"])
+        self.assertNotIn(str(world.coord), state["error"])
+        self.assertNotIn(str(world.tmp), state["reason"])
+        self.assertNotIn(str(world.tmp), state["error"])
+
+        if os.geteuid() != 0:
+            code, text = world.dispatch("normal")
+            self.assertEqual(code, 4, text)
+            self.assertIn("dispatch_paused", text)
+            self.assertIn("PermissionError", text)
+            self.assertNotIn(str(world.coord), text)
+
+
+class RelayRestartPausedAllowedTest(GuardCase):
+    """dispatch-paused.json paused=true 时不拦 relay-restart（#249）。"""
+
+    def test_relay_restart_still_succeeds_when_paused_true(self):
+        git = shutil.which("git")
+        self.assertIsNotNone(git)
+        repo = self.tmp / "storefront"
+        repo.mkdir()
+        done = REAL_RUN([git, "init", "-q", "-b", "main"], cwd=repo, capture_output=True, text=True, timeout=TIMEOUT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        coord_dir = repo / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True)
+        (coord_dir / "dispatch-paused.json").write_text(
+            json.dumps({"paused": True, "pause_merge": True, "reason": "pause all new work"}),
+            encoding="utf-8",
+        )
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        finished.wait(timeout=TIMEOUT)
+        relay_state = {
+            "pid": finished.pid,
+            "step": "woken",
+            "woken_from": "waiting_implementer",
+            "launch_args": [
+                "--issue", "7", "--prefix", "orc", "--repo", str(repo), "--target", "dev",
+                "--worktree-root", str(self.tmp / "worktrees"), "--risk", "high", "--start", "test-writer",
+            ],
+            "workers": {"implement": {"name": "orc-x7", "pane": "w1:p4"}},
+            "seen_checks": ["test"],
+        }
+        (coord_dir / "relay-7.json").write_text(json.dumps(relay_state, indent=2), encoding="utf-8")
+        self.write_dispatch(coord_dir, "required")
+        previous = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, previous)
+        clear_fakes()
+        self.addCleanup(clear_fakes)
+        herdr_state = fh.new_world(self.tmp / "herdr-restart")
+        fh.add_workspace(herdr_state, "w1", label="orc", cwd=repo)
+        fh.add_tab(herdr_state, "w1:t3", ws="w1", label="orc-q7")
+        fh.add_pane(herdr_state, "w1:p3", tab="w1:t3", cwd=repo)
+        fh.add_tab(herdr_state, "w1:t4", ws="w1", label="orc-x7")
+        fh.add_pane(herdr_state, "w1:p4", tab="w1:t4", cwd=repo)
+        fh.install_fake_herdr(herdr_state)
+        shim = self.shim()
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "w1", **run_support.fake_env()}), \
+                mock.patch.object(roles, "SHIM_DIR", shim), \
+                contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            code = roles.main(["relay-restart", "--prefix", "orc", "--issue", "7"])
+        self.assertEqual(code, 0, printed.getvalue())
+        self.assertEqual([r["tab"] for r in fh.closed(herdr_state) if r["what"] == "tab"], ["w1:t3"])
+
+
 if __name__ == "__main__":
     unittest.main()

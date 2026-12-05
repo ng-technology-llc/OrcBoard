@@ -62,9 +62,9 @@ LOG_TAIL_CHARS = 120
 # Contract lines already printed by this process (contract-warn / contract-unavailable).
 _CONTRACT_LOG_SEEN: set[str] = set()
 # Quick scan (issue #1022): wakes, merges and red markers are read every quick interval while the
-# full scan keeps --interval. A merge-only exit waits MERGE_BATCH_SECONDS for more merges first.
+# full scan keeps --interval. Merge-only exits immediately without batching.
 QUICK_INTERVAL_SECONDS = 45.0
-MERGE_BATCH_SECONDS = 90.0
+MERGE_BATCH_SECONDS = 0.0
 RED_MARKER_NAMES = ("main-red", "deploy-red")
 # A failed post-merge CI check writes `<branch>-ci-red` (main-ci-red for main), one per target (#1794).
 CI_RED_SUFFIX = "-ci-red"
@@ -1027,6 +1027,27 @@ def this_repo_in_sources(home: Path, checkout: str) -> bool:
     return False
 
 
+def _is_orcboard_checkout(checkout: str) -> bool:
+    return (Path(checkout) / "orc" / "entry" / "skills.py").is_file()
+
+
+def is_self_installed_lead(user_home: Path | None = None, checkout: str | None = None) -> bool:
+    """True when a self-installed orcboard lead marker matches `checkout` (or any root when `checkout` is None)."""
+    for root in _product.installed_skill_roots(home=user_home):
+        marker = root / "lead" / ".ng-managed.json"
+        if not marker.is_file():
+            continue
+        data = read_json_object(marker)
+        if data.get("managed_by") != "orcboard":
+            continue
+        if checkout is None or _is_orcboard_checkout(checkout):
+            return True
+        commit = str(data.get("project_commit") or "").strip()
+        if COMMIT_PATTERN.fullmatch(commit) and commit_in_repo(checkout, commit):
+            return True
+    return False
+
+
 def background_pass(
     coord_dir: str, now: datetime, home: Path | None = None
 ) -> list[tuple[str, str, str]]:
@@ -1039,9 +1060,12 @@ def background_pass(
     it or on a newer commit. It reads ~/.ng-skill-sync only, never writes there, and never
     fetches. A missing or malformed file, or a commit this repository does not have, raises nothing.
     """
+    user_home = home.parent if (home is not None and home.name == SYNC_DIR_NAME) else None
     home = home or sync_dir()
     checkout = main_checkout(coord_dir)
     if checkout is None or not this_repo_in_sources(home, checkout):
+        return []
+    if is_self_installed_lead(user_home=user_home, checkout=checkout):
         return []
     code, out, _ = run_tool(
         ["git", "-C", checkout, "rev-parse", "--verify", "--quiet", "origin/main^{commit}"]
@@ -1139,9 +1163,12 @@ def project_gate_pass(coord_dir: str, home: Path | None = None) -> list[tuple[st
     there and never fetches. A missing or malformed file, a source that is not this checkout,
     or a commit this repository does not have raises nothing.
     """
+    user_home = home.parent if (home is not None and home.name == SYNC_DIR_NAME) else None
     home = home or sync_dir()
     checkout = main_checkout(coord_dir)
     if checkout is None:
+        return []
+    if is_self_installed_lead(user_home=user_home, checkout=checkout):
         return []
     sources = read_json_object(home / "project-gates.json").get("sources")
     if not isinstance(sources, dict):
@@ -1541,6 +1568,8 @@ def wait_for_merge_batch(
 
     Any other event ends the wait at once. `sleep` and `clock` are injected by the tests.
     """
+    if window <= 0:
+        return list(first)
     sleep_fn = sleep or time.sleep
     clock_fn = clock or time.monotonic
     events = list(first)

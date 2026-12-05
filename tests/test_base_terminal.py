@@ -19,6 +19,7 @@ import contextlib
 import dataclasses
 import importlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -75,6 +76,23 @@ FIELDS = {
     "ProcInfo": ("shell_pid", "foreground"),
     "Health": ("version", "server_ok", "detail"),
     "Ended": ("ref", "exit_code", "reason"),
+    "TerminalEvent": (
+        "type",
+        "ref",
+        "seq",
+        "status",
+        "turn",
+        "state",
+        "exit_code",
+        "reason",
+        "changed_at_ms",
+        "changed_at",
+        "project",
+        "name",
+        "labels",
+        "data",
+    ),
+    "EphemeralResult": ("output", "exit_code", "reason", "timed_out", "blocked", "ref", "cleaned", "complete", "read_why"),
 }
 
 # 只读白名单：只多放行 `herdr pane read`（本机和 --machine），别的照旧。
@@ -597,6 +615,51 @@ class ReadonlyInstanceTest(TerminalCase):
             health = self.terminal.health()
         self.assertEqual(health, self.terminal.Health(version=None, server_ok=False, detail="readonly"))
 
+    def test_readonly_instance_allows_hc_events_without_writing(self):
+        hc_state = self.tmp / "hc" / "state.json"
+        fhc.init_state(hc_state)
+        fhc.install_fake_hc(hc_state)
+        fhc.add_terminal(
+            hc_state,
+            ALPHA,
+            tid="t1b",
+            name="orc-ro1",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "alpha", "orc.kind": "claude"},
+        )
+        fhc.set_status(hc_state, "t1b", "working")
+        fhc.set_status(hc_state, "t1b", "done")
+
+        self.assertTrue(readonly.is_allowed(["hc", "events", "--json", "--label", "orc.managed=1"]))
+        for blocked in (
+            ["hc", "connect"],
+            ["hc", "run", "--bg", "--no-parent", "--", "true"],
+            ["hc", "send", "t1b", "hi"],
+            ["hc", "kill", "t1b"],
+            ["hc", "rm", "t1b"],
+        ):
+            self.assertFalse(readonly.is_allowed(blocked), blocked)
+
+        before_records = list(fhc.load(hc_state)["records"])
+        with self.env(**run.fake_env()), mock.patch.object(readonly, "ENABLED", True), \
+                mock.patch.dict(readonly._last_refused, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch("orc.base._hc._rpc_call", side_effect=AssertionError("readonly events must not call hc connect")):
+                evs = list(itertools.islice(self.terminal.events(label="orc.managed=1"), 3))
+            for blocked_call in (
+                lambda: self.terminal.send("t1b", "blocked"),
+                lambda: self.terminal.run_ephemeral(["echo", "hi"], cwd=ALPHA),
+                lambda: self.hc_backend.close("t1b"),
+            ):
+                err = self.error("readonly", blocked_call)
+                self.assertEqual(err.kind, "readonly")
+        self.assertEqual([(e.type, e.ref, e.status) for e in evs[:2]], [("status", "t1b", "working"), ("status", "t1b", "done")])
+        self.assertEqual(evs[2].type, "turn")
+        self.assertEqual(evs[2].turn, 1)
+        after_records = [r for r in fhc.load(hc_state)["records"] if r["action"] != "events"]
+        self.assertEqual(after_records, [r for r in before_records if r["action"] != "events"])
+
 
 class ReadonlyWhitelistTest(unittest.TestCase):
     """白名单本身，不经口子。"""
@@ -618,10 +681,144 @@ class ReadonlyWhitelistTest(unittest.TestCase):
 # ---------------------------------------------------------------------------------------- 事件
 
 
-class EventsTest(ModuleCase):
-    def test_events_is_unsupported_in_this_batch(self):
+class EventsTest(TerminalCase):
+    def test_events_keeps_herdr_world_unsupported(self):
         self.error("unsupported", self.terminal.events)
         self.error("unsupported", self.terminal.events, project="alpha")
+        self.error("unsupported", self.terminal.events, terminal=CLAUDE)
+        self.error("unsupported", self.terminal.events, children_of=CLAUDE)
+
+    def test_events_dual_world_routes_hc_and_keeps_herdr_explicit_unsupported(self):
+        hc_state = self.tmp / "hc" / "state.json"
+        fhc.init_state(hc_state)
+        fhc.install_fake_hc(hc_state)
+        fhc.add_terminal(
+            hc_state,
+            GAMMA,
+            tid="t1b",
+            name="orc-c1",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "gamma"},
+        )
+        fhc.set_status(hc_state, "t1b", "working")
+        with self.env(**run.fake_env()):
+            self.error("unsupported", self.terminal.events, terminal=CLAUDE)
+            self.error("unsupported", self.terminal.events, project="alpha")
+            with self.env(HERDR_PANE_ID=CLAUDE):
+                self.error("unsupported", self.terminal.events)
+                with mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "hc" else "/bin/" + cmd):
+                    self.error("unsupported", self.terminal.events, label="orc.managed=1")
+            got = list(itertools.islice(self.terminal.events(label="orc.managed=1"), 1))
+        self.assertEqual([(e.type, e.ref, e.status, e.project) for e in got], [("status", "t1b", "working", "gamma")])
+
+    def test_events_herdr_env_routes_hc_by_name_target_and_hc_only_project(self):
+        hc_state = self.tmp / "hc" / "state.json"
+        fhc.init_state(hc_state)
+        fhc.install_fake_hc(hc_state)
+        fhc.add_terminal(
+            hc_state,
+            GAMMA,
+            tid="t1b",
+            name="orc-c1",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "gamma"},
+        )
+        fhc.add_terminal(
+            hc_state,
+            GAMMA,
+            tid="t2b",
+            name="orc-c2",
+            parent="t1b",
+            template="claude",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "gamma"},
+        )
+        fhc.set_status(hc_state, "t1b", "working")
+        fhc.set_status(hc_state, "t2b", "blocked")
+
+        for herdr_env in (
+            {"HERDR_ENV": "1"},
+            {"HERDR_ENV": "1", "HERDR_PANE_ID": CLAUDE, "HERDR_WORKSPACE_ID": "w1"},
+        ):
+            with self.subTest(herdr_env=herdr_env), self.env(**run.fake_env(), **herdr_env):
+                self.terminal._reset_hc_cooldown()
+                by_term_name = list(
+                    itertools.islice(self.terminal.events(terminal="orc-c1", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.status) for e in by_term_name], [("t1b", "orc-c1", "working")])
+
+                by_children_name = list(
+                    itertools.islice(self.terminal.events(children_of="orc-c1", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual(
+                    [(e.ref, e.name, e.type, e.status) for e in by_children_name],
+                    [("t2b", "orc-c2", "blocked", "blocked")],
+                )
+
+                by_name = list(
+                    itertools.islice(self.terminal.events(name="orc-c1", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.status) for e in by_name], [("t1b", "orc-c1", "working")])
+
+                # Pre-subscribing by `name=` before the hc terminal exists must also route to `hc`.
+                fhc.configure_events(
+                    hc_state,
+                    scripts=[
+                        {
+                            "events": [
+                                {
+                                    "jsonrpc": "2.0",
+                                    "method": "event",
+                                    "params": {
+                                        "seq": 99,
+                                        "terminal": "t9b",
+                                        "type": "created",
+                                        "data": {
+                                            "address": "t9b",
+                                            "name": "orc-future",
+                                            "labels": {"orc.project": "gamma"},
+                                            "state": "live",
+                                        },
+                                    },
+                                }
+                            ]
+                        }
+                    ],
+                )
+                by_future_name = list(
+                    itertools.islice(self.terminal.events(name="orc-future", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.type) for e in by_future_name], [("t9b", "orc-future", "created")])
+                fhc.configure_events(hc_state, scripts=[])
+
+                by_status = list(
+                    itertools.islice(self.terminal.events(status="working", reconnect=False, timeout=5.0), 1)
+                )
+                self.assertEqual([(e.ref, e.name, e.status) for e in by_status], [("t1b", "orc-c1", "working")])
+
+                by_hc_project = list(
+                    itertools.islice(self.terminal.events(project="gamma", reconnect=False, timeout=5.0), 2)
+                )
+                self.assertEqual(
+                    [(e.ref, e.project, e.status) for e in by_hc_project],
+                    [("t1b", "gamma", "working"), ("t2b", "gamma", "blocked")],
+                )
+
+                # Pure Herdr world/targets/projects and bare events() remain unsupported.
+                self.error("unsupported", self.terminal.events)
+                self.error("unsupported", self.terminal.events, terminal="orc-x7")
+                self.error("unsupported", self.terminal.events, children_of="orc-x7")
+                self.error("unsupported", self.terminal.events, project="alpha")
+                self.error("unsupported", self.terminal.events, project="alpha", name="orc-c1")
+
+        # When hc server is down inside Herdr env, name=/status= falls back to unsupported.
+        with self.env(**run.fake_env(), HERDR_ENV="1", HERDR_PANE_ID=CLAUDE):
+            fhc.set_down(hc_state, True)
+            self.terminal._reset_hc_cooldown()
+            self.error("unsupported", self.terminal.events, name="orc-c1", timeout=5.0)
+            self.error("unsupported", self.terminal.events, status="working", timeout=5.0)
 
 
 # ---------------------------------------------------------------------------------------- 给看板过渡用的两个
@@ -1228,6 +1425,284 @@ class HcAndDualWorldTest(ModuleCase):
         with mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "herdr" else real_which(cmd, *a, **kw)), \
              mock.patch.object(readonly, "ENABLED", True):
             self.assertEqual(self.terminal.health(), self.terminal.Health(None, False, "readonly"))
+
+    def test_finished_hc_terminal_is_hidden_by_get_and_cleaned_by_close(self):
+        def close_and_verify(target: str, tid: str) -> None:
+            hc_calls = []
+            orig_run = self.hc_backend._run
+
+            def spy_run(*args, **kwargs):
+                hc_calls.append(args)
+                return orig_run(*args, **kwargs)
+
+            with mock.patch.object(self.hc_backend, "_run", side_effect=spy_run):
+                self.assertIs(self.terminal.close(target), True)
+            self.assertIn(("kill", tid, "--json"), hc_calls)
+            self.assertIn(("rm", tid, "--json"), hc_calls)
+            self.assertIn(tid, [r["address"] for r in fhc.removed(self.hc)])
+            self.assertNotIn(tid, fhc.load(self.hc)["machines"][""]["terminals"])
+            self.assertIs(self.terminal.close(target), False)
+
+        # 1. prefer_hc=True（处于 hc 终端内）：启动并结束成 state == "finished" 后，
+        #    terminal.get(name) 与 terminal.get(tid) 均返回 None；terminal.close(name) 仍返回 True 且调用 kill + rm。
+        with self.env(HC_TERMINAL_ID="t1b"):
+            launched = self.terminal.launch(
+                self.terminal.LaunchSpec(
+                    name="orc-fin1",
+                    place=self.terminal.Place(project="alpha"),
+                    cwd=self.proj_a,
+                    argv=["sleep", "1"],
+                )
+            )
+            fhc.finish_terminal(self.hc, launched.ref, exit_code=0, reason="exited")
+            self.assertIsNone(self.terminal.get("orc-fin1"))
+            self.assertIsNone(self.terminal.get(launched.ref))
+            close_and_verify("orc-fin1", launched.ref)
+
+        # 2. not _prefer_hc()（处于 Herdr 环境且无 HC_TERMINAL_ID，herdr 仍在运行）：
+        #    对 finished 的 hc 终端，get 返回 None，close(name) 仍兜底到 hc 清理并返回 True。
+        with self.env(HC_TERMINAL_ID="t1b"):
+            launched2 = self.terminal.launch(
+                self.terminal.LaunchSpec(
+                    name="orc-fin2",
+                    place=self.terminal.Place(project="alpha"),
+                    cwd=self.proj_a,
+                    argv=["sleep", "1"],
+                )
+            )
+        fhc.finish_terminal(self.hc, launched2.ref, exit_code=1, reason="exited")
+        with self.env(HC_TERMINAL_ID=None, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1"):
+            self.assertIsNone(self.terminal.get("orc-fin2"))
+            self.assertIsNone(self.terminal.get(launched2.ref))
+            close_and_verify("orc-fin2", launched2.ref)
+            self.assertEqual(fh.closed(self.herdr), [])
+
+        # 3. not _prefer_hc() 时按 tid 关闭 finished 的 hc 终端也应正常清理并返回 True。
+        with self.env(HC_TERMINAL_ID="t1b"):
+            launched3 = self.terminal.launch(
+                self.terminal.LaunchSpec(
+                    name="orc-fin3",
+                    place=self.terminal.Place(project="alpha"),
+                    cwd=self.proj_a,
+                    argv=["sleep", "1"],
+                )
+            )
+        fhc.finish_terminal(self.hc, launched3.ref, exit_code=0, reason="exited")
+        with self.env(HC_TERMINAL_ID=None, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1"):
+            close_and_verify(launched3.ref, launched3.ref)
+
+    def test_finished_hc_terminal_read_processes_get_close_across_herdr_states(self):
+        def launch_and_finish(name: str) -> str:
+            with self.env(HC_TERMINAL_ID="t1b"):
+                launched = self.terminal.launch(
+                    self.terminal.LaunchSpec(
+                        name=name,
+                        place=self.terminal.Place(project="alpha"),
+                        cwd=self.proj_a,
+                        argv=["sleep", "1"],
+                    )
+                )
+            fhc.set_screen(self.hc, launched.ref, "fin screen\n", history="fin hist\n")
+            fhc.finish_terminal(self.hc, launched.ref, exit_code=0, reason="exited")
+            return launched.ref
+
+        def verify_finished(name: str, tid: str, *, check_second_close: bool) -> None:
+            hc_calls = []
+            orig_run = self.hc_backend._run
+
+            def spy_run(*args, **kwargs):
+                hc_calls.append(args)
+                return orig_run(*args, **kwargs)
+
+            self.assertIsNone(self.terminal.get(tid))
+            self.assertIsNone(self.terminal.get(name))
+            self.assertEqual(self.terminal.read(name, source="recent"), "fin hist\nfin screen\n")
+            self.assertEqual(self.terminal.read(name, source="visible"), "fin screen\n")
+            self.assertEqual(
+                self.terminal.processes(name),
+                self.terminal.ProcInfo(shell_pid=None, foreground=()),
+            )
+            with mock.patch.object(self.hc_backend, "_run", side_effect=spy_run):
+                self.assertIs(self.terminal.close(name), True)
+            self.assertIn(("kill", tid, "--json"), hc_calls)
+            self.assertIn(("rm", tid, "--json"), hc_calls)
+            self.assertIn(tid, [r["address"] for r in fhc.removed(self.hc)])
+            self.assertNotIn(tid, fhc.load(self.hc)["machines"][""]["terminals"])
+            if check_second_close:
+                self.assertIs(self.terminal.close(name), False)
+
+        # 1. herdr 在运行（含无 HC_TERMINAL_ID 的看板/Herdr 场景，及有 HC_TERMINAL_ID 场景）：
+        #    按名字读已结束 hc 终端的 read/processes/close 均正常工作，且不存在的名字仍走 herdr 报 gone。
+        for idx, env_cfg in enumerate(
+            (
+                {"HC_TERMINAL_ID": None, "HERDR_ENV": None, "HERDR_PANE_ID": None, "HERDR_WORKSPACE_ID": None},
+                {"HC_TERMINAL_ID": None, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID": "w1"},
+                {"HC_TERMINAL_ID": "t1b", "HERDR_ENV": None, "HERDR_PANE_ID": None, "HERDR_WORKSPACE_ID": None},
+            )
+        ):
+            name = f"orc-frun{idx}"
+            tid = launch_and_finish(name)
+            with self.subTest(mode="herdr_running", env_cfg=env_cfg), self.env(**env_cfg):
+                verify_finished(name, tid, check_second_close=True)
+        with self.env(HC_TERMINAL_ID=None, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1"):
+            self.error("gone", self.terminal.read, "orc-nobody", source="recent")
+            self.error("gone", self.terminal.processes, "orc-nobody")
+
+        # 2. herdr 不存在（PATH 中完全无 herdr，及 bad-interpreter 无法启动）两种情形，各测有/无 HC_TERMINAL_ID。
+        hc_bin = shutil.which("hc")
+        self.assertIsNotNone(hc_bin)
+        hc_only_dir = self.tmp / "hc-only-bin"
+        hc_only_dir.mkdir()
+        hc_wrapper = hc_only_dir / "hc"
+        hc_wrapper.write_text(f"#!/bin/sh\nexec {hc_bin} \"$@\"\n", encoding="utf-8")
+        hc_wrapper.chmod(0o755)
+
+        bad_herdr_dir = self.tmp / "bad-herdr"
+        bad_herdr_dir.mkdir()
+        bad_herdr = bad_herdr_dir / "herdr"
+        bad_herdr.write_text("#!/nonexistent/interpreter\n", encoding="utf-8")
+        bad_herdr.chmod(0o755)
+
+        sys_tail = os.pathsep.join(
+            [str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]
+        )
+        no_herdr_path = f"{hc_only_dir}{os.pathsep}{sys_tail}"
+        bad_herdr_path = f"{bad_herdr_dir}{os.pathsep}{hc_only_dir}{os.pathsep}{sys_tail}"
+
+        env_cases = (
+            ("with_hc_env", {"HC_TERMINAL_ID": "t1b", "HERDR_ENV": None, "HERDR_PANE_ID": None, "HERDR_WORKSPACE_ID": None}, True),
+            ("without_hc_env", {"HC_TERMINAL_ID": None, "HERDR_ENV": None, "HERDR_PANE_ID": None, "HERDR_WORKSPACE_ID": None}, True),
+            ("herdr_env_stale", {"HC_TERMINAL_ID": None, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID": "w1"}, False),
+        )
+
+        for label, env_cfg, check_second in env_cases:
+            name_none = f"orc-fn-{label}"
+            tid_none = launch_and_finish(name_none)
+            with self.subTest(mode="herdr_absent", case=label), \
+                 self.env(PATH=no_herdr_path, **env_cfg):
+                self.terminal._reset_hc_cooldown()
+                verify_finished(name_none, tid_none, check_second_close=check_second)
+                if check_second:
+                    self.assertIsNone(self.terminal.get("orc-nobody"))
+
+            name_bad = f"orc-fb-{label}"
+            tid_bad = launch_and_finish(name_bad)
+            with self.subTest(mode="herdr_bad_bin", case=label), \
+                 self.env(PATH=bad_herdr_path, **env_cfg):
+                self.terminal._reset_hc_cooldown()
+                verify_finished(name_bad, tid_bad, check_second_close=check_second)
+                if check_second:
+                    self.assertIsNone(self.terminal.get("orc-nobody"))
+
+        # 3. herdr 服务未运行（not_running），各测有/无 HC_TERMINAL_ID。
+        fh.set_down(self.herdr, True)
+        try:
+            for label, env_cfg, check_second in env_cases:
+                name_down = f"orc-fd-{label}"
+                tid_down = launch_and_finish(name_down)
+                with self.subTest(mode="herdr_not_running", case=label), self.env(**env_cfg):
+                    self.terminal._reset_hc_cooldown()
+                    verify_finished(name_down, tid_down, check_second_close=check_second)
+                    if check_second:
+                        self.assertIsNone(self.terminal.get("orc-nobody"))
+        finally:
+            fh.set_down(self.herdr, False)
+
+    def test_remote_hc_name_read_processes_and_close_keep_machine_prefix(self):
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t7a",
+            name="hc-local",
+            template="claude",
+            status="idle",
+            argv=["zsh"],
+            pid=4194420,
+            fg_name="claude",
+            fg_argv=["claude"],
+            fg_pid=4194421,
+            fg_cwd=str(self.proj_a),
+            screen="local t7a screen\n",
+            history="local t7a hist\n",
+        )
+        fhc.add_machine(self.hc, "box", "box.example.com", state="connected")
+        fhc.add_terminal(
+            self.hc,
+            "/srv/demo/remote-box",
+            tid="t7a",
+            machine="box",
+            name="hc-far",
+            template="codex",
+            status="working",
+            argv=["zsh"],
+            pid=4194430,
+            fg_name="codex",
+            fg_argv=["codex"],
+            fg_pid=4194431,
+            fg_cwd="/srv/demo/remote-box",
+            screen="remote box t7a screen\n",
+            history="remote box t7a hist\n",
+        )
+        self.hc_backend.forget_caches()
+
+        hc_bin = shutil.which("hc")
+        self.assertIsNotNone(hc_bin)
+        hc_only_dir = self.tmp / "hc-only-remote-bin"
+        hc_only_dir.mkdir()
+        hc_wrapper = hc_only_dir / "hc"
+        hc_wrapper.write_text(f'#!/bin/sh\nexec "{hc_bin}" "$@"\n', encoding="utf-8")
+        hc_wrapper.chmod(0o755)
+
+        expected_remote_proc = self.terminal.ProcInfo(
+            shell_pid=4194430,
+            foreground=(
+                self.terminal.Proc(
+                    pid=4194431,
+                    name="codex",
+                    argv=("codex",),
+                    cwd="/srv/demo/remote-box",
+                ),
+            ),
+        )
+        env_cases = (
+            (
+                "with_hc_env",
+                {"HC_TERMINAL_ID": "t1b"},
+            ),
+            (
+                "herdr_absent_no_hc_env",
+                {
+                    "PATH": str(hc_only_dir),
+                    "HC_TERMINAL_ID": None,
+                    "HERDR_ENV": None,
+                    "HERDR_PANE_ID": None,
+                    "HERDR_WORKSPACE_ID": None,
+                },
+            ),
+        )
+
+        for mode, env_cfg in env_cases:
+            with self.env(**env_cfg):
+                self.terminal._reset_hc_cooldown()
+                with self.subTest(mode=mode, op="read"):
+                    self.assertEqual(
+                        self.terminal.read("box/hc-far", source="visible"),
+                        "remote box t7a screen\n",
+                    )
+                    self.assertEqual(
+                        self.terminal.read("box/hc-far", source="recent"),
+                        "remote box t7a hist\nremote box t7a screen\n",
+                    )
+                with self.subTest(mode=mode, op="processes"):
+                    self.assertEqual(self.terminal.processes("box/hc-far"), expected_remote_proc)
+                with self.subTest(mode=mode, op="close"):
+                    self.error("invalid", self.terminal.close, "box/hc-far")
+                    self.assertIn("t7a", fhc.load(self.hc)["machines"][""]["terminals"])
+                    self.assertIn("t7a", fhc.load(self.hc)["machines"]["box"]["terminals"])
+                    self.assertEqual(self.terminal.read("t7a", source="visible"), "local t7a screen\n")
+                    self.assertEqual(self.terminal.read("box/t7a", source="visible"), "remote box t7a screen\n")
+                    self.assertEqual(fhc.killed(self.hc), [])
+                    self.assertEqual(fhc.removed(self.hc), [])
 
 
 if __name__ == "__main__":

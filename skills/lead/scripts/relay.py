@@ -42,6 +42,7 @@ import roles as lead_roles
 import reruns as lead_reruns
 import stats as lead_stats
 import _product
+from common.dispatch_pause import read_dispatch_paused
 from orc.base import github, screen, terminal
 
 SETTLE_RETRY_INTERVAL = 60.0
@@ -58,6 +59,7 @@ WORKER_WAIT_TIMEOUT = 7200.0  # 2 hours; past it, a working worker with recent a
 WORKER_QUIET_WINDOW = 1200.0  # 20 minutes without output or a new commit means no activity
 WORKER_WAIT_HARD_CAP = 21600.0  # 6 hours from the start of a wait, whatever the activity
 WORKER_STALL_TIMEOUT = 600.0  # 10 minutes; an idle worker this long without new output has stopped
+DONE_STALL_TIMEOUT = 90.0  # 90 seconds; a done worker this long without a conclusion has stopped
 BLOCKED_RECHECK_SECONDS = 45.0  # a blocked worker is rechecked after this wait; Claude Code auto-denies its prompt in about 16 s
 BLOCKED_PANE_CHANGING_CAP_SECONDS = 900.0  # 15 minutes; Herdr continuously reporting blocked wakes after this cap
 # Self-heal reasons: a silent worker is prompted once, replaced once, then woken.
@@ -65,7 +67,7 @@ BLOCKED_PANE_CHANGING_CAP_SECONDS = 900.0  # 15 minutes; Herdr continuously repo
 SELF_HEAL_REDISPATCH_REASONS = ("no-conclusion", "loop")
 # #1004: roles.py could not get the worker to its prompt, so its tab is closed
 # before the wake. The worker never received the brief, so this is not a retirement.
-UNSTARTED_DISPATCH_CODES = ("agent_not_ready", "agent_name_taken")
+UNSTARTED_DISPATCH_CODES = ("agent_not_ready", "agent_name_taken", "dispatch_paused")
 RE_COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 DISPATCH_RETRY_INTERVAL = 300.0  # 5 minutes between dispatch retries (busy or no agent)
 DISPATCH_RETRY_ATTEMPTS = 12
@@ -1820,6 +1822,10 @@ class Relay:
         else:
             self.main_red_poll_interval = 300.0 if self.poll_interval >= 10.0 else self.poll_interval
         self.main_red_max_wait = float(getattr(args, "main_red_max_wait", 14400.0))
+        self.pause_merge_poll_interval = (
+            60.0 if self.poll_interval >= 10.0 else self.poll_interval
+        )
+        self._merge_pause_log_key: str | None = None
         self.ci_incident_max_wait = float(
             getattr(args, "ci_incident_max_wait", CI_INCIDENT_MAX_WAIT)
         )
@@ -1886,6 +1892,10 @@ class Relay:
             self.worker_loop_esc_timeout = max(
                 self.poll_interval * (WORKER_LOOP_ESC_TIMEOUT / 10.0), 0.05
             )
+        explicit_worker_stall = (
+            getattr(args, "worker_stall_timeout", None) is not None
+            or getattr(args, "worker_stalled_timeout", None) is not None
+        )
         if getattr(args, "worker_stall_timeout", None) is not None:
             self.worker_stall_timeout = float(args.worker_stall_timeout)
         elif getattr(args, "worker_stalled_timeout", None) is not None:
@@ -1895,6 +1905,17 @@ class Relay:
         else:
             self.worker_stall_timeout = max(
                 self.poll_interval * (WORKER_STALL_TIMEOUT / 10.0), 0.05
+            )
+        done_stall_arg = getattr(args, "done_stall_timeout", None)
+        if done_stall_arg is not None:
+            self.done_stall_timeout = float(done_stall_arg)
+        elif explicit_worker_stall:
+            self.done_stall_timeout = min(self.worker_stall_timeout, DONE_STALL_TIMEOUT)
+        elif self.poll_interval >= 10.0:
+            self.done_stall_timeout = DONE_STALL_TIMEOUT
+        else:
+            self.done_stall_timeout = max(
+                self.poll_interval * (DONE_STALL_TIMEOUT / 10.0), 0.05
             )
         blocked_recheck = getattr(args, "blocked_recheck_seconds", None)
         self.blocked_recheck_seconds = (
@@ -1949,9 +1970,13 @@ class Relay:
         # #2753: filled by load_guard_env; empty while the project's privacy is off.
         self.guard_env: dict[str, str] = {}
 
+        self.watch_target_ci_mode = bool(getattr(args, "watch_target_ci", False))
         self.state_file = self.coord_dir / f"relay-{self.issue}.json"
         self.log_file = self.coord_dir / f"relay-{self.issue}.log"
-        for private_path in (self.state_file, self.log_file):
+        private_paths = (
+            (self.log_file,) if self.watch_target_ci_mode else (self.state_file, self.log_file)
+        )
+        for private_path in private_paths:
             if private_path.is_file():
                 os.chmod(private_path, 0o600)
 
@@ -1965,7 +1990,7 @@ class Relay:
             except Exception:
                 pass
 
-        self.state: dict[str, Any] = self.load_state()
+        self.state: dict[str, Any] = {} if self.watch_target_ci_mode else self.load_state()
         self.worker_loop_counts: dict[str, int] = self.state.setdefault("worker_loop_counts", {})
         self._last_candidate_comment: dict[str, dict[str, Any] | None] = {}
         self._update_slot_touched = False  # #1519: this relay has used update-slots.json
@@ -1975,6 +2000,7 @@ class Relay:
         self._active_role: str | None = None
         self.clock: Callable[[], float] = time.time
         self.sleep: Callable[[float], None] = time.sleep
+        self.popen: Callable[..., Any] = subprocess.Popen
         if os.environ.get(TEST_TIMING_ENV) == "1":
             self._apply_test_timing()
         try:
@@ -2009,6 +2035,34 @@ class Relay:
         self.main_ci_poll_interval = 0.01
         self.merge_error_poll_interval = 0.01
         self.merge_error_max_polls = 5
+        self.pause_merge_poll_interval = 0.01
+
+    def read_dispatch_paused(self) -> dict[str, Any]:
+        """Read <coord-dir>/dispatch-paused.json; malformed files fail closed."""
+        return read_dispatch_paused(getattr(self, "coord_dir", None))
+
+    def wait_if_merge_paused(self, pr: int) -> bool:
+        """Hold before gh pr merge while pause_merge is true, keeping step='merging'."""
+        pause_state = self.read_dispatch_paused()
+        if not pause_state["pause_merge"]:
+            if getattr(self, "_merge_pause_log_key", None) is not None:
+                self._merge_pause_log_key = None
+                self.log(f"PR #{pr}: pause_merge cleared, resuming merge")
+            return False
+
+        reason = pause_state["reason"]
+        log_key = reason or "__paused__"
+        if getattr(self, "_merge_pause_log_key", None) != log_key:
+            first_enter = getattr(self, "_merge_pause_log_key", None) is None
+            self._merge_pause_log_key = log_key
+            detail = f" ({reason})" if reason else ""
+            self.log(f"PR #{pr}: merge held by dispatch-paused.json{detail}")
+            if first_enter:
+                self.save_state()
+
+        interval = float(getattr(self, "pause_merge_poll_interval", 0.01))
+        self.sleep(interval)
+        return True
 
     def log(self, message: str) -> None:
         timestamp = datetime.now(timezone.utc).isoformat()
@@ -2574,6 +2628,8 @@ class Relay:
         return done_dt > max(amendment_times)
 
     def save_state(self, step: str | None = None) -> None:
+        if getattr(self, "watch_target_ci_mode", False):
+            return
         if step is not None:
             self.state["step"] = step
         self.state["pid"] = os.getpid()
@@ -4018,6 +4074,83 @@ class Relay:
             detail = close_res.stderr.strip() or close_res.stdout.strip() or "gh failed"
             self.log(f"Issue close failed for #{self.issue}: {detail}")
 
+    def spawn_target_ci_watcher(self, waiting_sha: str) -> None:
+        """Spawn a detached process in the main repo checkout to monitor non-main CI."""
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--watch-target-ci",
+            "--waiting-main-sha",
+            waiting_sha,
+            "--issue",
+            str(self.issue),
+            "--prefix",
+            self.prefix,
+            "--repo",
+            str(self.repo),
+            "--target",
+            self.target,
+            "--worktree-root",
+            str(self.worktree_root),
+            "--risk",
+            self.risk,
+            "--coord-dir",
+            str(self.coord_dir),
+            "--workspace",
+            self.workspace,
+            "--poll-interval",
+            str(self.poll_interval),
+            "--main-ci-poll-interval",
+            str(self.main_ci_poll_interval),
+            "--main-ci-max-wait",
+            str(self.main_ci_max_wait),
+        ]
+        try:
+            self.popen(
+                cmd,
+                cwd=str(self.repo),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError as exc:
+            self.log(f"failed to spawn target CI watcher for {waiting_sha}: {exc}")
+            return
+        self.log(f"spawned target CI watcher for {self.target} ({waiting_sha})")
+
+    def watch_target_ci(self, waiting_sha: str) -> None:
+        """Monitor target branch push CI asynchronously without touching relay-<N>.json."""
+        if not waiting_sha:
+            self.log("watch_target_ci skipped: missing waiting_main_sha")
+            return
+        try:
+            required_checks, skippable_checks = self.read_dispatch_checks_config()
+        except ValueError as exc:
+            self.log(f"dispatch.json read error in watch_target_ci: {exc}")
+            return
+        if not required_checks:
+            self.log(f"watch_target_ci skipped for {waiting_sha}: no required_checks")
+            return
+
+        outcome, detail = self.wait_main_ci(waiting_sha, required_checks, skippable_checks)
+        if outcome == "failed":
+            woke = self.record_main_ci_failure(waiting_sha, detail or "check failed")
+            marker = ci_red_marker_name(self.target)
+            if woke:
+                self.log(f"{marker} set for {waiting_sha}: {detail or 'check failed'}")
+            else:
+                self.log(f"{marker} already set for {waiting_sha}, no wake")
+        elif outcome == "passed":
+            self.clear_main_ci_red(waiting_sha)
+        elif outcome == "cancelled":
+            self.log(
+                f"target CI for {self.target} ({waiting_sha}) was cancelled (preempted), not treated as red"
+            )
+        elif outcome == "timeout":
+            self.log(f"target CI for {self.target} ({waiting_sha}) timed out, no wake")
+
     def finish_merged(
         self,
         pr: int,
@@ -4041,6 +4174,15 @@ class Relay:
         except ValueError as exc:
             self.log(f"dispatch.json read error in post_merge: {exc}")
             required_checks, skippable_checks = [], []
+
+        if self.target != "main":
+            self.record_delivery_stat(sha)
+            self.record_test_defect_stats()
+            self.save_state("merged")
+            if required_checks:
+                self.spawn_target_ci_watcher(waiting_sha)
+            print(final_line or f"merged: #{self.issue} PR #{pr} {sha}", flush=True)
+            sys.exit(0)
 
         if required_checks:
             outcome, detail = self.wait_main_ci(waiting_sha, required_checks, skippable_checks)
@@ -4672,6 +4814,8 @@ class Relay:
             "--prompt",
             prompt,
         ]
+        if getattr(self, "coord_dir", None) is not None:
+            cmd.extend(["--coord-dir", str(self.coord_dir)])
         current_skipped = list(skipped)
         if current_skipped:
             cmd.extend(["--skip", ",".join(current_skipped)])
@@ -4898,6 +5042,8 @@ class Relay:
             cmd.extend(["--tag", tab_suffix])
         else:
             cmd.extend(["--issue", str(self.issue)])
+        if getattr(self, "coord_dir", None) is not None:
+            cmd.extend(["--coord-dir", str(self.coord_dir)])
         current_skipped = list(skipped)
         if current_skipped:
             cmd.extend(["--skip", ",".join(current_skipped)])
@@ -6591,6 +6737,7 @@ class Relay:
 
         stall_start_time: float | None = None
         last_pane_text_for_stall: str | None = None
+        last_stall_status: str | None = None
 
         gemini_503_count: int = 0
         gemini_503_last_attempt_time: float | None = None
@@ -6729,6 +6876,7 @@ class Relay:
                     self._blocked_recheck_waited_seconds = None
                     stall_start_time = None
                     last_pane_text_for_stall = None
+                    last_stall_status = None
                     gemini_503_count = 0
                     gemini_503_last_attempt_time = None
                     gemini_503_prompt_sent_pane = None
@@ -6761,6 +6909,7 @@ class Relay:
                 self._blocked_recheck_waited_seconds = None
                 stall_start_time = None
                 last_pane_text_for_stall = None
+                last_stall_status = None
                 since, until, quota_wait_logged = self._begin_or_keep_quota_wait(
                     role, name, now, claude_reset_at, quota_wait_logged
                 )
@@ -6848,6 +6997,7 @@ class Relay:
                     gemini_503_active = False
                     stall_start_time = None
                     last_pane_text_for_stall = None
+                    last_stall_status = None
                 else:
                     gemini_503_active = True
                     if gemini_503_last_attempt_time is None:
@@ -6891,6 +7041,7 @@ class Relay:
                                 gemini_503_active = False
                                 stall_start_time = None
                                 last_pane_text_for_stall = None
+                                last_stall_status = None
                                 first_settle_time = None
                                 quiet_start_time = None
                                 last_completion_seq = None
@@ -7036,6 +7187,7 @@ class Relay:
                     quiet_start_time = None
                     stall_start_time = None
                     last_pane_text_for_stall = None
+                    last_stall_status = None
                     self.sleep(max(self.settle_retry_interval, 0.001))
                     continue
                 if not background_cap_logged:
@@ -7112,6 +7264,7 @@ class Relay:
                 quiet_start_time = None
                 stall_start_time = None
                 last_pane_text_for_stall = None
+                last_stall_status = None
 
                 now = self.clock()
                 activity_lines = self.extract_activity_lines(pane_text)
@@ -7181,22 +7334,37 @@ class Relay:
                 last_activity_lines = None
 
             if status in ("idle", "done") and not gemini_503_active and not deferring_quota_hop:
+                stall_limit = (
+                    self.done_stall_timeout
+                    if status == "done"
+                    else self.worker_stall_timeout
+                )
                 if last_pane_text_for_stall is None:
                     last_pane_text_for_stall = pane_text
                     stall_start_time = now
+                    last_stall_status = status
                 elif pane_text != last_pane_text_for_stall:
                     self.log(
                         f"wait_for_conclusion [{role}]: pane text changed for {name}, resetting stall timer"
                     )
                     last_pane_text_for_stall = pane_text
                     stall_start_time = now
+                    last_stall_status = status
+                elif status != last_stall_status:
+                    self.log(
+                        f"wait_for_conclusion [{role}]: worker {name} status changed "
+                        f"({last_stall_status} -> {status}), resetting stall timer"
+                    )
+                    last_pane_text_for_stall = pane_text
+                    stall_start_time = now
+                    last_stall_status = status
                 else:
                     elapsed = now - stall_start_time
-                    if elapsed >= self.worker_stall_timeout:
+                    if elapsed >= stall_limit:
                         # Settled with no new output for a whole stall window: the
                         # caller's self-heal prompts, replaces, then wakes.
                         self.log(
-                            f"wait_for_conclusion [{role}]: worker {name} stalled in {status} for {self.worker_stall_timeout}s, no conclusion"
+                            f"wait_for_conclusion [{role}]: worker {name} stalled in {status} for {stall_limit}s, no conclusion"
                         )
                         return ConclusionResult(
                             "stalled",
@@ -7205,6 +7373,7 @@ class Relay:
             elif deferring_quota_hop:
                 stall_start_time = None
                 last_pane_text_for_stall = None
+                last_stall_status = None
 
             if first_settle_time is None:
                 first_settle_time = now
@@ -7256,6 +7425,20 @@ class Relay:
                 remaining = AGY_SWAP_HOP_GRACE - (now - quota_hop_first_seen)
                 if remaining > 0:
                     sleep_duration = min(sleep_duration, remaining)
+            if (
+                status in ("idle", "done")
+                and not gemini_503_active
+                and not deferring_quota_hop
+                and stall_start_time is not None
+            ):
+                stall_limit = (
+                    self.done_stall_timeout
+                    if status == "done"
+                    else self.worker_stall_timeout
+                )
+                remaining_stall = stall_limit - (now - stall_start_time)
+                if remaining_stall > 0:
+                    sleep_duration = min(sleep_duration, remaining_stall)
             self.sleep(max(sleep_duration, 0.001))
 
     def target_is_behind(self, head: str) -> bool:
@@ -10948,6 +11131,9 @@ class Relay:
                     # #1795: the target moved and the branch was updated; the new
                     # head goes round the loop to be judged, and nothing merges yet.
                     continue
+                if self.wait_if_merge_paused(pr):
+                    # pause_merge is active: hold at step="merging", then re-check PR state.
+                    continue
                 # gh pr merge <pr> --squash --match-head-commit <当前 head>
                 merge_res = self.gh(
                     [
@@ -11190,6 +11376,14 @@ def main() -> None:
         type=float,
         default=None,
     )
+    parser.add_argument(
+        "--done-stall-timeout",
+        dest="done_stall_timeout",
+        type=float,
+        default=None,
+    )
+    parser.add_argument("--watch-target-ci", action="store_true", default=False)
+    parser.add_argument("--waiting-main-sha", type=str, default="")
     parser.add_argument("--blocked-recheck-seconds", type=float, default=None)
     parser.add_argument("--blocked-pane-changing-cap-seconds", type=float, default=None)
     parser.add_argument("--gemini-503-retry-intervals", type=str, default=None)
@@ -11203,6 +11397,9 @@ def main() -> None:
     relay = None
     try:
         relay = Relay(args)
+        if getattr(args, "watch_target_ci", False):
+            relay.watch_target_ci(getattr(args, "waiting_main_sha", "") or "")
+            return
         relay.state.setdefault("launch_args", list(sys.argv[1:]))
         relay.save_state()
         relay.run()
@@ -11211,7 +11408,10 @@ def main() -> None:
             relay.log("stopped by terminating signal")
     except Exception as exc:
         err_msg = str(exc).strip().splitlines()[0] if str(exc).strip() else "unexpected failure"
-        if relay:
+        if relay and getattr(args, "watch_target_ci", False):
+            relay.log(f"watch_target_ci error: {err_msg}")
+            sys.exit(1)
+        elif relay:
             relay.wake("error", f"internal main: {err_msg}")
         else:
             print(f"wake: error internal main: {err_msg}", flush=True)

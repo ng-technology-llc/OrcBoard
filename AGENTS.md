@@ -28,7 +28,7 @@
 
 ## 提交前检查与整套检查
 
-- 提交前（`.githooks/pre-commit`）依次跑隐私闸（`tools/privacy_gate.py`）、密钥闸（`tools/secret_gate.py`）和快检（`tools/check-fast.sh`）：前两道对只改了文档的提交也跑；快检只跑受本次改动影响的测试 + 始终要跑的快检（导入扫描、`check_copy`、契约自检、接口清单比对、接口说明拷贝比对），只改了文档时只跑这两项比对。
+- 提交前（`.githooks/pre-commit`）依次跑隐私闸（`tools/privacy_gate.py`）、密钥闸（`tools/secret_gate.py`）和快检（`tools/check-fast.sh`）：前两道对只改了文档的提交也跑；快检只跑受本次改动影响的测试 + 始终要跑的快检（导入扫描、`check_copy`、契约自检、短时限等待检查、接口清单比对、接口说明拷贝比对），只改了文档时只跑这两项比对。
 - 红测试提交例外：仅限测试写手提交先写的红测试，且须在 `git add` 之后先手动跑 `python3 -I tools/privacy_gate.py` 和 `python3 -I tools/secret_gate.py`，两道都退出 0 才可用 `git commit --no-verify`（提交里只含这次写的测试文件和夹具）；推送不许跳过钩子。
 - 整套 `tools/check.sh` 只在 CI 上跑（`.github/workflows/ci.yml`）。本机按「交付设定」只跑和改动相关的检查，不跑整套；新页面 `ui/` 的整套是 PR head 上的 `test` 和 `drive` 任务。
 - CI 失败看日志：`tools/ci-fails.sh <PR号|run号>` 列出失败的任务、失败用例和报错、unittest 的 FAIL 块，分片一结束就能取。
@@ -74,5 +74,5 @@
 - 改了两边共用的测试工具和底座（`tests/support/`、`tests/__init__.py`、`tests/_*.py`、`orc/`）：两边都跑。
 - 领队路径和别的文件一起改：两边都跑（拿不准一律多跑）。
 - `main` 的 push 和每天的兜底整套：全跑；`dev`、`ui-a` 的 push 不跑 `lead-slow`（进 `dev` 的每个合并请求已经按改动跑过）。
-- 提交前快检：`skills/lead/scripts/<x>.py` 对到 `tests/lead/test_lead_<x>.py`，对不上的跑整个 `tests/lead`；改了 `tests/support/`、`tests/__init__.py`、`tests/_*.py` 的，也跑整个 `tests/lead`（改 `orc/` 的提交前不跑整组，由合并请求上的 CI 跑）。
+- 提交前快检：`skills/lead/scripts/<x>.py` 对到 `tests/lead/test_lead_<x>.py`，对不上的跑整个 `tests/lead`；`tests/support/*` 按传递引用只跑相关测试文件，改了 `tests/__init__.py`、`tests/_*.py` 的仍跑整组 `tests/test_*.py` 与 `tests/lead`（改 `orc/` 的提交前不跑整组，由合并请求上的 CI 跑）。
 - 清理沙盒（`tests/test_cleanup_sandbox*.py`）看板和领队两边的 PR 都跑：领队那边由 `test` 任务的 lead 分支跑（`tools/check.sh` 的 `LEAD_MODULES`），看板这边照常在根下的测试里跑；CI 上终端例也跑，不跳过。

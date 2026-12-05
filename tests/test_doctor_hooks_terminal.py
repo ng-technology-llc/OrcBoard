@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import readonly
-from orc.base import terminal
+from orc.base import github, terminal
 from tests.support import fake_hc, run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -407,6 +407,208 @@ class DoctorHcSkillGateTest(unittest.TestCase):
                 herdr_ok = next((r for r in present_results if r.name == "skill herdr"), None)
                 self.assertIsNotNone(herdr_ok)
                 self.assertEqual((herdr_ok.status, herdr_ok.detail), ("ok", str(codex_herdr)))
+
+
+class DoctorSelfInstalledSkillsTest(unittest.TestCase):
+    """#235：产品自装的技能（托管标记 managed_by == "orcboard"）在三处目标根任一处时，体检认出这个版本，
+    不因为没有外部技能同步目录（~/.ng-skill-sync）而报 warn 或 missing。"""
+
+    # 编的提交号，自装标记里的 project_commit。
+    COMMIT = "9b2c4e6a8d0f1325476980abcdef0123456789ab"
+    SYNC_WORDS = (".ng-skill-sync", "sync_skills.py", "sync_sources.py", "bootstrap_mac.py")
+
+    @staticmethod
+    def _load_doctor():
+        spec = importlib.util.spec_from_file_location(
+            "doctor_self_install_under_test",
+            Path(__file__).resolve().parents[1] / "tools" / "doctor.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _self_install(self, root: Path) -> None:
+        for skill, files in (
+            ("lead", {"SKILL.md": "---\nname: lead\n---\n", "scripts/roles.py": "# roles\n", "scripts/audit.py": "# audit\n"}),
+            ("catch-up", {"SKILL.md": "---\nname: catch-up\n---\n", "scripts/catchup.py": "# catchup\n"}),
+        ):
+            skill_dir = root / skill
+            for rel, text in files.items():
+                path = skill_dir / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            (skill_dir / ".ng-managed.json").write_text(
+                json.dumps({
+                    "managed_by": "orcboard",
+                    "project_commit": self.COMMIT,
+                    "content_hash": "sha256:" + ("51" if skill == "lead" else "a7") * 32,
+                    "installed_at": "2026-12-02T09:30:00Z",
+                }),
+                encoding="utf-8",
+            )
+
+    def test_self_installed_skills_need_no_external_sync_dir(self):
+        doctor = self._load_doctor()
+        for rel in (".claude/skills", ".codex/skills", ".agents/skills"):
+            with self.subTest(root=rel), tempfile.TemporaryDirectory(prefix="doctor-self-install-") as tmp:
+                root = Path(tmp)
+                home = root / "home"
+                repo = root / "repo"
+                home.mkdir()
+                repo.mkdir()
+                self._self_install(home / rel)
+                # 外部技能 account-pool 由技能仓库投递、在场：缺外部技能时的正常提示不算误报，这里排除掉。
+                pool = home / ".claude" / "skills" / "account-pool"
+                (pool / "scripts").mkdir(parents=True)
+                (pool / "SKILL.md").write_text("---\nname: account-pool\n---\n", encoding="utf-8")
+                (pool / "scripts" / "pool.py").write_text("# pool\n", encoding="utf-8")
+                (pool / ".ng-managed.json").write_text(
+                    json.dumps({"repository_commit": "5d41402abc4b2a76b9719d911017c592ae1f0b3c",
+                                "content_hash": "sha256:" + "7c" * 32}),
+                    encoding="utf-8",
+                )
+                with mock.patch.object(readonly, "ENABLED", True):
+                    results = doctor.check_all(
+                        home=home,
+                        repo=repo,
+                        which_fn=lambda name: "/fake/bin/hc" if name == "hc" else None,
+                        runner=lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
+                        python=sys.executable,
+                        version_info=(3, 12, 0),
+                        quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""),
+                        http_get=lambda *a, **kw: None,
+                        platform="linux",
+                        env={"HOME": str(home)},
+                    )
+                self.assertFalse((home / ".ng-skill-sync").exists())
+                false_alarms = [
+                    r.line() for r in results
+                    if r.status in ("warn", "missing")
+                    and (r.name == "skill sync" or any(word in f"{r.name} {r.detail}" for word in self.SYNC_WORDS))
+                ]
+                self.assertEqual(false_alarms, [], "自装了技能，体检仍因没有外部同步目录报异常")
+                lead = next(r for r in results if r.name == "skill lead")
+                self.assertEqual(lead.status, "ok", lead.line())
+                self.assertTrue(
+                    any(r.status == "ok" and self.COMMIT[:7] in r.detail for r in results),
+                    "体检没有报出自装的版本（project_commit）：\n" + "\n".join(r.line() for r in results),
+                )
+
+    def test_self_installed_without_account_pool_reports_warn_only_and_exits_zero(self):
+        self.addCleanup(run.clear_fakes)
+        doctor = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-no-pool-") as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            repo = root / "repo"
+            home.mkdir()
+            repo.mkdir()
+            self._self_install(home / ".claude" / "skills")
+            self.assertFalse((home / ".claude" / "skills" / "account-pool").exists())
+
+            (repo / "orcboard").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            (repo / "skills" / "lead" / "scripts").mkdir(parents=True, exist_ok=True)
+            (repo / "skills" / "lead" / "SKILL.md").write_text("# lead\n", encoding="utf-8")
+            (repo / "skills" / "lead" / "scripts" / "roles.py").write_text("# roles\n", encoding="utf-8")
+
+            link = home / ".local" / "bin" / "orcboard"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(repo / "orcboard")
+
+            unit = home / ".config" / "systemd" / "user" / "orcboard.service"
+            unit.parent.mkdir(parents=True)
+            unit.write_text("[Unit]\nDescription=OrcBoard\n", encoding="utf-8")
+
+            token_cmd = home / ".codex" / "bin" / "modelproxy-token"
+            token_cmd.parent.mkdir(parents=True)
+            token_cmd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            codex_body = (
+                'model_provider = "modelproxy"\n'
+                '[model_providers.modelproxy]\n'
+                'name = "Model proxy"\n'
+                '[model_providers.modelproxy.auth]\n'
+                f'command = "{token_cmd}"\n'
+            )
+            (home / ".codex" / "config.toml").write_text(codex_body, encoding="utf-8")
+            (home / ".codex" / "modelproxy.config.toml").write_text(codex_body, encoding="utf-8")
+
+            hook_script = repo / "tools" / "hooks" / "ask_card_hook.py"
+            hook_script.parent.mkdir(parents=True)
+            hook_script.write_text("# hook\n", encoding="utf-8")
+            (home / ".claude" / "settings.json").write_text(
+                json.dumps({
+                    "hooks": {
+                        "PermissionRequest": [
+                            {"hooks": [{"type": "command", "command": f'python3 "{hook_script}"'}]}
+                        ]
+                    }
+                }),
+                encoding="utf-8",
+            )
+
+            hc_state = root / "hc-state.json"
+            fake_hc.init_state(hc_state)
+            fake_hc.install_fake_hc(hc_state)
+            terminal._reset_hc_cooldown()
+
+            def which_fn(name):
+                if name == "herdr":
+                    return None
+                if name == "orcboard":
+                    return str(repo / "orcboard")
+                if name in {"claude", "gh", "git", "codex", "hc", "loginctl"}:
+                    return f"/fake/bin/{name}"
+                return None
+
+            def runner(cmd):
+                joined = " ".join(str(part) for part in cmd)
+                if "rev-parse --git-common-dir" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, str(repo / ".git") + "\n", "")
+                if "core.hooksPath" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, ".githooks\n", "")
+                if "show-user" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "yes\n", "")
+                if "orcboard" in joined and "status" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "在运行（pid 99999）\n", "")
+                if "roles.py" in joined and "check" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "roles.py check ok\n", "")
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+
+            env = {"HOME": str(home), "ORCBOARD_PORT": "19999"}
+            skill_results = doctor.check_skills(home, repo=repo, env=env, herdr_active=False)
+            self.assertFalse(
+                any(r.name == "skill account-pool" for r in skill_results),
+                [r.line() for r in skill_results],
+            )
+
+            buf = io.StringIO()
+            real_which = shutil.which
+            with mock.patch.object(readonly, "ENABLED", False), \
+                 mock.patch.dict(os.environ, run.fake_env()), \
+                 mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "herdr" else real_which(cmd, *a, **kw)), \
+                 mock.patch.object(
+                     github,
+                     "call",
+                     return_value=github.Result(argv=("auth", "status"), returncode=0, stdout="", stderr="", kind=None),
+                 ):
+                code = doctor.main(
+                    out=buf,
+                    home=home,
+                    repo=repo,
+                    env=env,
+                    which_fn=which_fn,
+                    runner=runner,
+                    python=sys.executable,
+                    version_info=(3, 12, 0),
+                    quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+                    http_get=lambda *a, **kw: None,
+                    platform="linux",
+                )
+            output = buf.getvalue()
+            self.assertEqual(code, 0, output)
+            self.assertNotIn("missing: skill account-pool", output)
+            self.assertNotIn("missing:", output)
+            self.assertIn("warn: account pool", output)
 
 
 if __name__ == "__main__":

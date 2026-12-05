@@ -47,6 +47,7 @@
         "title": {"type": ["string", "null"], "maxLength": 24, "x-severity": "warn"},
         "now": {"type": ["string", "null"], "maxLength": 60, "x-severity": "warn"},
         "next": {"type": ["string", "null"], "maxLength": 40, "x-severity": "warn"},
+        "planned_count": {"type": "integer", "minimum": 1},
         "taken_from": {
           "type": ["object", "null"],
           "x-severity": "warn",

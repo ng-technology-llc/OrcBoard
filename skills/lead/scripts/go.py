@@ -70,6 +70,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import _product  # noqa: E402
+from common.dispatch_pause import read_dispatch_paused  # noqa: E402
 from orc.base import github  # noqa: E402
 
 SKILL_DIR = SCRIPT_DIR.parent
@@ -348,6 +349,12 @@ def command_start(
         print("invalid: --no-tests-first 理由不能为空")
         return 2
 
+    pause_state = read_dispatch_paused(coord_dir)
+    if pause_state["paused"]:
+        detail = f": {pause_state['reason']}" if pause_state["reason"] else ""
+        print(f"refused: dispatch paused (dispatch_paused){detail}")
+        return 4
+
     config = load_dispatch(coord_dir)
     if config is None:
         return 1
@@ -444,6 +451,8 @@ def command_start(
         target,
         "--worktree-root",
         worktree_root,
+        "--coord-dir",
+        str(coord_dir),
         "--gate-passed",
     ]
     if effective_skip is not None:

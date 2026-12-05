@@ -19,6 +19,7 @@
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -1364,6 +1365,30 @@ class HcLaunchFailureTest(HcActCase):
         self.assertEqual(len(fhc.killed(self.hc)), 1)
         self.assertEqual(len(fhc.removed(self.hc)), 1)
 
+    def test_launch_error_keeps_short_switch_literals_and_redacts_sensitive_token(self):
+        token_val = "VAL_" + hashlib.sha256(b"orcboard-issue-272-token").hexdigest()[:24]
+        env = {
+            "ORCBOARD_LEAD_LOOP": "1",
+            "DEMO_FLAG": "0",
+            "DEMO_BOOL": "true",
+            "SHORT_API_KEY": "qk8",
+            "CUSTOM_API_TOKEN": token_val,
+        }
+        fhc.add_failure(
+            self.hc,
+            command="rpc:terminal.run",
+            kind="internal",
+            stderr=f"terminal t1 exit 1 bool=true key=qk8 token={token_val}",
+            times=1,
+        )
+        err = self.error("error", self.t.launch, self.spec("ab-short", argv=["sleep", "1"], env=env))
+        text = str(err)
+        self.assertIn("terminal t1 exit 1 bool=true", text)
+        self.assertNotIn("qk8", text)
+        self.assertIn("key=<env>", text)
+        self.assertNotIn(token_val, text)
+        self.assertIn("token=<env>", text)
+
 
 class HcSetLabelsAndUnsupportedTest(HcActCase):
     def test_set_labels_updates_and_deletes_and_checks_inputs_and_readonly(self):
@@ -1595,6 +1620,251 @@ class CrossBackendPlaceRoutingTest(unittest.TestCase):
             ))
             self.assertEqual(info_new_hc.project, "brand-new")
             self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-hc", "ab-new-hc"])
+
+
+class HcRunEphemeralTest(HcActCase):
+    def test_run_ephemeral_uses_no_rm_no_parent_isolates_env_and_cleans_up(self):
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=None,
+            then=[{"screen": "clean output\n", "state": "finished", "exit_code": 0}],
+        )
+        gh_var = "GITHUB_" + "TOKEN"
+        ak_var = "ANTHROPIC_" + "API_KEY"
+        with mock.patch.dict(os.environ, {
+            gh_var: "demo-value-1",
+            "HERDR_PANE_ID": "w1:p1",
+            ak_var: "demo-value-2",
+        }):
+            res = self.t.run_ephemeral(
+                ["git", "status", "--short"],
+                cwd=self.tree,
+                env={"CUSTOM_FLAG": "yes"},
+                labels={"orc.role": "probe"},
+                timeout=5,
+            )
+        self.assertEqual(res.output, "clean output\n")
+        self.assertEqual(
+            (res.exit_code, res.reason, res.timed_out, res.blocked, res.cleaned, res.complete, res.truncated),
+            (0, "exit", False, False, True, True, False),
+        )
+
+        rec = fhc.launched(self.hc)[-1]
+        self.assertEqual(rec["argv"][:2], ["sh", "-c"])
+        self.assertEqual(rec["argv"][3:], ["sh", "git", "status", "--short"])
+        argv_joined = "\n".join(rec["argv"])
+        for secret_val in ("demo-value-1", "demo-value-2", "yes"):
+            self.assertNotIn(secret_val, argv_joined)
+        self.assertTrue(rec["no_parent"])
+        self.assertTrue(rec["no_notify"])
+        self.assertFalse(rec["wait"])
+        self.assertFalse(rec["rm"])
+        self.assertEqual(rec["labels"], {"orc.role": "probe"})
+        self.assertEqual(rec["env"].get("CUSTOM_FLAG"), "yes")
+        self.assertEqual(rec["env"].get("GIT_TERMINAL_PROMPT"), "0")
+        for leaked in (gh_var, "HERDR_PANE_ID", "HC_TERMINAL_ID", ak_var):
+            self.assertNotIn(leaked, rec["env"])
+
+        self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [rec["tid"]])
+        self.assertNotIn(rec["tid"], fhc.load(self.hc)["machines"][""]["terminals"])
+
+    def test_run_ephemeral_scrubs_inherited_core_env_without_leaking_values_into_argv(self):
+        gh_var = "GITHUB_" + "TOKEN"
+        ak_var = "ANTHROPIC_" + "API_KEY"
+        sym_var = "npm_config_//registry.example.com/:_auth" + "Token"
+        core_env = {
+            "R246_CANARY": "core-canary-demo-1",
+            "X": "core-single-demo-1",
+            sym_var: "demo-npm-val-1",
+            gh_var: "demo-gh-val-1",
+            ak_var: "demo-ak-val-2",
+            "CUSTOM_FLAG": "from-core",
+            "HC_TERMINAL_ID": "t99",
+        }
+        fhc.set_core_env(self.hc, core_env)
+        fhc.set_exec_argv(self.hc, True)
+
+        probe_cmd = (
+            'for k in R246_CANARY X "$1" "$2" HC_TERMINAL_ID CUSTOM_FLAG; do '
+            'eval "v=\\${$k:-absent}"; printf "%s|" "$v"; done; printf "\\n"'
+        )
+        res = self.t.run_ephemeral(
+            ["sh", "-c", probe_cmd, "sh", gh_var, ak_var],
+            cwd=self.tree,
+            env={"CUSTOM_FLAG": "caller-demo-val"},
+            timeout=5,
+        )
+        self.assertEqual(res.exit_code, 0)
+        self.assertEqual(res.output, "absent|absent|absent|absent|absent|caller-demo-val|\n")
+        rec = fhc.launched(self.hc)[-1]
+        argv_joined = "\n".join(rec["argv"])
+        for secret_val in ("caller-demo-val", "core-canary-demo-1", "core-single-demo-1", "demo-npm-val-1"):
+            self.assertNotIn(secret_val, argv_joined)
+
+        env_res = self.t.run_ephemeral(["env"], cwd=self.tree, env={"CUSTOM_FLAG": "caller-val-2"}, timeout=5)
+        self.assertEqual(env_res.exit_code, 0)
+        seen_keys = {line.split("=", 1)[0] for line in env_res.output.splitlines() if "=" in line}
+        allowed = set(hc_backend._SAFE_CHILD_ENV_KEYS) | {"GIT_TERMINAL_PROMPT", "CUSTOM_FLAG", "SHLVL"}
+        self.assertTrue(seen_keys <= allowed, f"unexpected env keys leaked into child: {seen_keys - allowed}")
+        self.assertNotIn("X", seen_keys)
+        self.assertNotIn(sym_var, seen_keys)
+        self.assertIn("CUSTOM_FLAG", seen_keys)
+
+        bash_bin = shutil.which("bash")
+        if not bash_bin:
+            note = "本机 PATH 上没有 bash，跳过用 bash 复核 run_ephemeral 清理脚本"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(f"CI 上必须有 bash 以核对清理脚本，不能跳过：{note}")
+            print(f"\ntest_base_terminal_act: {note}", file=sys.stderr)
+            self.skipTest(note)
+
+        env_rec = fhc.launched(self.hc)[-1]
+        for bash_flags in (["--posix"], []):
+            with self.subTest(bash_flags=bash_flags):
+                bash_proc = subprocess.run(
+                    [bash_bin, *bash_flags, *env_rec["argv"][1:]],
+                    cwd=self.tree,
+                    env={**core_env, **env_rec["env"]},
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10,
+                )
+                self.assertEqual(bash_proc.returncode, 0, bash_proc.stderr)
+                bash_lines = bash_proc.stdout.splitlines()
+                bash_keys = {line.split("=", 1)[0] for line in bash_lines if "=" in line}
+                self.assertTrue(
+                    bash_keys <= allowed,
+                    f"unexpected env keys leaked under bash {bash_flags}: {bash_keys - allowed}",
+                )
+                self.assertNotIn("X", bash_keys)
+                self.assertNotIn(sym_var, bash_keys)
+                self.assertIn("CUSTOM_FLAG=caller-val-2", bash_lines)
+
+    def test_run_ephemeral_reads_full_history_by_default_and_marks_incomplete_when_truncated(self):
+        fhc.set_exec_argv(self.hc, True)
+        res_full = self.t.run_ephemeral(["seq", "1", "1000"], cwd=self.tree, timeout=5)
+        self.assertEqual(res_full.exit_code, 0)
+        self.assertTrue(res_full.complete)
+        self.assertFalse(res_full.truncated)
+        full_lines = res_full.output.splitlines()
+        self.assertEqual(len(full_lines), 1000)
+        self.assertEqual((full_lines[0], full_lines[-1]), ("1", "1000"))
+
+        res_clipped = self.t.run_ephemeral(["seq", "1", "1000"], cwd=self.tree, lines=50, timeout=5)
+        clipped_lines = res_clipped.output.splitlines()
+        self.assertEqual(len(clipped_lines), 170)
+        self.assertEqual((clipped_lines[0], clipped_lines[-1]), ("831", "1000"))
+
+        # Scrollback cap smaller than emitted history -> real hc marks complete=False.
+        fhc.set_exec_argv(self.hc, False)
+        history_500 = "\n".join(str(i) for i in range(1, 501)) + "\n"
+        screen_100 = "\n".join(str(i) for i in range(501, 601)) + "\n"
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=None,
+            then=[
+                {
+                    "history": history_500,
+                    "screen": screen_100,
+                    "history_limit": 200,
+                    "state": "finished",
+                    "exit_code": 0,
+                }
+            ],
+        )
+        res_trunc = self.t.run_ephemeral(["seq", "1", "600"], cwd=self.tree, timeout=5)
+        self.assertFalse(res_trunc.complete)
+        self.assertTrue(res_trunc.truncated)
+        trunc_lines = res_trunc.output.splitlines()
+        self.assertEqual((trunc_lines[0], trunc_lines[-1]), ("301", "600"))
+
+    def test_run_ephemeral_kills_and_removes_in_finally_on_timeout_or_read_failure(self):
+        # Live unreported terminal times out on wait -> finally explicitly kills + rms.
+        res = self.t.run_ephemeral(["sleep", "99"], cwd=self.tree, timeout=5.0)
+        self.assertTrue(res.timed_out)
+        self.assertEqual(res.reason, "timeout")
+        rec = fhc.launched(self.hc)[-1]
+        self.assertEqual([r["tid"] for r in fhc.killed(self.hc)], [rec["tid"]])
+        self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [rec["tid"]])
+
+        # Read failure after launch -> exception propagates and finally still kills + rms.
+        fhc.add_failure(self.hc, command="read", code="internal_error", times=1)
+        self.error("error", self.t.run_ephemeral, ["sleep", "99"], cwd=self.tree, timeout=5.0)
+        rec2 = fhc.launched(self.hc)[-1]
+        self.assertIn(rec2["tid"], [r["tid"] for r in fhc.killed(self.hc)])
+        self.assertIn(rec2["tid"], [r["tid"] for r in fhc.removed(self.hc)])
+
+    def test_run_ephemeral_validates_inputs_and_redacts_env_secrets(self):
+        for bad_call in (
+            lambda: self.t.run_ephemeral([]),
+            lambda: self.t.run_ephemeral(["echo"], timeout=-1),
+            lambda: self.t.run_ephemeral(["echo"], lines=-1),
+            lambda: self.t.run_ephemeral(["echo"], env={"BAD=KEY": "1"}),
+            lambda: self.t.run_ephemeral(["echo"], cwd=""),
+        ):
+            self.error("invalid", bad_call)
+
+        redacted_val = "REDACT_" + "VAL_987"
+        fhc.add_failure(self.hc, command="rpc:terminal.run", stderr=f"fail {redacted_val} here", times=1)
+        err = self.error("error", self.t.run_ephemeral, ["echo"], cwd=self.tree, env={"CUSTOM_CFG": redacted_val})
+        self.assertNotIn(redacted_val, str(err))
+        self.assertIn("<env>", str(err))
+
+        with mock.patch.object(readonly, "ENABLED", True):
+            self.error("readonly", self.t.run_ephemeral, ["echo"], cwd=self.tree)
+
+    def test_run_ephemeral_error_keeps_short_switch_literals_and_redacts_sensitive_token(self):
+        token_val = "VAL_" + hashlib.sha256(b"orcboard-issue-272-ephemeral").hexdigest()[:24]
+        env = {
+            "ORCBOARD_LEAD_LOOP": "1",
+            "DEMO_FLAG": "0",
+            "DEMO_BOOL": "true",
+            "SHORT_API_KEY": "qk8",
+            "CUSTOM_API_TOKEN": token_val,
+        }
+        fhc.add_failure(
+            self.hc,
+            command="rpc:terminal.run",
+            kind="internal",
+            stderr=f"terminal t1 exit 1 bool=true key=qk8 token={token_val}",
+            times=1,
+        )
+        err = self.error("error", self.t.run_ephemeral, ["echo", "hi"], cwd=self.tree, env=env, timeout=5)
+        text = str(err)
+        self.assertIn("terminal t1 exit 1 bool=true", text)
+        self.assertNotIn("qk8", text)
+        self.assertIn("key=<env>", text)
+        self.assertNotIn(token_val, text)
+        self.assertIn("token=<env>", text)
+
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=None,
+            then=[{"screen": "ok\n", "state": "finished", "exit_code": 0}],
+        )
+        fhc.add_failure(
+            self.hc,
+            command="read",
+            kind="internal",
+            stderr=f"terminal t1 exit 1 bool=true key=qk8 token={token_val}",
+            times=1,
+        )
+        read_err = self.error("error", self.t.run_ephemeral, ["echo", "hi"], cwd=self.tree, env=env, timeout=5)
+        read_text = str(read_err)
+        self.assertIn("terminal t1 exit 1 bool=true", read_text)
+        self.assertNotIn("qk8", read_text)
+        self.assertIn("key=<env>", read_text)
+        self.assertNotIn(token_val, read_text)
+        self.assertIn("token=<env>", read_text)
+        rec = fhc.launched(self.hc)[-1]
+        self.assertIn(rec["tid"], [r["tid"] for r in fhc.removed(self.hc)])
+        self.assertNotIn(rec["tid"], fhc.load(self.hc)["machines"][""]["terminals"])
 
 
 if __name__ == "__main__":

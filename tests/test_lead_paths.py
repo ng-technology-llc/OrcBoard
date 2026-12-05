@@ -514,5 +514,299 @@ class CoreConsumersIntegrationTest(unittest.TestCase):
         self.assertEqual(hook_out["hookSpecificOutput"]["permissionDecision"], "deny")
 
 
+class InstallShLinuxVaultTest(unittest.TestCase):
+    """install.sh Linux Vault 令牌写入时机、单引号校验与失效路径刷新（#270）。"""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="install-sh-vault-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        shutil.copy2(ROOT / "install.sh", self.repo / "install.sh")
+        orcboard_stub = _touch(
+            self.repo / "orcboard",
+            "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n",
+        )
+        orcboard_stub.chmod(0o755)
+        _touch(self.repo / "tools" / "doctor.py", "# doctor\n")
+        _touch(self.repo / "skills" / "lead" / "SKILL.md", "# lead\n")
+        _touch(self.repo / "skills" / "lead" / "scripts" / "roles.py", "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n")
+        _touch(self.repo / "skills" / "catch-up" / "SKILL.md", "# catch-up\n")
+        self.stub_bin = self.tmp / "stub-bin"
+        self.stub_bin.mkdir()
+        for name, body in {
+            "git": "#!/bin/sh\necho git 2.40.0\n",
+            "gh": '#!/bin/sh\nif [ "$1" = api ]; then echo true; fi\nexit 0\n',
+            "hc": "#!/bin/sh\necho hc 0.1.0\n",
+            "node": "#!/bin/sh\necho v20.10.0\n",
+            "claude": '#!/bin/sh\nif [ "$1" = "auth" ]; then echo \'{"loggedIn":true}\'; fi\n',
+            "codex": "#!/bin/sh\necho codex 0.1\n",
+            "systemctl": "#!/bin/sh\nexit 0\n",
+            "loginctl": "#!/bin/sh\necho yes\n",
+        }.items():
+            script = _touch(self.stub_bin / name, body)
+            script.chmod(0o755)
+
+    def _run_install(
+        self,
+        extra_env: dict[str, str] | None = None,
+        *,
+        extra_args: tuple[str, ...] = (),
+    ) -> subprocess.CompletedProcess[str]:
+        py_dir = str(Path(sys.executable).resolve().parent)
+        env = {
+            "HOME": str(self.home),
+            "PATH": os.pathsep.join([str(self.stub_bin), py_dir, "/usr/bin", "/bin"]),
+            "LANG": "C.UTF-8",
+            "ORCBOARD_PLATFORM": "linux",
+            **(extra_env or {}),
+        }
+        return subprocess.run(
+            ["bash", str(self.repo / "install.sh"), *extra_args, "--without-usage"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    @staticmethod
+    def _write_fake_vault(path: Path, secret_value: str = "test-placeholder-val") -> Path:
+        script = _touch(
+            path,
+            "import json, sys\n"
+            f"val = {secret_value!r} if '--reveal' in sys.argv else '***'\n"
+            "print(json.dumps({'value': val}))\n",
+        )
+        script.chmod(0o755)
+        return script
+
+    @staticmethod
+    def _write_coord_vault(path: Path, allowed: dict[tuple[str, str, str], str]) -> Path:
+        table = {f"{p}\t{e}\t{k}": v for (p, e, k), v in allowed.items()}
+        script = _touch(
+            path,
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "def flag(name):\n"
+            "    return args[args.index(name) + 1]\n"
+            "try:\n"
+            "    coord = f\"{flag('--project')}\\t{flag('--env')}\\t{flag('--key')}\"\n"
+            "except (ValueError, IndexError):\n"
+            "    sys.exit(1)\n"
+            f"allowed = {table!r}\n"
+            "if coord not in allowed:\n"
+            "    sys.exit(1)\n"
+            "val = allowed[coord] if '--reveal' in args else '***'\n"
+            "print(json.dumps({'value': val}))\n",
+        )
+        script.chmod(0o755)
+        return script
+
+    def test_linux_missing_vault_py_fails_at_step6_without_creating_token_script(self) -> None:
+        proc = self._run_install()
+        shown = f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        self.assertEqual(proc.returncode, 1, shown)
+        self.assertIn("== 6. Vault 里的 modelproxy key", proc.stdout, shown)
+        self.assertIn("vault-project-secrets 技能还没投递", proc.stderr, shown)
+        token = self.home / ".codex" / "bin" / "modelproxy-token"
+        self.assertFalse(token.exists(), f"第 6 步失败前提前写出了 {token}")
+
+    def test_linux_vault_py_with_single_quote_is_rejected_without_writing_token(self) -> None:
+        quoted_vault = self._write_fake_vault(self.tmp / "o'reilly" / "vault_project_secrets.py")
+        proc = self._run_install({"ORCBOARD_VAULT_PY": str(quoted_vault)})
+        shown = f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        self.assertNotEqual(proc.returncode, 0, shown)
+        self.assertIn("单引号", proc.stderr, shown)
+        token = self.home / ".codex" / "bin" / "modelproxy-token"
+        self.assertFalse(token.exists(), f"含单引号的 VAULT_PY 仍写出了 {token}")
+
+    def test_linux_rerun_refreshes_stale_token_script_when_vault_installed_to_codex(self) -> None:
+        token = self.home / ".codex" / "bin" / "modelproxy-token"
+        stale_vault = self.tmp / "missing" / "old_vault_project_secrets.py"
+        _touch(
+            token,
+            "#!/bin/sh\n"
+            "# 从 Vault 取 modelproxy key（install.sh 第 5 步写出，docs/setup.md 第 4 节）。\n"
+            f"exec /usr/bin/env '{sys.executable}' -I -c 'import sys; print(sys.argv[1])' "
+            f"'{stale_vault}' 'orcboard' 'production' 'MODELPROXY_API_KEY' 2>/dev/null\n",
+        )
+        token.chmod(0o700)
+
+        codex_vault = self._write_fake_vault(
+            self.home / ".codex" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py",
+            secret_value="demo-refreshed-value",
+        )
+        old_body = token.read_text(encoding="utf-8")
+        dry_proc = self._run_install(extra_args=("--dry-run",))
+        self.assertEqual(dry_proc.returncode, 0, dry_proc.stdout + dry_proc.stderr)
+        self.assertEqual(token.read_text(encoding="utf-8"), old_body, "dry-run 不应改写已有 token 脚本")
+
+        proc = self._run_install()
+        shown = f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        self.assertEqual(proc.returncode, 0, shown)
+        self.assertTrue(token.is_file())
+        self.assertTrue(os.access(token, os.X_OK))
+        content = token.read_text(encoding="utf-8")
+        self.assertIn(str(codex_vault), content)
+        self.assertNotIn(str(stale_vault), content)
+
+        tok_run = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok_run.returncode, tok_run.stdout), (0, "demo-refreshed-value"))
+
+        rerun = self._run_install()
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertIn(f"已有，跳过：{token}", rerun.stdout)
+
+    def test_linux_rerun_keeps_custom_token_and_updates_when_vault_path_changes(self) -> None:
+        token = self.home / ".codex" / "bin" / "modelproxy-token"
+        custom_body = "#!/bin/sh\nprintf '%s' 'custom-manual-token'\n"
+        _touch(token, custom_body)
+        token.chmod(0o700)
+        vault_claude = self._write_fake_vault(
+            self.home / ".claude" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py",
+        )
+        proc_custom = self._run_install()
+        self.assertEqual(proc_custom.returncode, 0, proc_custom.stdout + proc_custom.stderr)
+        self.assertEqual(token.read_text(encoding="utf-8"), custom_body)
+
+        token.unlink()
+        proc_first = self._run_install()
+        self.assertEqual(proc_first.returncode, 0, proc_first.stdout + proc_first.stderr)
+        self.assertIn(str(vault_claude), token.read_text(encoding="utf-8"))
+
+        vault_override = self._write_fake_vault(
+            self.tmp / "override" / "vault_project_secrets.py",
+            secret_value="override-value",
+        )
+        proc_second = self._run_install({"ORCBOARD_VAULT_PY": str(vault_override)})
+        self.assertEqual(proc_second.returncode, 0, proc_second.stdout + proc_second.stderr)
+        updated = token.read_text(encoding="utf-8")
+        self.assertIn(str(vault_override), updated)
+        self.assertNotIn(str(vault_claude), updated)
+
+    def test_linux_rerun_preserves_custom_vault_coords_and_updates_when_explicitly_set(self) -> None:
+        allowed = {
+            ("custom-proj", "staging", "CUSTOM_KEY"): "custom-secret-v1",
+            ("custom-proj", "qa", "CUSTOM_KEY"): "qa-secret-v2",
+            ("other-proj", "qa", "OTHER_KEY"): "other-secret-v3",
+        }
+        codex_vault = self._write_coord_vault(
+            self.home / ".codex" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py",
+            allowed,
+        )
+        token = self.home / ".codex" / "bin" / "modelproxy-token"
+
+        # 1. 技能在 .codex/skills，带自定义 project/env/key 首次安装
+        proc1 = self._run_install({
+            "ORCBOARD_VAULT_PROJECT": "custom-proj",
+            "ORCBOARD_VAULT_ENV": "staging",
+            "ORCBOARD_VAULT_KEY": "CUSTOM_KEY",
+        })
+        self.assertEqual(proc1.returncode, 0, proc1.stdout + proc1.stderr)
+        body1 = token.read_text(encoding="utf-8")
+        self.assertIn(str(codex_vault), body1)
+        tok1 = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok1.returncode, tok1.stdout), (0, "custom-secret-v1"))
+
+        # 2. 同一技能又出现在优先级更高的 .claude/skills（旧路径仍在），不带环境变量重跑
+        claude_vault = self._write_coord_vault(
+            self.home / ".claude" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py",
+            allowed,
+        )
+        proc2 = self._run_install()
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+        body2 = token.read_text(encoding="utf-8")
+        self.assertIn(str(claude_vault), body2)
+        self.assertNotIn(str(codex_vault), body2)
+        tok2 = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok2.returncode, tok2.stdout), (0, "custom-secret-v1"))
+
+        # 3. 带原自定义变量重跑，保持通过且取值正常
+        proc3 = self._run_install({
+            "ORCBOARD_VAULT_PROJECT": "custom-proj",
+            "ORCBOARD_VAULT_ENV": "staging",
+            "ORCBOARD_VAULT_KEY": "CUSTOM_KEY",
+        })
+        self.assertEqual(proc3.returncode, 0, proc3.stdout + proc3.stderr)
+        tok3 = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok3.returncode, tok3.stdout), (0, "custom-secret-v1"))
+
+        # 4. VAULT_PY 路径不变时，显式传入错误值失败后再带正确变量重跑可修回，且单项覆盖保留其余项
+        proc_bad = self._run_install({"ORCBOARD_VAULT_PROJECT": "wrong-proj"})
+        self.assertEqual(proc_bad.returncode, 1, proc_bad.stdout + proc_bad.stderr)
+        tok_bad = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(tok_bad.returncode, 0)
+
+        proc_repair = self._run_install({"ORCBOARD_VAULT_PROJECT": "custom-proj"})
+        self.assertEqual(proc_repair.returncode, 0, proc_repair.stdout + proc_repair.stderr)
+        tok_repaired = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok_repaired.returncode, tok_repaired.stdout), (0, "custom-secret-v1"))
+
+        proc_env = self._run_install({"ORCBOARD_VAULT_ENV": "qa"})
+        self.assertEqual(proc_env.returncode, 0, proc_env.stdout + proc_env.stderr)
+        tok_env = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok_env.returncode, tok_env.stdout), (0, "qa-secret-v2"))
+
+        proc_pk = self._run_install({"ORCBOARD_VAULT_PROJECT": "other-proj", "ORCBOARD_VAULT_KEY": "OTHER_KEY"})
+        self.assertEqual(proc_pk.returncode, 0, proc_pk.stdout + proc_pk.stderr)
+        tok_pk = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok_pk.returncode, tok_pk.stdout), (0, "other-secret-v3"))
+
+        # 5. 旧路径失踪时同样保留自定义 project/env/key 并刷新到新路径
+        claude_vault.unlink()
+        codex_vault.unlink()
+        agents_vault = self._write_coord_vault(
+            self.home / ".agents" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py",
+            allowed,
+        )
+        proc_stale = self._run_install()
+        self.assertEqual(proc_stale.returncode, 0, proc_stale.stdout + proc_stale.stderr)
+        self.assertIn(str(agents_vault), token.read_text(encoding="utf-8"))
+        tok_stale = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok_stale.returncode, tok_stale.stdout), (0, "other-secret-v3"))
+
+    def test_skills_json_dir_target_is_ignored_and_falls_back_to_installed_roots(self) -> None:
+        cfg_root = self.tmp / "cfg-skill"
+        (cfg_root / "scripts" / "vault_project_secrets.py").mkdir(parents=True)
+        _touch(
+            self.home / ".config" / "orcboard" / "skills.json",
+            json.dumps({"vault-project-secrets": str(cfg_root)}),
+        )
+        codex_vault = self._write_fake_vault(
+            self.home / ".codex" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py",
+            secret_value="fallback-codex-secret",
+        )
+
+        proc = self._run_install()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        token = self.home / ".codex" / "bin" / "modelproxy-token"
+        content = token.read_text(encoding="utf-8")
+        self.assertIn(str(codex_vault), content)
+        self.assertNotIn(str(cfg_root), content)
+        tok_run = subprocess.run([str(token)], capture_output=True, text=True, timeout=10)
+        self.assertEqual((tok_run.returncode, tok_run.stdout), (0, "fallback-codex-secret"))
+
+    def test_linux_rerun_keeps_step5_comment_script_when_vault_path_unparseable(self) -> None:
+        token = self.home / ".codex" / "bin" / "modelproxy-token"
+        manual_body = (
+            "#!/bin/sh\n"
+            "# 从 Vault 取 modelproxy key（人工改过取法）\n"
+            "printf '%s' 'manual-kept'\n"
+        )
+        _touch(token, manual_body)
+        token.chmod(0o700)
+        self._write_fake_vault(
+            self.home / ".codex" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py",
+        )
+
+        proc = self._run_install()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(token.read_text(encoding="utf-8"), manual_body)
+        self.assertIn("无法解析 Vault 路径", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

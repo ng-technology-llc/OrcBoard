@@ -127,6 +127,30 @@ class ColdReadRecordTest(kit.OwedCase):
                 self.assertIsNone(requests_mod.PANE_REF.search(f"open {word} view"))
                 self.assertIsNone(catchup_mod._PANE_REF.search(f"open {word} view"))
 
+    def test_short_alphanumeric_words_are_not_flagged_while_pane_ids_stay_blocked(self):
+        """`test1`/`tls1`/`task1`/`tab2` 不误报；`t1`/`t7`/`t1b`/`t31`/`w1:p1` 仍命中拦截。"""
+        scripts_dir = str(ROOT / "skills" / "lead" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import coldread as coldread_mod
+        import requests as requests_mod
+        from domain import catchup as catchup_mod
+
+        for word in ("test1", "tls1", "task1", "tab2"):
+            with self.subTest(allowed=word):
+                self.assertIsNone(coldread_mod.PANE_REF_RE.search(f"修复 {word} 问题"))
+                self.assertIsNone(requests_mod.PANE_REF.search(f"修复 {word} 问题"))
+                self.assertIsNone(catchup_mod._PANE_REF.search(f"修复 {word} 问题"))
+
+        self.assertIsNone(requests_mod.text_problem("修复 test1 与 tls1"))
+
+        for raw in ("t1", "t7", "t1b", "t31", "w1:p1"):
+            with self.subTest(flagged=raw):
+                self.assertRegex(f"去 {raw} 查看进度", coldread_mod.PANE_REF_RE)
+                self.assertRegex(f"去 {raw} 查看进度", requests_mod.PANE_REF)
+                self.assertRegex(f"去 {raw} 查看进度", catchup_mod._PANE_REF)
+                self.assertIsNotNone(requests_mod.text_problem(f"去 {raw} 查看进度"))
+
 
 if __name__ == "__main__":
     unittest.main()

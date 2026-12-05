@@ -21,6 +21,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -61,8 +62,14 @@ def _default_state() -> dict:
         "version": VERSION,
         "core": {"id": "fake-core-1", "name": "fake-hc"},
         "down": False,
+        "core_env": {},
+        "exec_argv": False,
         "next_tid": 1,
         "next_pid": PID_MAX + 100,
+        "event_seq": 0,
+        "events": [],
+        "event_follow": False,
+        "event_scripts": [],
         "live_pids": [],
         "server_status": {},
         "failures": [],
@@ -80,26 +87,32 @@ def _default_state() -> dict:
 @contextlib.contextmanager
 def _locked(path: str | Path, *, write: bool = True):
     p = Path(path)
-    if write:
-        p.parent.mkdir(parents=True, exist_ok=True)
-    mode = "r+" if p.exists() else ("w+" if write else "r")
     if not p.exists() and not write:
         yield _default_state()
         return
-    with p.open(mode, encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-        fh.seek(0)
-        raw = fh.read().strip()
-        state = json.loads(raw) if raw else _default_state()
+    if write:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = p.with_name(f"{p.name}.lock")
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         try:
+            raw = p.read_text(encoding="utf-8").strip() if p.exists() else ""
+            state = json.loads(raw) if raw else _default_state()
             yield state
             if write:
-                fh.seek(0)
-                fh.truncate()
-                fh.write(json.dumps(state, ensure_ascii=False, indent=2))
-                fh.flush()
+                payload = json.dumps(state, ensure_ascii=False, indent=2)
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
+                        tmp_fh.write(payload)
+                        tmp_fh.flush()
+                    os.replace(tmp_name, p)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_name)
+                    raise
         finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def _check_pid(state: dict, pid: int | None) -> int | None:
@@ -217,7 +230,7 @@ def _terminal_summary(machine: str, tid: str, term: dict) -> dict:
     status = term.get("status") if isinstance(term.get("status"), dict) else None
     fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else None
     agent = term.get("template") or (status.get("app") if status else None) or (fg.get("name") if fg else None)
-    return {
+    summary = {
         "address": _address(machine, tid),
         "agent": agent or "",
         "cwd": str(term.get("cwd") or ""),
@@ -225,6 +238,9 @@ def _terminal_summary(machine: str, tid: str, term: dict) -> dict:
         "state": str(term.get("state") or "live"),
         "turn": int(term.get("turn", 0)),
     }
+    if term.get("parent") is not None:
+        summary["parent"] = term.get("parent")
+    return summary
 
 
 def _machine_view(machine: str, world: dict) -> dict:
@@ -306,37 +322,77 @@ def _list_terminals_views(
 def _read_terminal(term: dict, lines: int) -> dict:
     screen = str(term.get("screen_text") or "")
     history = str(term.get("history_text") or "")
+    complete = bool(term.get("read_complete", True))
+    how = str(term.get("read_how") or "screen")
     if lines > 0 and history:
         hist_lines = history.splitlines()
+        history_limit = term.get("history_limit")
+        if history_limit is not None:
+            limit = max(0, int(history_limit))
+            if lines > limit and len(hist_lines) > limit:
+                complete = False
+            hist_lines = hist_lines[-limit:] if limit > 0 else []
         prefix = "\n".join(hist_lines[-lines:])
         text = f"{prefix}\n{screen}" if screen else prefix
+        if how == "screen":
+            how = "history"
     else:
         text = screen
     return {
-        "complete": bool(term.get("read_complete", True)),
-        "how": str(term.get("read_how") or "screen"),
+        "complete": complete,
+        "how": how,
         "text": text,
         "why": term.get("read_why"),
     }
+
+
+def _append_event(state: dict, *, ev_type: str, addr: str | None, data: dict | None = None) -> int:
+    seq = int(state.get("event_seq", 0)) + 1
+    state["event_seq"] = seq
+    entry: dict[str, object] = {
+        "seq": seq,
+        "type": ev_type,
+        "data": dict(data or {}),
+    }
+    if addr is not None:
+        entry["terminal"] = addr
+    state.setdefault("events", []).append(entry)
+    return seq
 
 
 def _kill_terminal(state: dict, target: str) -> dict:
     machine, tid, term = _resolve_terminal(state, target)
     if term.get("state") == "finished":
         raise _CliError("finished", f"terminal {_address(machine, tid)} has already finished", code=11)
+    addr = _address(machine, tid)
     view = _terminal_view(machine, tid, term)
     view["state"] = "finished"
     view["foreground"] = None
     view["status"] = None
     view["reason"] = "killed"
-    state["records"].append({"action": "kill", "machine": machine, "tid": tid, "address": _address(machine, tid)})
+    state["records"].append({"action": "kill", "machine": machine, "tid": tid, "address": addr})
+    finished_ms = int(term.get("created_ms", 1700000000000)) + 600
     if term.get("rm"):
         del state["machines"][machine]["terminals"][tid]
+        _append_event(
+            state,
+            ev_type="finished",
+            addr=addr,
+            data={"exit_code": None, "finished_ms": finished_ms, "reason": "killed", "signal": "SIGTERM"},
+        )
+        _append_event(state, ev_type="removed", addr=addr, data={})
     else:
         term["state"] = "finished"
         term["foreground"] = None
         term["status"] = None
         term["reason"] = "killed"
+        term["finished_ms"] = finished_ms
+        _append_event(
+            state,
+            ev_type="finished",
+            addr=addr,
+            data={"exit_code": None, "finished_ms": finished_ms, "reason": "killed", "signal": "SIGTERM"},
+        )
     return view
 
 
@@ -347,17 +403,34 @@ def _rm_terminal(state: dict, target: str) -> dict:
     addr = _address(machine, tid)
     del state["machines"][machine]["terminals"][tid]
     state["records"].append({"action": "rm", "machine": machine, "tid": tid, "address": addr})
+    _append_event(state, ev_type="removed", addr=addr, data={})
     return {"removed": addr}
 
 
-def _set_term_status(term: dict, status: str | None) -> None:
+def _set_term_status(
+    term: dict,
+    status: str | None,
+    *,
+    state: dict | None = None,
+    addr: str | None = None,
+) -> None:
     prev = term.get("status")
     prev_state = prev.get("state") if isinstance(prev, dict) else None
-    if prev_state == "working" and status != "working":
+    turned = prev_state == "working" and status != "working"
+    if turned:
         term["turn"] = int(term.get("turn", 0)) + 1
     if status is None:
         term["status"] = None
         term["reported"] = False
+        if state is not None and addr:
+            _append_event(
+                state,
+                ev_type="status",
+                addr=addr,
+                data={"reported": False, "status": None, "status_ms": term.get("status_ms")},
+            )
+            if turned:
+                _append_event(state, ev_type="turn", addr=addr, data={"state": None, "turn": term["turn"]})
         return
     if status not in AGENT_STATUSES:
         raise ValueError(f"unknown status: {status}")
@@ -365,7 +438,17 @@ def _set_term_status(term: dict, status: str | None) -> None:
     existing["state"] = status
     term["status"] = existing
     term["reported"] = True
-    term["status_ms"] = int(term.get("created_ms", 1700000000000)) + int(term.get("turn", 0))
+    prev_ms = int(term.get("status_ms") or term.get("created_ms") or 1700000000000)
+    term["status_ms"] = prev_ms + 10
+    if state is not None and addr:
+        _append_event(
+            state,
+            ev_type="status",
+            addr=addr,
+            data={"records": dict(term.get("records") or {}), "reported": True, "status": dict(existing), "status_ms": term["status_ms"]},
+        )
+        if turned:
+            _append_event(state, ev_type="turn", addr=addr, data={"state": status, "turn": term["turn"]})
 
 
 def _reaction_matches(who: str | None, machine: str, tid: str, term: dict) -> bool:
@@ -405,16 +488,25 @@ def _react(
             continue
         reaction["done"] = step_no + 1
         step = steps[step_no]
+        addr = _address(machine, tid)
         if "status" in step:
-            _set_term_status(term, step["status"])
+            _set_term_status(term, step["status"], state=state, addr=addr)
         if "turn" in step and step["turn"] is not None:
             term["turn"] = int(step["turn"])
+            _append_event(state, ev_type="turn", addr=addr, data={"state": (term.get("status") or {}).get("state"), "turn": term["turn"]})
         if "turn_delta" in step and step["turn_delta"] is not None:
             term["turn"] = int(term.get("turn", 0)) + int(step["turn_delta"])
+            _append_event(state, ev_type="turn", addr=addr, data={"state": (term.get("status") or {}).get("state"), "turn": term["turn"]})
         if "screen" in step and step["screen"] is not None:
             term["screen_text"] = str(step["screen"])
         if "history" in step and step["history"] is not None:
             term["history_text"] = str(step["history"])
+        if "complete" in step and step["complete"] is not None:
+            term["read_complete"] = bool(step["complete"])
+        if "why" in step:
+            term["read_why"] = step["why"]
+        if "history_limit" in step:
+            term["history_limit"] = step["history_limit"]
         if "labels" in step and isinstance(step["labels"], dict):
             lbl = term.setdefault("labels", {})
             for k, v in step["labels"].items():
@@ -422,6 +514,7 @@ def _react(
                     lbl.pop(k, None)
                 else:
                     lbl[str(k)] = str(v)
+            _append_event(state, ev_type="labels", addr=addr, data={"labels": dict(lbl)})
         if "started" in step:
             meta["started"] = step["started"]
         if step.get("state") == "finished":
@@ -432,8 +525,20 @@ def _react(
             term["exit_code"] = step.get("exit_code", 0)
             term["signal"] = step.get("signal")
             term["finished_ms"] = int(term.get("created_ms", 1700000000000)) + 500
+            _append_event(
+                state,
+                ev_type="finished",
+                addr=addr,
+                data={
+                    "exit_code": term["exit_code"],
+                    "finished_ms": term["finished_ms"],
+                    "reason": term["reason"],
+                    "signal": term["signal"],
+                },
+            )
             if term.get("rm"):
                 world["terminals"].pop(tid, None)
+                _append_event(state, ev_type="removed", addr=addr, data={})
         if step.get("exec"):
             execs.append(([str(part) for part in step["exec"]], stdin_text))
     return meta
@@ -479,7 +584,8 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
     raw_env = params.get("env") or {}
     if not isinstance(raw_env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw_env.items()):
         raise _CliError("invalid_params", "env must be string->string", code=2)
-    env = dict(raw_env)
+    env = dict(state.get("core_env") or {})
+    env.update(raw_env)
 
     name = params.get("name")
     if name is not None:
@@ -547,12 +653,16 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
         "turn": 0,
         "screen_text": "",
         "history_text": "",
+        "history_limit": None,
         "read_how": "screen",
         "read_complete": True,
         "read_why": None,
     }
     world["terminals"][tid] = term
     addr = _address(machine, tid)
+    _append_event(state, ev_type="created", addr=addr, data=_terminal_view(machine, tid, term))
+    if isinstance(term.get("foreground"), dict):
+        _append_event(state, ev_type="foreground", addr=addr, data=dict(term["foreground"]))
     state["records"].append(
         {
             "action": "run",
@@ -563,7 +673,7 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
             "argv": list(argv),
             "line": line,
             "cwd": cwd,
-            "env": dict(env),
+            "env": dict(raw_env),
             "labels": dict(labels),
             "no_parent": no_parent,
             "parent": parent,
@@ -576,6 +686,47 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
         }
     )
     _react(state, "run", machine, tid, execs)
+    if state.get("exec_argv") and term.get("state") != "finished":
+        try:
+            proc = subprocess.run(
+                eff_argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            out_text = (proc.stdout or "") + (proc.stderr or "")
+            exit_code_run = proc.returncode
+        except OSError as exc:
+            out_text = str(exc) + "\n"
+            exit_code_run = 127
+        rows = int(term.get("rows", 120))
+        all_lines = out_text.splitlines()
+        if len(all_lines) > rows:
+            term["history_text"] = "\n".join(all_lines[:-rows]) + "\n"
+            term["screen_text"] = "\n".join(all_lines[-rows:]) + ("\n" if out_text.endswith("\n") else "")
+        else:
+            term["history_text"] = ""
+            term["screen_text"] = out_text
+        term["state"] = "finished"
+        term["foreground"] = None
+        term["status"] = None
+        term["exit_code"] = exit_code_run
+        term["reason"] = "exited"
+        term["finished_ms"] = created_ms + 50
+        _append_event(
+            state,
+            ev_type="finished",
+            addr=addr,
+            data={"exit_code": exit_code_run, "finished_ms": term["finished_ms"], "reason": "exited", "signal": None},
+        )
+        if term.get("rm"):
+            world["terminals"].pop(tid, None)
+            _append_event(state, ev_type="removed", addr=addr, data={})
     view = _terminal_view(machine, tid, term)
     if wait:
         view["output"] = _read_terminal(term, 0)["text"]
@@ -701,12 +852,12 @@ def _wait_terminal(
         }
     status_obj = term.get("status") if isinstance(term.get("status"), dict) else None
     cur_status = status_obj.get("state") if status_obj else None
-    if cur_status == "working":
+    if cur_status in ("working", None):
         return {
             "terminal": addr,
             "ended": False,
             "reason": "timeout",
-            "status": "working",
+            "status": cur_status,
             "turn": int(term.get("turn", 0)),
             "children": [],
         }
@@ -736,6 +887,7 @@ def _label_terminal(state: dict, target: str, labels: dict) -> dict:
             lbl.pop(k, None)
         else:
             lbl[k] = v
+    _append_event(state, ev_type="labels", addr=addr, data={"labels": dict(lbl)})
     state["records"].append(
         {
             "action": "label",
@@ -963,6 +1115,305 @@ def _parse_run_cli(sub: list[str]) -> dict:
     }
 
 
+def _parse_events_cli(sub: list[str]) -> dict:
+    terminal_target: str | None = None
+    children_of: str | None = None
+    label_pairs: list[str] = []
+    docs: list[str] = []
+    i = 0
+    while i < len(sub):
+        arg = sub[i]
+        if arg == "--terminal":
+            if i + 1 >= len(sub):
+                raise _CliError("invalid_params", "missing value for --terminal", code=2)
+            terminal_target = sub[i + 1]
+            i += 2
+        elif arg.startswith("--terminal="):
+            terminal_target = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--children-of":
+            if i + 1 >= len(sub):
+                raise _CliError("invalid_params", "missing value for --children-of", code=2)
+            children_of = sub[i + 1]
+            i += 2
+        elif arg.startswith("--children-of="):
+            children_of = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--label":
+            if i + 1 >= len(sub):
+                raise _CliError("invalid_params", "missing value for --label", code=2)
+            label_pairs.append(sub[i + 1])
+            i += 2
+        elif arg.startswith("--label="):
+            label_pairs.append(arg.split("=", 1)[1])
+            i += 1
+        elif arg == "--doc":
+            if i + 1 >= len(sub):
+                raise _CliError("invalid_params", "missing value for --doc", code=2)
+            docs.append(sub[i + 1])
+            i += 2
+        elif arg.startswith("--doc="):
+            docs.append(arg.split("=", 1)[1])
+            i += 1
+        else:
+            raise _CliError("invalid_params", f"unexpected argument {arg!r} found", code=2)
+    return {
+        "terminal": terminal_target,
+        "children_of": children_of,
+        "labels": _parse_kv_pairs(label_pairs),
+        "docs": docs,
+    }
+
+
+def _children_of_matches(state: dict, m_name: str, term: dict | None, children_of: str | None) -> bool:
+    if not children_of:
+        return True
+    if not isinstance(term, dict):
+        return False
+    parent = term.get("parent")
+    if parent == children_of:
+        return True
+    with contextlib.suppress(_CliError):
+        p_machine, p_tid, _ = _resolve_terminal(state, children_of)
+        if p_machine == m_name and parent in (p_tid, _address(p_machine, p_tid)):
+            return True
+    return False
+
+
+def _filter_terminals_for_events(state: dict, opts: dict) -> list[dict]:
+    term_filter = opts.get("terminal")
+    children_of = opts.get("children_of")
+    label_filters = opts.get("labels") or {}
+    docs = opts.get("docs") or ()
+    if docs and not term_filter and not children_of and not label_filters:
+        return []
+    out: list[dict] = []
+    for m_name, world in state["machines"].items():
+        if m_name != "" and world.get("state") != "connected":
+            continue
+        for tid, term in world["terminals"].items():
+            addr = _address(m_name, tid)
+            if term_filter and term_filter not in (tid, addr, term.get("name")):
+                continue
+            if not _children_of_matches(state, m_name, term, children_of):
+                continue
+            labels = term.get("labels") or {}
+            if label_filters and any(labels.get(k) != v for k, v in label_filters.items()):
+                continue
+            out.append(_terminal_view(m_name, tid, term))
+    return out
+
+
+def _apply_event_mutations(state: dict, mutations: list[dict]) -> None:
+    for mut in mutations:
+        op = mut.get("op")
+        if op == "set_status":
+            m_res, tid_res, term = _resolve_terminal(state, mut["who"])
+            addr = _address(m_res, tid_res)
+            _set_term_status(term, mut.get("status"), state=state, addr=addr)
+        elif op == "finish":
+            finish_in_state(
+                state,
+                mut["who"],
+                exit_code=mut.get("exit_code", 0),
+                reason=mut.get("reason", "exited"),
+                signal=mut.get("signal"),
+            )
+        elif op == "add_terminal":
+            m = str(mut.get("machine") or "")
+            world = state["machines"].setdefault(m, {"terminals": {}, "hidden_finished": 0})
+            tid = str(mut["tid"])
+            term = {
+                "argv": list(mut.get("argv") or ["claude"]),
+                "cols": 120,
+                "created_ms": 1700000001000,
+                "cwd": str(mut.get("cwd") or os.getcwd()),
+                "die_with_parent": False,
+                "env": {},
+                "exit_code": None,
+                "finished_ms": None,
+                "foreground": None,
+                "identity": f"hc {state.get('version', VERSION)}",
+                "keep": False,
+                "labels": dict(mut.get("labels") or {}),
+                "name": mut.get("name"),
+                "notify": False,
+                "parent": mut.get("parent"),
+                "pid": _alloc_pid(state),
+                "reason": None,
+                "records": {},
+                "reported": mut.get("status") is not None,
+                "rm": bool(mut.get("rm", False)),
+                "rows": 40,
+                "screen_mode": "exact",
+                "signal": None,
+                "state": "live",
+                "status": {"state": mut["status"]} if mut.get("status") else None,
+                "status_ms": mut.get("status_ms") or (1700000001000 if mut.get("status") else None),
+                "template": mut.get("template") or "claude",
+                "title": str(mut.get("title") or ""),
+                "turn": int(mut.get("turn", 0)),
+                "screen_text": "",
+                "history_text": "",
+                "read_how": "screen",
+                "read_complete": True,
+                "read_why": None,
+            }
+            world["terminals"][tid] = term
+        elif op == "rm":
+            m_name, tid, _ = _resolve_terminal(state, mut["who"])
+            state["machines"][m_name]["terminals"].pop(tid, None)
+        elif op == "set_labels":
+            m_name, tid, term = _resolve_terminal(state, mut["who"])
+            lbl = term.setdefault("labels", {})
+            for k, v in (mut.get("labels") or {}).items():
+                if v == "":
+                    lbl.pop(k, None)
+                else:
+                    lbl[k] = v
+
+
+def _event_matches_cli_opts(ev: dict, state: dict, opts: dict) -> bool:
+    docs = opts.get("docs") or ()
+    term_filter = opts.get("terminal")
+    children_of = opts.get("children_of")
+    label_filters = opts.get("labels") or {}
+    if ev.get("type") == "doc":
+        if not docs:
+            return not term_filter and not children_of and not label_filters
+        doc_name = str((ev.get("data") or {}).get("name") or "")
+        return any(doc_name.startswith(pat[:-1]) if pat.endswith("*") else doc_name == pat for pat in docs)
+    if docs and not term_filter and not children_of and not label_filters:
+        return False
+
+    addr = ev.get("terminal")
+    if term_filter:
+        _, tid = _split_target(str(addr or ""))
+        if term_filter not in (addr, tid):
+            # Look up by name in case term_filter was agent name
+            matched = False
+            for m_name, world in state["machines"].items():
+                t = world["terminals"].get(tid)
+                if t is not None and _address(m_name, tid) == addr and t.get("name") == term_filter:
+                    matched = True
+                    break
+            if not matched:
+                return False
+    if children_of:
+        m_name, tid = _split_target(str(addr or ""))
+        t = (state["machines"].get(m_name) or {}).get("terminals", {}).get(tid)
+        if not _children_of_matches(state, m_name, t, children_of):
+            return False
+    if label_filters:
+        ev_labels = (ev.get("data") or {}).get("labels")
+        term_labels = ev_labels if isinstance(ev_labels, dict) else None
+        if term_labels is None:
+            m_name, tid = _split_target(str(addr or ""))
+            t = (state["machines"].get(m_name) or {}).get("terminals", {}).get(tid)
+            term_labels = (t or {}).get("labels") or {}
+        if any(term_labels.get(k) != v for k, v in label_filters.items()):
+            return False
+    return True
+
+
+def _prepare_events_plan(state: dict, raw_argv: list[str], sub: list[str], delays: list[float]) -> dict:
+    opts = _parse_events_cli(sub)
+    state["records"].append(
+        {
+            "action": "events",
+            "argv": list(raw_argv),
+            "terminal": opts["terminal"],
+            "children_of": opts["children_of"],
+            "labels": dict(opts["labels"]),
+            "docs": list(opts["docs"]),
+        }
+    )
+    rule = _match_failure(state, "events", who=opts.get("terminal"))
+    if rule is not None:
+        code, stdout, stderr = _apply_cli_failure(rule, delays)
+        return {"kind": "static", "code": code, "stdout": stdout, "stderr": stderr}
+
+    scripts = state.setdefault("event_scripts", [])
+    if scripts:
+        script = dict(scripts.pop(0))
+        if script.get("fail_kind"):
+            raise _CliError(str(script["fail_kind"]), str(script.get("fail_message") or script["fail_kind"]), code=int(script.get("exit_code", 1)))
+        if script.get("mutate_before"):
+            _apply_event_mutations(state, list(script["mutate_before"]))
+        snap_terms = script["snapshot"] if "snapshot" in script else _filter_terminals_for_events(state, opts)
+        snap_seq = script.get("snapshot_seq", int(state.get("event_seq", 0)))
+        return {
+            "kind": "stream",
+            "subscribe": {"channel": None, "seq": snap_seq, "terminals": snap_terms},
+            "items": list(script.get("events") or []),
+            "disconnect": bool(script.get("disconnect", False)),
+            "stderr": script.get("stderr"),
+            "exit_code": int(script.get("exit_code", 0)),
+            "apply_on_exit": list(script.get("apply_on_exit") or []),
+            "follow": bool(script.get("follow", False)),
+            "cursor": int(snap_seq),
+            "opts": opts,
+        }
+
+    snap_terms = _filter_terminals_for_events(state, opts)
+    all_events = state.get("events") or []
+    follow = bool(state.get("event_follow", False))
+    snap_seq = int(state.get("event_seq", 0)) if follow else 0
+    matched_events = (
+        []
+        if follow
+        else [
+            {"jsonrpc": "2.0", "method": "event", "params": dict(ev)}
+            for ev in all_events
+            if _event_matches_cli_opts(ev, state, opts)
+        ]
+    )
+    return {
+        "kind": "stream",
+        "subscribe": {"channel": None, "seq": snap_seq, "terminals": snap_terms},
+        "items": matched_events,
+        "disconnect": False,
+        "exit_code": 0,
+        "apply_on_exit": [],
+        "follow": follow,
+        "cursor": int(state.get("event_seq", 0)),
+        "opts": opts,
+    }
+
+
+def finish_in_state(
+    state: dict,
+    target: str,
+    *,
+    exit_code: int | None = 0,
+    reason: str = "exited",
+    signal: str | None = None,
+) -> None:
+    machine, tid, term = _resolve_terminal(state, target)
+    addr = _address(machine, tid)
+    term["state"] = "finished"
+    term["foreground"] = None
+    term["status"] = None
+    term["reason"] = reason
+    term["exit_code"] = exit_code
+    term["signal"] = signal
+    term["finished_ms"] = int(term.get("created_ms", 1700000000000)) + 500
+    _append_event(
+        state,
+        ev_type="finished",
+        addr=addr,
+        data={
+            "exit_code": exit_code,
+            "finished_ms": term["finished_ms"],
+            "reason": reason,
+            "signal": signal,
+        },
+    )
+    if term.get("rm"):
+        state["machines"][machine]["terminals"].pop(tid, None)
+        _append_event(state, ev_type="removed", addr=addr, data={})
+
+
 def _run_cli(
     state: dict,
     argv: list[str],
@@ -1148,6 +1599,57 @@ def _run_cli(
     raise _CliError("invalid", f"fake_hc: unsupported command {' '.join(argv)}", code=2)
 
 
+def _write_json_line(payload: dict) -> bool:
+    try:
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        return True
+    except BrokenPipeError:
+        return False
+
+
+def _execute_stream_plan(state_path: str, plan: dict) -> int:
+    if not _write_json_line(plan["subscribe"]):
+        return 0
+    for item in plan.get("items") or ():
+        if isinstance(item, dict) and "delay" in item:
+            delay = float(item.get("delay") or 0)
+            if delay > 0:
+                time.sleep(delay)
+            payload = item.get("payload")
+        else:
+            payload = item
+        if isinstance(payload, dict) and not _write_json_line(payload):
+            return 0
+
+    if plan.get("follow"):
+        cursor = int(plan.get("cursor") or 0)
+        opts = plan.get("opts") or {}
+        follow_pause = float(plan.get("follow_interval") or 0.015)
+        while True:
+            with _locked(state_path, write=False) as doc:
+                if doc.get("down"):
+                    return 0
+                pending = [ev for ev in (doc.get("events") or ()) if int(ev.get("seq", 0)) > cursor]
+                for ev in pending:
+                    cursor = max(cursor, int(ev.get("seq", 0)))
+                    if _event_matches_cli_opts(ev, doc, opts):
+                        if not _write_json_line({"jsonrpc": "2.0", "method": "event", "params": ev}):
+                            return 0
+            time.sleep(follow_pause)
+
+    if plan.get("apply_on_exit"):
+        with _locked(state_path) as doc:
+            _apply_event_mutations(doc, list(plan["apply_on_exit"]))
+
+    if plan.get("disconnect"):
+        if plan.get("stderr"):
+            sys.stderr.write(str(plan["stderr"]))
+            sys.stderr.flush()
+        return int(plan.get("exit_code") or 0)
+    return int(plan.get("exit_code") or 0)
+
+
 def main(argv: list[str] | None = None) -> int:
     state_path = os.environ.get(STATE_ENV)
     if not state_path:
@@ -1156,9 +1658,20 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     execs: list[tuple[list[str], str]] = []
     delays: list[float] = []
+    stream_plan: dict | None = None
     with _locked(state_path) as state:
         try:
-            code, stdout, stderr = _run_cli(state, args, execs, delays)
+            stripped = [a for a in args if a != "--json"]
+            if stripped[:1] == ["events"] and args[:1] not in (["--version"], ["-V"]):
+                _server_not_running_check(state)
+                plan = _prepare_events_plan(state, args, stripped[1:], delays)
+                if plan["kind"] == "static":
+                    code, stdout, stderr = plan["code"], plan["stdout"], plan["stderr"]
+                else:
+                    stream_plan = plan
+                    code, stdout, stderr = 0, "", ""
+            else:
+                code, stdout, stderr = _run_cli(state, args, execs, delays)
         except _CliError as exc:
             err_obj = {"error": {"kind": exc.kind, "message": exc.message}}
             if exc.hint:
@@ -1166,6 +1679,8 @@ def main(argv: list[str] | None = None) -> int:
             code, stdout, stderr = exc.code, "", json.dumps(err_obj, ensure_ascii=False) + "\n"
     for delay in delays:
         time.sleep(delay)
+    if stream_plan is not None:
+        return _execute_stream_plan(state_path, stream_plan)
     if execs:
         with open(Path(state_path).parent / "exec.log", "ab") as log:
             for cmd_argv, exec_stdin in execs:
@@ -1256,6 +1771,8 @@ def add_terminal(
     reason: str | None = None,
     rm: bool = False,
     keep: bool = False,
+    parent: str | None = None,
+    history_limit: int | None = None,
     env: dict[str, str] | None = None,
     foreground_none: bool = False,
 ) -> str:
@@ -1321,6 +1838,7 @@ def add_terminal(
             "labels": {str(k): str(v) for k, v in (labels or {}).items()},
             "name": name,
             "pid": term_pid if state == "live" else None,
+            "parent": parent,
             "reason": reason,
             "rm": rm,
             "rows": 40,
@@ -1332,6 +1850,7 @@ def add_terminal(
             "turn": int(turn),
             "screen_text": screen,
             "history_text": history,
+            "history_limit": history_limit,
             "read_how": how,
             "read_complete": complete,
             "read_why": why,
@@ -1442,8 +1961,8 @@ def set_status(path: str | Path, who: str, status: str | None, *, machine: str =
     """直接修改终端当前报告的 AI 状态。"""
     with _locked(path) as doc:
         target = f"{machine}/{who}" if machine and "/" not in who else who
-        _, _, term = _resolve_terminal(doc, target)
-        _set_term_status(term, status)
+        m_res, tid_res, term = _resolve_terminal(doc, target)
+        _set_term_status(term, status, state=doc, addr=_address(m_res, tid_res))
 
 
 def set_screen(
@@ -1452,6 +1971,9 @@ def set_screen(
     text: str,
     *,
     history: str | None = None,
+    complete: bool | None = None,
+    why: str | None = None,
+    history_limit: int | None = None,
     machine: str = "",
 ) -> None:
     """直接修改终端屏幕（与可选历史缓冲）文本。"""
@@ -1461,19 +1983,63 @@ def set_screen(
         term["screen_text"] = text
         if history is not None:
             term["history_text"] = history
+        if complete is not None:
+            term["read_complete"] = bool(complete)
+        if why is not None:
+            term["read_why"] = why
+        if history_limit is not None:
+            term["history_limit"] = history_limit
+
+
+def set_core_env(path: str | Path, env: dict[str, str]) -> None:
+    """设置假 `hc` 核心启动时继承给子终端的环境变量。"""
+    with _locked(path) as doc:
+        doc["core_env"] = {str(k): str(v) for k, v in env.items()}
+
+
+def set_exec_argv(path: str | Path, enabled: bool = True) -> None:
+    """开启/关闭假 `hc` 对 `run` 命令实际执行 argv 并回填输出。"""
+    with _locked(path) as doc:
+        doc["exec_argv"] = bool(enabled)
 
 
 def set_labels(path: str | Path, who: str, labels: dict[str, str], *, machine: str = "") -> None:
     """直接修改终端标签（空串删去对应键）。"""
     with _locked(path) as doc:
         target = f"{machine}/{who}" if machine and "/" not in who else who
-        _, _, term = _resolve_terminal(doc, target)
+        m_res, tid_res, term = _resolve_terminal(doc, target)
         lbl = term.setdefault("labels", {})
         for k, v in labels.items():
             if v == "":
                 lbl.pop(k, None)
             else:
                 lbl[k] = v
+        _append_event(doc, ev_type="labels", addr=_address(m_res, tid_res), data={"labels": dict(lbl)})
+
+
+def set_foreground(
+    path: str | Path,
+    who: str,
+    name: str,
+    *,
+    argv: list[str] | None = None,
+    cwd: str | None = None,
+    pid: int | None = None,
+    machine: str = "",
+) -> None:
+    """更新终端前台进程并写入真实形态的 `foreground` 事件。"""
+    with _locked(path) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        m_res, tid_res, term = _resolve_terminal(doc, target)
+        cur_fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else {}
+        fg = {
+            "pid": int(pid) if pid is not None else int(cur_fg.get("pid") or _alloc_pid(doc)),
+            "name": name,
+            "argv": list(argv) if argv is not None else [name],
+            "cwd": cwd if cwd is not None else str(cur_fg.get("cwd") or term.get("cwd") or ""),
+        }
+        term["foreground"] = fg
+        _append_event(doc, ev_type="foreground", addr=_address(m_res, tid_res), data=dict(fg))
 
 
 def _matching_records(path: str | Path, action: str | None, who: str | None, machine: str = "") -> list[dict]:
@@ -1536,6 +2102,62 @@ def labels_of(path: str | Path, who: str, *, machine: str = "") -> dict[str, str
 def launched(path: str | Path, *, machine: str = "") -> list[dict]:
     """返回经 `run` 记录的启动列表，依次。"""
     return _matching_records(path, "run", None, machine=machine)
+
+
+def events_calls(path: str | Path) -> list[dict]:
+    """返回经 `events` CLI 记录的调用列表，依次。"""
+    with _locked(path, write=False) as doc:
+        return [dict(r) for r in doc.get("records") or () if r.get("action") == "events"]
+
+
+def add_event(
+    path: str | Path,
+    ev_type: str,
+    who: str | None,
+    data: dict | None = None,
+    *,
+    machine: str = "",
+) -> int:
+    """向假 `hc` 的事件队列写入一条事件（按真实 `hc events` 形状）。"""
+    with _locked(path) as doc:
+        if who is None:
+            return _append_event(doc, ev_type=ev_type, addr=None, data=data)
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        try:
+            m_res, tid_res, _ = _resolve_terminal(doc, target)
+            addr = _address(m_res, tid_res)
+        except _CliError:
+            addr = target
+        return _append_event(doc, ev_type=ev_type, addr=addr, data=data)
+
+
+def configure_events(
+    path: str | Path,
+    scripts: list[dict] | None = None,
+    *,
+    follow: bool | None = None,
+) -> None:
+    """设置 `hc events --json` 的剧本队列或长连接 follow 模式。"""
+    with _locked(path) as doc:
+        if scripts is not None:
+            doc["event_scripts"] = [dict(s) for s in scripts]
+        if follow is not None:
+            doc["event_follow"] = bool(follow)
+
+
+def finish_terminal(
+    path: str | Path,
+    who: str,
+    *,
+    exit_code: int | None = 0,
+    reason: str = "exited",
+    signal: str | None = None,
+    machine: str = "",
+) -> None:
+    """使指定终端结束；若带 `rm=True`（`--rm`）会立刻从终端表里删除。"""
+    with _locked(path) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        finish_in_state(doc, target, exit_code=exit_code, reason=reason, signal=signal)
 
 
 def install_fake_hc(path: str | Path) -> Path:

@@ -24,6 +24,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import _product  # noqa: E402
+from common.dispatch_pause import read_dispatch_paused  # noqa: E402
 from orc.base import terminal  # noqa: E402
 from orc.base.screen import find_trust_folder_dialog  # noqa: E402
 import capacity  # noqa: E402
@@ -3902,6 +3903,18 @@ def append_decision(coord_dir: Path, line: str) -> None:
         handle.write(f"{prefix}{line}\n")
 
 
+def resolve_dispatch_coord_dir(options: argparse.Namespace) -> Path:
+    """Resolve coordination directory for dispatch brake checks."""
+    raw_coord = getattr(options, "coord_dir", None)
+    if raw_coord is not None:
+        return Path(raw_coord)
+
+    raw_cwd = getattr(options, "cwd", None)
+    if raw_cwd and Path(raw_cwd).exists():
+        return coordfile.default_coord_dir(Path(raw_cwd).resolve())
+    return coordfile.default_coord_dir(Path.cwd())
+
+
 def dispatch_worker(
     options: argparse.Namespace,
     table: dict[str, Any],
@@ -3948,6 +3961,12 @@ def _dispatch_worker_impl(
         print(f"failed: role {role!r} is a process")
         return 4
     definition = risk_definition(definition, options.risk)
+
+    pause_state = read_dispatch_paused(resolve_dispatch_coord_dir(options))
+    if pause_state["paused"]:
+        detail = f": {pause_state['reason']}" if pause_state["reason"] else ""
+        print(f"refused: dispatch paused (dispatch_paused){detail}")
+        return 4
 
     pinned_role = ""
     pinned_agent = ""

@@ -10,9 +10,12 @@
 """
 
 import json
+import os
 import shutil
 import sys
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from tests.lead.test_lead_roles import (
     HIGH_RISK_LINE,
@@ -28,6 +31,9 @@ from tests.support import fake_hc
 from tests.support.run import run
 
 LEAD = ROOT / "skills" / "lead"
+if str(LEAD / "scripts") not in sys.path:
+    sys.path.insert(0, str(LEAD / "scripts"))
+import go  # noqa: E402
 
 # 三张单各占一档风险；正文照工单的写法，开头几行是来源、风险、目标分支。
 NORMAL_ISSUE = 46
@@ -104,16 +110,16 @@ class GoWorld(DispatchWorld):
         self.roles_log = self.tmp / "roles-calls.jsonl"
 
     def make_coord(self):
-        # go.py 不把 --coord-dir 转给 roles.py：协作目录放在仓库里两边默认都找得到的位置。
         directory = self.repo / ".scratch" / "coord"
         directory.mkdir(parents=True)
         return directory
 
-    def start(self, issue, *extra):
+    def start(self, issue, *extra, coord_dir=None):
         """跑一次 `go.py start --prefix orc --issue <N>`，返回（退出码, 两路输出合在一起）。"""
+        target_coord = self.coord if coord_dir is None else coord_dir
         done = run(
             [sys.executable, self.skill / "scripts" / "go.py", "start", "--prefix", "orc", "--issue", str(issue),
-             "--coord-dir", self.coord, *extra],
+             "--coord-dir", target_coord, *extra],
             cwd=self.repo, env={**self.env, "STUB_ROLES_LOG": str(self.roles_log)},
         )
         return done.code, done.out + done.err
@@ -208,6 +214,135 @@ class GoStartTest(WorldCase):
         for rec in fake_hc.launched(hc_state):
             self.assertEqual(rec["labels"].get("orc.managed"), "1")
             self.assertTrue(rec["no_parent"])
+
+
+class GoDispatchPausedBrakeTest(WorldCase):
+    """dispatch-paused.json 物理刹车：paused=true 时 go.py start 在建 worktree 前即拒绝（#249）。"""
+
+    def test_start_refused_before_worktree_when_paused(self):
+        for real_roles in (False, True):
+            with self.subTest(real_roles=real_roles):
+                world = GoWorld(self, real_roles=real_roles)
+                world.write(
+                    world.coord / "dispatch-paused.json",
+                    json.dumps(
+                        {
+                            "paused": True,
+                            "pause_merge": False,
+                            "reason": "monitor red brake",
+                            "paused_at": "2026-12-01T10:00:00Z",
+                            "by": "owner",
+                        }
+                    ),
+                )
+
+                code, text = world.start(NORMAL_ISSUE)
+
+                self.assertEqual(code, 4, text)
+                self.assertIn("dispatch_paused", text)
+                self.assertIn("monitor red brake", text)
+                self.assertFalse(
+                    (world.worktrees / f"orc-x{NORMAL_ISSUE}").exists(),
+                    f"paused 时不应创建 worktree；输出：{text!r}",
+                )
+                self.assert_nothing_started(world, text)
+                if not real_roles:
+                    self.assertEqual(world.roles_calls(), [])
+
+    def test_start_refused_on_corrupt_dispatch_paused_file(self):
+        world = GoWorld(self, real_roles=False)
+        world.write(world.coord / "dispatch-paused.json", "{not-json")
+
+        code, text = world.start(NORMAL_ISSUE)
+
+        self.assertEqual(code, 4, text)
+        self.assertIn("dispatch_paused", text)
+        self.assertFalse((world.worktrees / f"orc-x{NORMAL_ISSUE}").exists())
+        self.assert_nothing_started(world, text)
+        self.assertEqual(world.roles_calls(), [])
+
+    def test_start_proceeds_when_only_pause_merge_is_true(self):
+        world = GoWorld(self, real_roles=True)
+        world.write(
+            world.coord / "dispatch-paused.json",
+            json.dumps({"paused": False, "pause_merge": True, "reason": "merge hold only"}),
+        )
+
+        code, text = world.start(NORMAL_ISSUE)
+
+        self.assertEqual(code, 0, text)
+        self.assertTrue((world.worktrees / f"orc-x{NORMAL_ISSUE}").is_dir())
+        self.assertTrue(world.started())
+
+    def test_read_dispatch_paused_unreadable_redacts_coord_dir(self):
+        world = GoWorld(self, real_roles=False)
+        pause_file = world.coord / "dispatch-paused.json"
+        world.write(pause_file, json.dumps({"paused": False}))
+        if os.geteuid() != 0:
+            pause_file.chmod(0o000)
+            self.addCleanup(lambda: pause_file.exists() and pause_file.chmod(0o644))
+            state = go.read_dispatch_paused(world.coord)
+        else:
+            with mock.patch.object(
+                Path,
+                "read_text",
+                side_effect=PermissionError(13, "Permission denied", str(pause_file)),
+            ):
+                state = go.read_dispatch_paused(world.coord)
+        self.assertTrue(state["paused"])
+        self.assertTrue(state["pause_merge"])
+        self.assertEqual(state["error"], "PermissionError")
+        self.assertIn("PermissionError", state["reason"])
+        self.assertIn("dispatch-paused.json", state["reason"])
+        self.assertNotIn(str(world.coord), state["reason"])
+        self.assertNotIn(str(world.coord), state["error"])
+        self.assertNotIn(str(world.tmp), state["reason"])
+        self.assertNotIn(str(world.tmp), state["error"])
+
+        if os.geteuid() != 0:
+            code, text = world.start(NORMAL_ISSUE)
+            self.assertEqual(code, 4, text)
+            self.assertIn("dispatch_paused", text)
+            self.assertIn("PermissionError", text)
+            self.assertNotIn(str(world.coord), text)
+
+    def test_start_forwards_coord_dir_to_roles_and_ignores_paused_main_coord(self):
+        with self.subTest(mode="stub-roles"):
+            world = GoWorld(self, real_roles=False)
+            custom_coord = world.tmp / "custom-coord-stub"
+            custom_coord.mkdir(parents=True)
+            shutil.copy2(world.coord / "dispatch.json", custom_coord / "dispatch.json")
+            shutil.copy2(world.coord / "requests.json", custom_coord / "requests.json")
+            world.write(
+                world.coord / "dispatch-paused.json",
+                json.dumps({"paused": True, "pause_merge": False, "reason": "main coord paused"}),
+            )
+
+            code, text = world.start(NORMAL_ISSUE, coord_dir=custom_coord)
+
+            self.assertEqual(code, 0, text)
+            calls = world.roles_calls()
+            self.assertEqual(len(calls), 1, text)
+            self.assertEqual(option_values(calls[0], "--coord-dir"), [str(custom_coord)])
+
+        with self.subTest(mode="real-roles"):
+            world = GoWorld(self, real_roles=True)
+            custom_coord = world.tmp / "custom-coord-real"
+            custom_coord.mkdir(parents=True)
+            shutil.copy2(world.coord / "dispatch.json", custom_coord / "dispatch.json")
+            shutil.copy2(world.coord / "requests.json", custom_coord / "requests.json")
+            world.write(
+                world.coord / "dispatch-paused.json",
+                json.dumps({"paused": True, "pause_merge": False, "reason": "main coord paused"}),
+            )
+
+            code, text = world.start(NORMAL_ISSUE, coord_dir=custom_coord)
+
+            self.assertEqual(code, 0, text)
+            self.assertNotIn("dispatch_paused", text)
+            self.assertNotIn("kept worktree:", text)
+            self.assertTrue((world.worktrees / f"orc-x{NORMAL_ISSUE}").is_dir())
+            self.assertTrue(world.started())
 
 
 if __name__ == "__main__":
