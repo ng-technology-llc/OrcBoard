@@ -1818,6 +1818,54 @@ class HcRunEphemeralTest(HcActCase):
         with mock.patch.object(readonly, "ENABLED", True):
             self.error("readonly", self.t.run_ephemeral, ["echo"], cwd=self.tree)
 
+    def test_run_ephemeral_error_keeps_short_switch_literals_and_redacts_sensitive_token(self):
+        token_val = "VAL_" + hashlib.sha256(b"orcboard-issue-272-ephemeral").hexdigest()[:24]
+        env = {
+            "ORCBOARD_LEAD_LOOP": "1",
+            "DEMO_FLAG": "0",
+            "DEMO_BOOL": "true",
+            "SHORT_API_KEY": "qk8",
+            "CUSTOM_API_TOKEN": token_val,
+        }
+        fhc.add_failure(
+            self.hc,
+            command="rpc:terminal.run",
+            kind="internal",
+            stderr=f"terminal t1 exit 1 bool=true key=qk8 token={token_val}",
+            times=1,
+        )
+        err = self.error("error", self.t.run_ephemeral, ["echo", "hi"], cwd=self.tree, env=env, timeout=5)
+        text = str(err)
+        self.assertIn("terminal t1 exit 1 bool=true", text)
+        self.assertNotIn("qk8", text)
+        self.assertIn("key=<env>", text)
+        self.assertNotIn(token_val, text)
+        self.assertIn("token=<env>", text)
+
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=None,
+            then=[{"screen": "ok\n", "state": "finished", "exit_code": 0}],
+        )
+        fhc.add_failure(
+            self.hc,
+            command="read",
+            kind="internal",
+            stderr=f"terminal t1 exit 1 bool=true key=qk8 token={token_val}",
+            times=1,
+        )
+        read_err = self.error("error", self.t.run_ephemeral, ["echo", "hi"], cwd=self.tree, env=env, timeout=5)
+        read_text = str(read_err)
+        self.assertIn("terminal t1 exit 1 bool=true", read_text)
+        self.assertNotIn("qk8", read_text)
+        self.assertIn("key=<env>", read_text)
+        self.assertNotIn(token_val, read_text)
+        self.assertIn("token=<env>", read_text)
+        rec = fhc.launched(self.hc)[-1]
+        self.assertIn(rec["tid"], [r["tid"] for r in fhc.removed(self.hc)])
+        self.assertNotIn(rec["tid"], fhc.load(self.hc)["machines"][""]["terminals"])
+
 
 if __name__ == "__main__":
     unittest.main()

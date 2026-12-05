@@ -251,6 +251,12 @@ def _hc_call(fn, *args, **kwargs):
         raise
 
 
+def _herdr_call(fn, *args, **kwargs):
+    if shutil.which("herdr") is None:
+        raise TerminalError("herdr is not installed", kind="missing")
+    return fn(*args, **kwargs)
+
+
 def backend(target_or_place: str | Place | None = None) -> str:
     """判断给定目标或工作区所属的活跃终端口子后端（`"hc"` 或 `"herdr"`）。"""
     if isinstance(target_or_place, Place):
@@ -659,46 +665,54 @@ def _try_hc_get(target: str) -> tuple[TermInfo | None, TerminalError | None]:
         return None, exc
 
 
+def _try_herdr_get(target: str) -> tuple[TermInfo | None, TerminalError | None]:
+    if shutil.which("herdr") is None:
+        return None, TerminalError("herdr is not installed", kind="missing")
+    try:
+        return _herdr.get(target), None
+    except TerminalError as exc:
+        return None, exc
+
+
 def get(target: str) -> TermInfo | None:
     """按终端编号或 AI 名字查找单个终端。"""
     if _is_hc_target(target):
-        if shutil.which("hc") is None:
-            raise TerminalError("hc is not installed", kind="missing")
-        try:
-            term = _hc.get(target)
-            _clear_hc_cooldown()
-            return term
-        except TerminalError as exc:
-            _record_hc_failure(exc)
-            raise
+        return _hc_call(_hc.get, target)
     if _is_herdr_target(target):
-        return _herdr.get(target)
+        return _herdr_call(_herdr.get, target)
 
     if _has_hc_env():
         hc_term, hc_err = _try_hc_get(target)
         if hc_term is not None:
             return hc_term
-        try:
-            return _herdr.get(target)
-        except TerminalError as herdr_err:
-            if hc_err is not None:
-                raise hc_err from None
-            raise herdr_err from None
+        herdr_term, herdr_err = _try_herdr_get(target)
+        if herdr_err is None:
+            return herdr_term
+        if hc_err is not None:
+            if hc_err.kind == "missing" and herdr_err.kind == "invalid":
+                raise herdr_err from None
+            raise hc_err from None
+        if herdr_err.kind in ("missing", "not_running") or _has_raw_hc_term(target, allow_remote=True):
+            return None
+        raise herdr_err from None
 
-    herdr_err: TerminalError | None = None
-    try:
-        term = _herdr.get(target)
-        if term is not None:
-            return term
-    except TerminalError as exc:
-        if exc.kind == "invalid":
-            raise
-        herdr_err = exc
+    herdr_term, herdr_err = _try_herdr_get(target)
+    if herdr_err is None and herdr_term is not None:
+        return herdr_term
+    if herdr_err is not None and herdr_err.kind == "invalid":
+        raise herdr_err
 
     hc_term, hc_err = _try_hc_get(target)
     if hc_term is not None:
         return hc_term
     if herdr_err is not None:
+        if hc_err is None and (
+            (not _has_herdr_env() and herdr_err.kind in ("missing", "not_running"))
+            or _has_raw_hc_term(target, allow_remote=True)
+        ):
+            return None
+        if hc_err is not None and hc_err.kind == "invalid" and herdr_err.kind in ("missing", "not_running"):
+            raise hc_err
         raise herdr_err
     if hc_err is not None and hc_err.kind not in ("not_running", "missing", "error"):
         raise hc_err
@@ -871,53 +885,23 @@ def read(
 ) -> str:
     """读取终端屏幕内容。"""
     _validate_read_args(source, lines, fmt)
-    if _is_hc_target(target):
-        if shutil.which("hc") is None:
-            raise TerminalError("hc is not installed", kind="missing")
-        try:
-            out = _hc.read(target, source=source, lines=lines, fmt=fmt)
-            _clear_hc_cooldown()
-            return out
-        except TerminalError as exc:
-            _record_hc_failure(exc)
-            raise
-    if _is_herdr_target(target):
-        return _herdr.read(target, source=source, lines=lines, fmt=fmt)
-
-    term = get(target)
-    if term is not None and _is_hc_target(term.ref):
-        return _hc.read(term.ref, source=source, lines=lines, fmt=fmt)
-    if term is None and _has_hc_env():
-        try:
-            return _herdr.read(target, source=source, lines=lines, fmt=fmt)
-        except TerminalError as herdr_err:
-            if shutil.which("hc") is not None:
-                return _hc.read(target, source=source, lines=lines, fmt=fmt)
-            raise herdr_err from None
-    return _herdr.read(target, source=source, lines=lines, fmt=fmt)
+    return _route_finished_hc_capable(
+        target,
+        allow_remote=True,
+        herdr_fn=_herdr.read,
+        hc_fn=_hc.read,
+        kwargs={"source": source, "lines": lines, "fmt": fmt},
+    )
 
 
 def processes(target: str) -> ProcInfo:
     """读取终端的 shell 与前台进程信息。"""
-    if _is_hc_target(target):
-        if shutil.which("hc") is None:
-            raise TerminalError("hc is not installed", kind="missing")
-        try:
-            info = _hc.processes(target)
-            _clear_hc_cooldown()
-            return info
-        except TerminalError as exc:
-            _record_hc_failure(exc)
-            raise
-    if _is_herdr_target(target):
-        return _herdr.processes(target)
-
-    term = get(target)
-    if term is not None and _is_hc_target(term.ref):
-        return _hc.processes(term.ref)
-    if term is None and _has_hc_env() and shutil.which("hc") is not None:
-        return _hc.processes(target)
-    return _herdr.processes(target)
+    return _route_finished_hc_capable(
+        target,
+        allow_remote=True,
+        herdr_fn=_herdr.processes,
+        hc_fn=_hc.processes,
+    )
 
 
 def _hc_health() -> Health:
@@ -1263,7 +1247,7 @@ def _route_target(
     if _is_hc_target(target):
         return _call_hc(target)
     if _is_herdr_target(target):
-        return herdr_fn(target, *args, **kw)
+        return _herdr_call(herdr_fn, target, *args, **kw)
 
     term = get(target)
     if term is not None:
@@ -1272,11 +1256,11 @@ def _route_target(
             if not allow_remote and term.machine:
                 raise TerminalError(f"remote target not supported here: {target!r}", kind="invalid")
             return _call_hc(resolved)
-        return herdr_fn(target, *args, **kw)
+        return _herdr_call(herdr_fn, target, *args, **kw)
 
     if _prefer_hc():
         return _call_hc(target)
-    return herdr_fn(target, *args, **kw)
+    return _herdr_call(herdr_fn, target, *args, **kw)
 
 
 def _herdr_workspaces(*, strict: bool) -> list[dict]:
@@ -1438,19 +1422,21 @@ def wait_status(
     )
 
 
-def _has_raw_hc_term(target: str) -> bool:
-    """检查本机 hc 是否仍有该目标（含尚未 rm 的 finished 终端），用于非 hc 默认时保底清理。"""
+def _has_raw_hc_term(target: str, *, allow_remote: bool = False) -> bool:
+    """检查 hc 是否仍有该目标（含尚未 rm 的 finished 终端），用于已结束终端查询与保底清理。"""
     if shutil.which("hc") is None:
         return False
     if not _has_hc_env() and _hc_in_cooldown():
         return False
     try:
-        _, _, raw_term = _hc._get_raw_term(target, allow_remote=False)
+        _, _, raw_term = _hc._get_raw_term(target, allow_remote=allow_remote)
         _clear_hc_cooldown()
         return bool(raw_term)
     except TerminalError as exc:
         if exc.kind == "gone":
             _clear_hc_cooldown()
+            return False
+        if allow_remote and exc.kind == "invalid" and "/" in target:
             return False
         _record_hc_failure(exc)
         if _is_tolerable_hc_fallback(exc):
@@ -1458,23 +1444,46 @@ def _has_raw_hc_term(target: str) -> bool:
         raise
 
 
-def close(target: str, *, whole_group: bool = False) -> bool:
-    """关闭终端窗格或其所在整组标签页，目标不存在时返回 False。"""
+def _route_finished_hc_capable(
+    target: str,
+    *,
+    allow_remote: bool,
+    herdr_fn,
+    hc_fn,
+    args: tuple[object, ...] = (),
+    kwargs: dict[str, object] | None = None,
+):
+    kw = kwargs or {}
     if _is_hc_target(target):
-        return _hc_call(_hc.close, target, whole_group=whole_group)
+        return _hc_call(hc_fn, target, *args, **kw)
     if _is_herdr_target(target):
-        return _herdr.close(target, whole_group=whole_group)
+        return _herdr_call(herdr_fn, target, *args, **kw)
 
     term = get(target)
-    if term is not None and _is_hc_target(term.ref):
-        return _hc_call(_hc.close, term.ref, whole_group=whole_group)
-    if term is None and (
+    if term is not None:
+        if _is_hc_target(term.ref):
+            resolved = f"{term.machine}/{term.ref}" if term.machine else term.ref
+            return _hc_call(hc_fn, resolved, *args, **kw)
+        return _herdr_call(herdr_fn, target, *args, **kw)
+
+    if (
         _prefer_hc()
-        or _HC_TID_RE.match(target)
-        or _has_raw_hc_term(target)
+        or (not allow_remote and _HC_TID_RE.match(target))
+        or _has_raw_hc_term(target, allow_remote=allow_remote)
     ):
-        return _hc_call(_hc.close, target, whole_group=whole_group)
-    return _herdr.close(target, whole_group=whole_group)
+        return _hc_call(hc_fn, target, *args, **kw)
+    return _herdr_call(herdr_fn, target, *args, **kw)
+
+
+def close(target: str, *, whole_group: bool = False) -> bool:
+    """关闭终端窗格或其所在整组标签页，目标不存在时返回 False。"""
+    return _route_finished_hc_capable(
+        target,
+        allow_remote=False,
+        herdr_fn=_herdr.close,
+        hc_fn=_hc.close,
+        kwargs={"whole_group": whole_group},
+    )
 
 
 def set_labels(target: str, labels: Mapping[str, str]) -> None:
