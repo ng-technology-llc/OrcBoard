@@ -19,6 +19,7 @@
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -1363,6 +1364,30 @@ class HcLaunchFailureTest(HcActCase):
         self.assertIn("<env>", str(err))
         self.assertEqual(len(fhc.killed(self.hc)), 1)
         self.assertEqual(len(fhc.removed(self.hc)), 1)
+
+    def test_launch_error_keeps_short_switch_literals_and_redacts_sensitive_token(self):
+        token_val = "VAL_" + hashlib.sha256(b"orcboard-issue-272-token").hexdigest()[:24]
+        env = {
+            "ORCBOARD_LEAD_LOOP": "1",
+            "DEMO_FLAG": "0",
+            "DEMO_BOOL": "true",
+            "SHORT_API_KEY": "qk8",
+            "CUSTOM_API_TOKEN": token_val,
+        }
+        fhc.add_failure(
+            self.hc,
+            command="rpc:terminal.run",
+            kind="internal",
+            stderr=f"terminal t1 exit 1 bool=true key=qk8 token={token_val}",
+            times=1,
+        )
+        err = self.error("error", self.t.launch, self.spec("ab-short", argv=["sleep", "1"], env=env))
+        text = str(err)
+        self.assertIn("terminal t1 exit 1 bool=true", text)
+        self.assertNotIn("qk8", text)
+        self.assertIn("key=<env>", text)
+        self.assertNotIn(token_val, text)
+        self.assertIn("token=<env>", text)
 
 
 class HcSetLabelsAndUnsupportedTest(HcActCase):

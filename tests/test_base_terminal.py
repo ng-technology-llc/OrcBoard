@@ -1426,6 +1426,71 @@ class HcAndDualWorldTest(ModuleCase):
              mock.patch.object(readonly, "ENABLED", True):
             self.assertEqual(self.terminal.health(), self.terminal.Health(None, False, "readonly"))
 
+    def test_finished_hc_terminal_is_hidden_by_get_and_cleaned_by_close(self):
+        def close_and_verify(target: str, tid: str) -> None:
+            hc_calls = []
+            orig_run = self.hc_backend._run
+
+            def spy_run(*args, **kwargs):
+                hc_calls.append(args)
+                return orig_run(*args, **kwargs)
+
+            with mock.patch.object(self.hc_backend, "_run", side_effect=spy_run):
+                self.assertIs(self.terminal.close(target), True)
+            self.assertIn(("kill", tid, "--json"), hc_calls)
+            self.assertIn(("rm", tid, "--json"), hc_calls)
+            self.assertIn(tid, [r["address"] for r in fhc.removed(self.hc)])
+            self.assertNotIn(tid, fhc.load(self.hc)["machines"][""]["terminals"])
+            self.assertIs(self.terminal.close(target), False)
+
+        # 1. prefer_hc=True（处于 hc 终端内）：启动并结束成 state == "finished" 后，
+        #    terminal.get(name) 与 terminal.get(tid) 均返回 None；terminal.close(name) 仍返回 True 且调用 kill + rm。
+        with self.env(HC_TERMINAL_ID="t1b"):
+            launched = self.terminal.launch(
+                self.terminal.LaunchSpec(
+                    name="orc-fin1",
+                    place=self.terminal.Place(project="alpha"),
+                    cwd=self.proj_a,
+                    argv=["sleep", "1"],
+                )
+            )
+            fhc.finish_terminal(self.hc, launched.ref, exit_code=0, reason="exited")
+            self.assertIsNone(self.terminal.get("orc-fin1"))
+            self.assertIsNone(self.terminal.get(launched.ref))
+            close_and_verify("orc-fin1", launched.ref)
+
+        # 2. not _prefer_hc()（处于 Herdr 环境且无 HC_TERMINAL_ID，herdr 仍在运行）：
+        #    对 finished 的 hc 终端，get 返回 None，close(name) 仍兜底到 hc 清理并返回 True。
+        with self.env(HC_TERMINAL_ID="t1b"):
+            launched2 = self.terminal.launch(
+                self.terminal.LaunchSpec(
+                    name="orc-fin2",
+                    place=self.terminal.Place(project="alpha"),
+                    cwd=self.proj_a,
+                    argv=["sleep", "1"],
+                )
+            )
+        fhc.finish_terminal(self.hc, launched2.ref, exit_code=1, reason="exited")
+        with self.env(HC_TERMINAL_ID=None, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1"):
+            self.assertIsNone(self.terminal.get("orc-fin2"))
+            self.assertIsNone(self.terminal.get(launched2.ref))
+            close_and_verify("orc-fin2", launched2.ref)
+            self.assertEqual(fh.closed(self.herdr), [])
+
+        # 3. not _prefer_hc() 时按 tid 关闭 finished 的 hc 终端也应正常清理并返回 True。
+        with self.env(HC_TERMINAL_ID="t1b"):
+            launched3 = self.terminal.launch(
+                self.terminal.LaunchSpec(
+                    name="orc-fin3",
+                    place=self.terminal.Place(project="alpha"),
+                    cwd=self.proj_a,
+                    argv=["sleep", "1"],
+                )
+            )
+        fhc.finish_terminal(self.hc, launched3.ref, exit_code=0, reason="exited")
+        with self.env(HC_TERMINAL_ID=None, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1"):
+            close_and_verify(launched3.ref, launched3.ref)
+
 
 if __name__ == "__main__":
     unittest.main()

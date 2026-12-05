@@ -45,7 +45,7 @@ LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)、])\s+")
 # 第 3 条正则（单号、窗格号同 requests.py:54-56；路径要求含 ASCII 字母、下划线或扩展名，避免误伤 2/4 或 中文/中文）。
 ISSUE_REF_RE = re.compile(r"#\d+")
 LEAD_TICKET_START_RE = re.compile(r"^(?:#\d+|(?:PR|issue)\s*#?\d+(?![A-Za-z0-9_]))", re.IGNORECASE)
-PANE_REF_RE = re.compile(r"(?<![0-9A-Za-z])(?:w[0-9A-Za-z]+:p[0-9A-Za-z]+|t[a-z]*[0-9][0-9a-z]*)(?![0-9A-Za-z])")
+PANE_REF_RE = re.compile(r"(?<![0-9A-Za-z])(?:w[0-9A-Za-z]+:p[0-9A-Za-z]+|t\d+[0-9a-z]*)(?![0-9A-Za-z])")
 PATH_PATTERN = (
     r"(?:"
     r"(?<![A-Za-z0-9_./~-])(?:~|\.{1,2})?/[A-Za-z0-9_./~-]+"

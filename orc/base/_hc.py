@@ -32,6 +32,11 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b
 
 _TERMINAL_NAME_EVENT_TYPES = frozenset({"created", "name", "rename", "renamed"})
 _NUMERIC_TID_TARGET_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?t\d+[0-9a-z]*\Z")
+_SENSITIVE_ENV_KEY_RE = re.compile(
+    r"(?:TOKEN|SECRET|KEY|PASS|AUTH|CREDENTIAL|COOKIE|SESSION)",
+    re.IGNORECASE,
+)
+_SWITCH_ENV_VALUES = frozenset({"0", "1", "true", "false", "yes", "no", "on", "off"})
 _VALID_STATUSES = frozenset({"idle", "working", "done", "blocked"})
 _VALID_SOURCES = frozenset({"visible", "recent", "recent-unwrapped", "detection"})
 _READ_DEFAULT_LINES = {
@@ -867,6 +872,8 @@ def get(target: str) -> terminal.TermInfo | None:
         if exc.kind == "gone":
             return None
         raise
+    if term.get("state") == "finished":
+        return None
     return _term_info_from_raw(term, machine=machine)
 
 
@@ -1086,10 +1093,23 @@ def _launch_validated(spec: terminal.LaunchSpec) -> terminal.TermInfo:
         raise
 
 
+def _collect_env_secrets(env: Mapping[str, str]) -> list[str]:
+    """收集需要遮罩的环境变量值：跳过非敏感变量的短开关与布尔字面量。"""
+    secrets: list[str] = []
+    for key, value in env.items():
+        if not isinstance(value, str) or not value:
+            continue
+        is_sensitive = bool(isinstance(key, str) and _SENSITIVE_ENV_KEY_RE.search(key))
+        if not is_sensitive and (len(value) < 4 or value.lower() in _SWITCH_ENV_VALUES):
+            continue
+        secrets.append(value)
+    return secrets
+
+
 def launch(spec: terminal.LaunchSpec) -> terminal.TermInfo:
     """用一步 `terminal.run` 创建 hc 终端并查 `get(addr)` 存活即返，失败时回滚并遮罩环境变量。"""
     terminal._validate_launch_spec(spec)
-    env_secrets = list(spec.env.values())
+    env_secrets = _collect_env_secrets(spec.env)
     try:
         return _launch_validated(spec)
     except terminal.TerminalError as exc:
@@ -1259,10 +1279,13 @@ def close(target: str, *, whole_group: bool = False) -> bool:
     """关掉一台 hc 终端（先 kill 再 rm），找不到时返回 False。"""
     del whole_group
     _, _, resolved = _resolve_target(target, allow_remote=False)
-    info = get(resolved)
-    if info is None:
-        return False
-    ref = info.ref
+    try:
+        _, _, term = _get_raw_term(resolved, allow_remote=False)
+    except terminal.TerminalError as exc:
+        if exc.kind == "gone":
+            return False
+        raise
+    ref = str(term.get("address") or "").strip() or resolved
     try:
         _run("kill", ref, "--json")
     except terminal.TerminalError as exc:
@@ -1424,7 +1447,7 @@ def run_ephemeral(
     child_env = _minimal_child_env(env, remote=machine is not None)
     keep_keys = set(_SAFE_CHILD_ENV_KEYS) | set(child_env.keys())
     wrapped_argv = _build_ephemeral_argv(argv, keep_keys)
-    env_secrets = list(env.values())
+    env_secrets = _collect_env_secrets(env)
 
     params: dict[str, Any] = {
         "argv": wrapped_argv,

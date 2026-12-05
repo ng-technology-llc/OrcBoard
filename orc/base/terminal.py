@@ -1438,6 +1438,26 @@ def wait_status(
     )
 
 
+def _has_raw_hc_term(target: str) -> bool:
+    """检查本机 hc 是否仍有该目标（含尚未 rm 的 finished 终端），用于非 hc 默认时保底清理。"""
+    if shutil.which("hc") is None:
+        return False
+    if not _has_hc_env() and _hc_in_cooldown():
+        return False
+    try:
+        _, _, raw_term = _hc._get_raw_term(target, allow_remote=False)
+        _clear_hc_cooldown()
+        return bool(raw_term)
+    except TerminalError as exc:
+        if exc.kind == "gone":
+            _clear_hc_cooldown()
+            return False
+        _record_hc_failure(exc)
+        if _is_tolerable_hc_fallback(exc):
+            return False
+        raise
+
+
 def close(target: str, *, whole_group: bool = False) -> bool:
     """关闭终端窗格或其所在整组标签页，目标不存在时返回 False。"""
     if _is_hc_target(target):
@@ -1448,7 +1468,11 @@ def close(target: str, *, whole_group: bool = False) -> bool:
     term = get(target)
     if term is not None and _is_hc_target(term.ref):
         return _hc_call(_hc.close, term.ref, whole_group=whole_group)
-    if term is None and _prefer_hc():
+    if term is None and (
+        _prefer_hc()
+        or _HC_TID_RE.match(target)
+        or _has_raw_hc_term(target)
+    ):
         return _hc_call(_hc.close, target, whole_group=whole_group)
     return _herdr.close(target, whole_group=whole_group)
 
