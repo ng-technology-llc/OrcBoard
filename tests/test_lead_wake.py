@@ -17,7 +17,7 @@ import auto_notify
 import domain.anomalies as anomalies
 import domain.lead_wake as domain_lead_wake
 import lead_health
-from orc.base import _hc, _herdr, github
+from orc.base import _hc, _herdr, github, screen as base_screen
 from orc.base.terminal import TerminalError, TerminalEvent
 import readonly
 import store.db as store_db
@@ -1029,17 +1029,161 @@ class TestLeadWake(unittest.TestCase):
             }]
         )
         sent: list[dict] = []
-        screen_text = "Running integration tests...\nRan 12 tests in 3.2s\nctrl+c / esc to interrupt"
+        screen_box = {
+            "text": "Running integration tests...\n[4/12] test_worker_flow ...\nctrl+c / esc to interrupt"
+        }
         runner = self._make_runner(
             snap_state={"agents": agents},
             sent_list=sent,
-            read_screen=lambda _pane: screen_text,
+            read_screen=lambda _pane: screen_box["text"],
         )
         runner.run_once(now=1000.0)
-        # First 60m check sees active progress markers -> skips stall tracking without waking lead
+        # First 60m check sees ongoing active test progress -> does not wake
         runner.run_once(now=4600.0)
         runner.run_once(now=4900.0)
         self.assertEqual(sent, [])
+
+        # Next 60m check sees concrete progress advance ([4/12] -> [9/12]) -> still does not wake
+        screen_box["text"] = "Running integration tests...\n[9/12] test_other_flow ...\nctrl+c / esc to interrupt"
+        runner.run_once(now=8200.0)
+        self.assertEqual(sent, [])
+
+        # Another 60m with only a ticking timer and no real progress -> wakes once
+        screen_box["text"] = (
+            "Running integration tests...\n[9/12] test_other_flow ...\n(1h 02m 00s • esc to interrupt)"
+        )
+        runner.run_once(now=11800.0)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("alp-x25", sent[0]["text"])
+
+    def test_signal2_background_wait_and_hints_past_output_timer_ticks_wake(self):
+        # 1) Background wait >= stall_threshold with ticking timer wakes on first 60m read (and across direct ticks)
+        agents_bg, _ = self._project_ctx(
+            extra_agents=[{
+                "pane_id": "t2",
+                "name": "alp-x26",
+                "agent": "claude",
+                "agent_status": "working",
+                "turn": 1,
+                "workspace": "alpha",
+                "path": str(self.repo_dir),
+            }]
+        )
+        sent_bg: list[dict] = []
+        bg_minutes = {"m": 1}
+        runner_bg = self._make_runner(
+            snap_state={"agents": agents_bg},
+            sent_list=sent_bg,
+            read_screen=lambda _p: f"• Waiting for background terminal (1h {bg_minutes['m']:02d}m 00s • esc to interrupt)",
+        )
+        runner_bg.run_once(now=1000.0)
+        runner_bg.run_once(now=4600.0)
+        self.assertEqual(len(sent_bg), 1)
+        self.assertIn("等待后台命令超时", sent_bg[0]["text"])
+
+        # Direct confirm_working_stall check: ticking timer on background wait never resets stall_reported
+        entry = {
+            "pane": "t2",
+            "name": "alp-x26",
+            "agent_kind": "claude",
+            "issue": 26,
+            "status": "working",
+            "turn": 1,
+            "last_change_at": 1000.0,
+            "stall_reported": False,
+            "stall_checked_at": None,
+            "screen_hash": None,
+        }
+        for step_min, now_ts in ((1, 4600.0), (2, 4900.0), (61, 8200.0), (181, 15400.0)):
+            scr = f"• Waiting for background terminal ({1 + step_min // 60}h {step_min % 60:02d}m 00s • esc to interrupt)"
+            entry, alert = domain_lead_wake.confirm_working_stall(
+                entry,
+                scr,
+                base_screen.screen_fingerprint(scr),
+                project_key="alpha",
+                now=now_ts,
+            )
+            self.assertIsNotNone(alert, scr)
+            self.assertTrue(entry["stall_reported"])
+
+        # 2) Static historical/completed test output (with or without interrupt hint) wakes at 60m, not 120m
+        static_screens = (
+            "Ran 12 tests in 3.2s\nOK",
+            "Running integration tests...\nRan 12 tests in 3.2s\nOK\nctrl+c / esc to interrupt",
+            "===== 12 passed in 3.20s =====\nesc to interrupt",
+        )
+        agents_hist, _ = self._project_ctx(
+            extra_agents=[
+                {
+                    "pane_id": f"t-hist-{idx}",
+                    "name": f"alp-x{60 + idx}",
+                    "agent": "claude",
+                    "agent_status": "working",
+                    "turn": 1,
+                    "workspace": "alpha",
+                    "path": str(self.repo_dir),
+                }
+                for idx in range(len(static_screens))
+            ]
+        )
+        sent_hist: list[dict] = []
+        screen_by_pane = {f"t-hist-{idx}": txt for idx, txt in enumerate(static_screens)}
+        runner_hist = self._make_runner(
+            snap_state={"agents": agents_hist},
+            sent_list=sent_hist,
+            read_screen=lambda p: screen_by_pane.get(p, ""),
+        )
+        runner_hist.run_once(now=10000.0)
+        sent_hist.clear()
+        runner_hist.run_once(now=13600.0)
+        self.assertEqual(len(sent_hist), len(static_screens), sent_hist)
+        for idx in range(len(static_screens)):
+            self.assertTrue(any(f"alp-x{60 + idx}" in s["text"] for s in sent_hist), sent_hist)
+
+        # 3) Hint-only / generic spinner with ticking timer digits does NOT count as progress
+        entry_timer = {
+            "pane": "t-spin",
+            "name": "alp-x28",
+            "agent_kind": "claude",
+            "issue": 28,
+            "status": "working",
+            "turn": 1,
+            "last_change_at": 1000.0,
+            "stall_reported": False,
+            "stall_checked_at": None,
+            "screen_hash": None,
+        }
+        hint_only = "• Working (5m 10s • esc to interrupt)"
+        updated_hint, alert_hint = domain_lead_wake.confirm_working_stall(
+            entry_timer,
+            hint_only,
+            base_screen.screen_fingerprint(hint_only),
+            project_key="alpha",
+            now=4600.0,
+        )
+        self.assertIsNotNone(alert_hint)
+        self.assertTrue(updated_hint["stall_reported"])
+
+        # Even when an initial screen showed active progress, a subsequent read differing only in timer digits wakes
+        active_1 = "[4/12] Running test_worker_flow (5m 10s • esc to interrupt)"
+        updated_1, alert_1 = domain_lead_wake.confirm_working_stall(
+            entry_timer,
+            active_1,
+            base_screen.screen_fingerprint(active_1),
+            project_key="alpha",
+            now=4600.0,
+        )
+        self.assertIsNone(alert_1)
+        active_2 = "[4/12] Running test_worker_flow (1h 05m 10s • esc to interrupt)"
+        updated_2, alert_2 = domain_lead_wake.confirm_working_stall(
+            updated_1,
+            active_2,
+            base_screen.screen_fingerprint(active_2),
+            project_key="alpha",
+            now=8200.0,
+        )
+        self.assertIsNotNone(alert_2)
+        self.assertTrue(updated_2["stall_reported"])
 
     def test_watch_duties_idle_blocked_no_relay_adhoc_load_regex_relay_ps_and_issue_ttl(self):
         agents, _ = self._project_ctx(
@@ -1170,21 +1314,79 @@ class TestLeadWake(unittest.TestCase):
                 return github.ConditionalResult(
                     status=200, not_modified=False, from_cache=False, etag='"p1"', body="[]", data=[], items=[]
                 )
+            if phase["step"] == "issues":
+                return github.ConditionalResult(
+                    status=200,
+                    not_modified=False,
+                    from_cache=False,
+                    etag='"p2"',
+                    body="[]",
+                    data=[],
+                    items=[
+                        {"number": 41, "state": "open", "title": secret_title, "body": secret_title, "labels": []},
+                        {"number": 42, "state": "open", "title": inconclusive_title, "body": "plain", "labels": []},
+                        {"number": 43, "state": "open", "title": "Safe bugfix title", "body": "plain text", "labels": []},
+                    ],
+                )
+            if phase["step"] == "ready_added":
+                return github.ConditionalResult(
+                    status=200,
+                    not_modified=False,
+                    from_cache=False,
+                    etag='"p3"',
+                    body="[]",
+                    data=[],
+                    items=[
+                        {
+                            "number": 41,
+                            "state": "open",
+                            "title": secret_title,
+                            "body": secret_title,
+                            "labels": ["ready-for-agent"],
+                            "updated_at": "2026-01-01T00:05:00Z",
+                        },
+                        {
+                            "number": 42,
+                            "state": "open",
+                            "title": inconclusive_title,
+                            "body": "plain",
+                            "labels": ["ready-for-agent"],
+                            "updated_at": "2026-01-01T00:05:00Z",
+                        },
+                        {"number": 43, "state": "open", "title": "Safe bugfix title", "body": "plain text", "labels": []},
+                    ],
+                )
             return github.ConditionalResult(
                 status=200,
                 not_modified=False,
                 from_cache=False,
-                etag='"p2"',
+                etag='"p4"',
                 body="[]",
                 data=[],
                 items=[
-                    {"number": 41, "state": "open", "title": secret_title, "body": secret_title, "labels": []},
-                    {"number": 42, "state": "open", "title": inconclusive_title, "body": "plain", "labels": []},
+                    {
+                        "number": 41,
+                        "state": "open",
+                        "title": "Clean bug title 41",
+                        "body": "plain text",
+                        "labels": ["ready-for-agent"],
+                        "updated_at": "2026-01-01T00:10:00Z",
+                    },
+                    {
+                        "number": 42,
+                        "state": "open",
+                        "title": inconclusive_title,
+                        "body": "plain",
+                        "labels": ["ready-for-agent"],
+                        "updated_at": "2026-01-01T00:10:00Z",
+                    },
                     {"number": 43, "state": "open", "title": "Safe bugfix title", "body": "plain text", "labels": []},
                 ],
             )
 
-        # Real privacy_scan.py subprocess for #41 hit and #43 clean; mock script exit=2 for #42 inconclusive
+        # Real privacy_scan.py subprocess for #41 hit and #43 clean; mock script exit=2 initially for #42 inconclusive
+        inconclusive_active = {"on": True}
+
         def run_privacy_via_runner():
             return lead_wake_act.LeadWakeRunner(
                 _DummyPoller(),
@@ -1214,23 +1416,167 @@ class TestLeadWake(unittest.TestCase):
         def wrapped_run(cmd, *args, **kwargs):
             if isinstance(cmd, (list, tuple)) and any("privacy_scan.py" in str(x) for x in cmd):
                 payload = (kwargs.get("input") or b"").decode("utf-8", "replace")
-                if inconclusive_title in payload:
+                if inconclusive_active["on"] and inconclusive_title in payload:
                     return subprocess.CompletedProcess(cmd, 2, b"", b"inconclusive\n")
             return orig_run(cmd, *args, **kwargs)
 
         with mock.patch("act.lead_wake.subprocess.run", side_effect=wrapped_run):
             runner_sub.run_once(now=1020.0)
 
-        by_text = "\n".join(s["text"] for s in sent)
-        self.assertIn("#41「***」", by_text)
-        self.assertIn("#42「***」", by_text)
-        self.assertIn("#43「Safe bugfix title」", by_text)
-        self.assertNotIn(secret_email, by_text)
-        self.assertNotIn(inconclusive_title, by_text)
-        s4_state = store_db.lead_wake_state_get("s4:alpha") or {}
-        self.assertNotIn("41", s4_state.get("seen", {}))
-        self.assertNotIn("42", s4_state.get("seen", {}))
-        self.assertIn("43", s4_state.get("seen", {}))
+            by_text = "\n".join(s["text"] for s in sent)
+            self.assertIn("#41「***」", by_text)
+            self.assertIn("#42「***」", by_text)
+            self.assertIn("#43「Safe bugfix title」", by_text)
+            self.assertNotIn(secret_email, by_text)
+            self.assertNotIn(inconclusive_title, by_text)
+            # Masked & inconclusive issues must still be remembered in seen (with labels)
+            s4_state = store_db.lead_wake_state_get("s4:alpha") or {}
+            self.assertIn("41", s4_state.get("seen", {}))
+            self.assertIn("42", s4_state.get("seen", {}))
+            self.assertIn("43", s4_state.get("seen", {}))
+
+            # Repeat poll without changes emits nothing extra
+            sent.clear()
+            runner_sub.run_once(now=1030.0)
+            self.assertEqual(sent, [])
+
+            # Adding ready-for-agent to masked/inconclusive issues still notifies (keeping title masked!)
+            phase["step"] = "ready_added"
+            runner_sub.run_once(now=1040.0)
+            ready_texts = "\n".join(s["text"] for s in sent)
+            self.assertEqual(len(sent), 2, sent)
+            self.assertIn("#41「***」", ready_texts)
+            self.assertIn("#42「***」", ready_texts)
+            self.assertIn("ready-for-agent", ready_texts)
+            self.assertNotIn(secret_email, ready_texts)
+            self.assertNotIn(inconclusive_title, ready_texts)
+
+            # Cleaning #41's title AND resolving #42's inconclusive verdict each notify once with real titles
+            sent.clear()
+            inconclusive_active["on"] = False
+            phase["step"] = "resolved"
+            runner_sub.run_once(now=1060.0)
+            resolved_texts = "\n".join(s["text"] for s in sent)
+            self.assertEqual(len(sent), 2, sent)
+            self.assertIn("#41", resolved_texts)
+            self.assertIn("Clean bug title 41", resolved_texts)
+            self.assertIn("#42", resolved_texts)
+            self.assertIn(inconclusive_title, resolved_texts)
+
+            # Subsequent poll with same clean state stays silent
+            sent.clear()
+            runner_sub.run_once(now=1080.0)
+            self.assertEqual(sent, [])
+
+    def test_signal4_inconclusive_to_hit_masked_clean_without_label_and_retry_safety(self):
+        secret_email = "@".join(("warden9", ".".join(("birchvale-port", "net"))))
+        (self.coord_dir / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
+        agents, _ = self._project_ctx()
+        sent: list[dict] = []
+        fail_send = {"on": False}
+        scan_mode = {"44": "inconclusive", "45": "hit"}
+        gh_mode = {"step": "baseline"}
+
+        def fake_recent(**_kw):
+            if gh_mode["step"] == "baseline":
+                return github.ConditionalResult(
+                    status=200, not_modified=False, from_cache=False, etag='"v0"', body="[]", data=[], items=[]
+                )
+            if gh_mode["step"] == "open":
+                return github.ConditionalResult(
+                    status=200,
+                    not_modified=False,
+                    from_cache=False,
+                    etag='"v1"',
+                    body="[]",
+                    data=[],
+                    items=[
+                        {"number": 44, "state": "open", "title": "Issue 44 title", "body": "plain", "labels": []},
+                        {"number": 45, "state": "open", "title": f"Reach {secret_email}", "body": "plain", "labels": []},
+                    ],
+                )
+            if gh_mode["step"] == "resolved":
+                return github.ConditionalResult(
+                    status=200,
+                    not_modified=False,
+                    from_cache=False,
+                    etag='"v2"',
+                    body="[]",
+                    data=[],
+                    items=[
+                        {"number": 44, "state": "open", "title": f"Leak {secret_email}", "body": "plain", "labels": []},
+                        {"number": 45, "state": "open", "title": "Clean issue 45 title", "body": "plain", "labels": []},
+                    ],
+                )
+            return github.ConditionalResult(
+                status=304, not_modified=True, from_cache=False, etag='"v2"', body="", data=None, items=()
+            )
+
+        def fake_scan(iss, _checkout):
+            num = str(iss["number"])
+            mode = scan_mode[num]
+            if mode == "inconclusive":
+                raise RuntimeError("scanner temp error")
+            if mode == "hit":
+                return ["contact"]
+            return []
+
+        def toggle_send(raw, **_kw):
+            if fail_send["on"]:
+                raise TerminalError("pane offline", kind="transport")
+            sent.append(dict(raw))
+            return {"id": f"s4-{len(sent)}", **raw}
+
+        runner = lead_wake_act.LeadWakeRunner(
+            _DummyPoller(),
+            use_events=False,
+            snapshot_fn=lambda: {"agents": list(agents), "panes": [], "workspaces": []},
+            github_recent_fn=fake_recent,
+            privacy_scan_fn=fake_scan,
+            send_now_fn=toggle_send,
+            sync_home=self.tmp / "missing-sync-s4v",
+            projects_provider=lambda snap, _p: [{
+                "project_key": "alpha",
+                "checkout": self.repo_dir,
+                "coord_dir": self.coord_dir,
+                "coord_dirs": [self.coord_dir],
+                "prefix": "alp",
+                "repo": "example-org/alpha",
+                "agents": snap["agents"],
+                "lead_pane": "t1",
+            }],
+            env={"ORCBOARD_LEAD_WAKE": "1"},
+        )
+
+        runner.run_once(now=100.0)
+        gh_mode["step"] = "open"
+        runner.run_once(now=110.0)
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(any("#44「***」" in s["text"] and "隐私=没有结论" in s["text"] for s in sent), sent)
+        self.assertTrue(any("#45「***」" in s["text"] and "隐私=contact" in s["text"] for s in sent), sent)
+
+        # Now #44 changes from inconclusive -> hit, #45 changes from hit -> clean (without ready-for-agent).
+        # First delivery attempt fails -> must retain previous seen state and succeed on 304 retry!
+        sent.clear()
+        scan_mode["44"] = "hit"
+        scan_mode["45"] = "clean"
+        gh_mode["step"] = "resolved"
+        fail_send["on"] = True
+        runner.run_once(now=120.0)
+        self.assertEqual(sent, [])
+
+        fail_send["on"] = False
+        gh_mode["step"] = "304"
+        runner.run_once(now=130.0)
+        self.assertEqual(len(sent), 2, sent)
+        self.assertTrue(any("#44「***」" in s["text"] and "隐私=contact" in s["text"] for s in sent), sent)
+        self.assertTrue(any("#45" in s["text"] and "Clean issue 45 title" in s["text"] for s in sent), sent)
+
+        # Next poll stays silent
+        sent.clear()
+        gh_mode["step"] = "resolved"
+        runner.run_once(now=140.0)
+        self.assertEqual(sent, [])
 
     def test_signal1_unified_exit_dedup_red_marker_reappear_and_was_woken_empty_db(self):
         # 1) Unified Signal 1 exit dedup_key across event + same-round snapshot vanish
