@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -18,7 +20,7 @@ from typing import Any
 
 from tests.lead import test_base_github_rerun as base
 from tests.support import fake_github as fg
-from tests.support.run import clear_fakes, lead, run
+from tests.support.run import CHECKOUT, clear_fakes, lead, run
 
 if str(base.SCRIPTS) not in sys.path:
     sys.path.insert(0, str(base.SCRIPTS))
@@ -44,7 +46,7 @@ class Reader:
 
 
 class CoveredFailureTest(base.RerunCase):
-    """手工重跑一侧：被开着的修复单覆盖时拒绝重跑；`reruns.py check` 走自己的底座读法。"""
+    """手工重跑一侧：修复单覆盖、补跑判定、事故灯查任务与 `reruns.py check` 均走底座读法。"""
 
     test_1_reruns_only_the_failed_jobs_and_records_it = None
     test_2_refuses_when_the_commit_used_its_rerun = None
@@ -153,6 +155,110 @@ class CoveredFailureTest(base.RerunCase):
             any(argv[:4] == ["run", "list", "--commit", self.sha] for argv in self.gh_calls()),
             self.gh_calls(),
         )
+
+    def test_cancelled_unstarted_rerun_is_restore_and_free(self):
+        """运行与任务均 `cancelled` 且无步骤时，补跑判定走 `run_gh` 调底座（无开头 `"gh"`）且不占名额。"""
+        fg.add_run(
+            self.state,
+            12,
+            name="ci",
+            head_sha=self.sha,
+            branch="issue-7",
+            conclusion="cancelled",
+            attempt=1,
+            jobs=(("unit", "cancelled"), ("drive", "cancelled")),
+            log_failed="",
+        )
+        done = lead("rerun.py", "12", "--issue", "7", cwd=self.work, env={"HOME": str(self.home)})
+        self.assertEqual(done.code, 0, done.out + done.err)
+        lines = done.out.splitlines()
+        self.assertEqual(len(lines), 1, done.out)
+        self.assertTrue(lines[0].endswith("补跑让掉的检查，不占名额。"), lines[0])
+        self.assertEqual(
+            lines,
+            ["已重跑 run 12 的失败任务（第 2 次尝试），记为手工重跑；补跑让掉的检查，不占名额。"],
+        )
+        records = json.loads(self.ledger.read_text(encoding="utf-8"))
+        self.assertEqual(len(records), 1, records)
+        self.assertIs(records[0].get("restore"), True)
+        self.assertEqual(records[0].get("files"), [])
+        calls = self.gh_calls()
+        self.assertIn(["api", "repos/{owner}/{repo}/actions/runs/12/attempts/1"], calls)
+        self.assertIn(["api", "repos/{owner}/{repo}/actions/runs/12/attempts/1/jobs?per_page=100"], calls)
+
+    def test_pool_incident_light_reads_job_runners_without_warning(self):
+        """亮着 `pool:` 事故灯时，`rerun()` 经 `run_gh` 查任务列表，不打「读不到」提示行。"""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        signal_file = self.tmp / "ci-signal.json"
+        signal_file.write_text(
+            json.dumps(
+                {
+                    "signalAt": now_iso,
+                    "lights": [{"scope": "pool:ubuntu-latest", "kind": "offline", "since": now_iso}],
+                    "hosts": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        config_file = self.tmp / "ci-signal-config.json"
+        config_file.write_text(json.dumps({"url": signal_file.as_uri()}), encoding="utf-8")
+        done = lead(
+            "rerun.py",
+            base.RUN,
+            "--issue",
+            "7",
+            cwd=self.work,
+            env={
+                "HOME": str(self.home),
+                "LEAD_CI_SIGNAL_CONFIG": str(config_file),
+                "LEAD_STATE_DIR": str(self.tmp / "lead-state"),
+            },
+        )
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertNotIn("读不到", done.out)
+        self.assertEqual(done.out.splitlines(), [base.DONE_LINE])
+        self.assertIn(
+            ["api", f"repos/{{owner}}/{{repo}}/actions/runs/{base.RUN}/attempts/1/jobs?per_page=100"],
+            self.gh_calls(),
+        )
+
+    def test_check_exits_2_when_gh_is_missing_from_path(self):
+        """`PATH` 上没有 `gh` 时，`reruns.py check` 由 `_default_run_gh` 接住 `GitHubError` 并退出 2。"""
+        empty_bin = self.tmp / "empty-bin"
+        empty_bin.mkdir()
+        self.assertIsNone(shutil.which("gh", path=str(empty_bin)))
+        fake_bin_log = self.tmp / "fake-bin.log"
+        fake_bin_log.write_text("", encoding="utf-8")
+        child_env = {
+            "PATH": str(empty_bin),
+            "HOME": str(self.home),
+            "LANG": "C.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "ORCBOARD_HOME": str(CHECKOUT),
+            "ORCBOARD_FAKE_BIN_LOG": str(fake_bin_log),
+        }
+        if "ORCBOARD_NO_RAISE" in os.environ:
+            child_env["ORCBOARD_NO_RAISE"] = os.environ["ORCBOARD_NO_RAISE"]
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(base.SCRIPTS / "reruns.py"),
+                "check",
+                "--head",
+                self.sha,
+                "--coord-dir",
+                str(self.coord),
+            ],
+            cwd=self.work,
+            env=child_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "", done.stdout)
+        self.assertIn("run list failed", done.stderr)
+        self.assertEqual(fake_bin_log.read_text(encoding="utf-8"), "")
 
 
 class RelayFixTicketTest(unittest.TestCase):
