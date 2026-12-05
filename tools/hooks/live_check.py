@@ -170,7 +170,7 @@ class Session:
         }
         (self.dir / ".claude" / "settings.local.json").write_text(json.dumps(settings), encoding="utf-8")
         self.debug_log = self.dir / "debug.log"
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "ORCBOARD_", "CLAUDE", "TERM_PROGRAM"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_", "ORCBOARD_", "CLAUDE", "TERM_PROGRAM"))}
         env.update(
             TERM="xterm-256color",
             HERDR_PANE_ID=PANE,

@@ -34,6 +34,7 @@ WHITELIST_RULES = [
     ("herdr agent read|list|get", "Read agent outputs, list or get info", "orc/base/_herdr.py, resources.py:1723, :2311, :2558"),
     ("herdr pane list|process-info|read", "查询窗格信息与进程", "resources.py:2370, :2388, watcher.py:228, orc/base/_herdr.py"),  # copy-ok: 命令名
     ("herdr tab get|list", "Inspect tab info or list tabs", "resources.py:2590"),
+    ("hc ls|get|read|machine ls|server status", "Read hc terminal state and outputs", "orc/base/_hc.py"),
     ("git -C <dir> status", "Read working tree status", "watcher.py:584, resources.py:2517, :2686"),
     ("git -C <dir> diff", "Read diff", "watcher.py:587"),
     ("git -C <dir> diff-tree", "Read commit diff tree", "resources.py:2022"),
@@ -118,6 +119,18 @@ def is_allowed(argv: list[str] | tuple[str, ...]) -> bool:
             return len(argv) >= 3 and argv[2] in ("get", "list")
         return False
 
+    if prog == "hc":
+        if len(argv) < 2:
+            return False
+        sub1 = argv[1]
+        if sub1 in ("ls", "get", "read"):
+            return True
+        if sub1 == "machine":
+            return len(argv) >= 3 and argv[2] == "ls"
+        if sub1 == "server":
+            return len(argv) >= 3 and argv[2] == "status"
+        return False
+
     if prog == "git":
         # All allowed git calls in orcboard require -C <dir>
         if len(argv) < 4 or argv[1] != "-C":
@@ -198,6 +211,8 @@ def _command_key(argv: list[str] | tuple[str, ...]) -> str:
         return " ".join(["herdr --machine", *argv[3:5]])
     if prog == "herdr" and len(argv) >= 3:
         return f"herdr {argv[1]} {argv[2]}"
+    if prog == "hc" and len(argv) >= 3 and argv[1] in ("machine", "server"):
+        return f"hc {argv[1]} {argv[2]}"
     if len(argv) >= 2:
         return f"{prog} {argv[1]}"
     return prog

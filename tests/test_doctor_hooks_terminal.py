@@ -5,6 +5,7 @@ import http.server
 import importlib.util
 import io
 import json
+import os
 import select
 import shutil
 import socket
@@ -18,7 +19,7 @@ from unittest import mock
 
 import readonly
 from orc.base import terminal
-from tests.support import run
+from tests.support import fake_hc, run
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "tools" / "hooks"
@@ -268,6 +269,58 @@ class DoctorHerdrTest(unittest.TestCase):
         self.assertEqual([r.line() for r in results if r.name.startswith("herdr")],
                          ["warn: herdr — 只读开关开着，没有查 herdr 版本和服务"])
         self.assertEqual([cmd for cmd in commands if cmd[0].endswith("herdr")], [])
+
+    def test_hooks_accept_hc_terminal_id_and_doctor_accepts_hc_only_or_dual(self):
+        self.addCleanup(run.clear_fakes)
+        with tempfile.TemporaryDirectory(prefix="doctor-hc-") as tmp:
+            hc_state = Path(tmp) / "hc-state.json"
+            fake_hc.init_state(hc_state)
+            fake_hc.install_fake_hc(hc_state)
+            terminal._reset_hc_cooldown()
+            real_which = shutil.which
+            with mock.patch.dict(os.environ, run.fake_env()), \
+                 mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "herdr" else real_which(cmd, *a, **kw)):
+                results = doctor.check_herdr(lambda name: "/fake/bin/hc" if name == "hc" else None)
+                self.assertEqual([r.line() for r in results], [
+                    "ok: hc — 0.1.23",
+                    "ok: hc server — hc server status 连上了",
+                ])
+
+                fake_hc.set_down(hc_state, True)
+                results_down = doctor.check_herdr(lambda name: "/fake/bin/hc" if name == "hc" else None)
+                self.assertEqual(results_down[0].line(), "ok: hc — 0.1.23")
+                self.assertEqual((results_down[1].status, results_down[1].name), ("missing", "hc server"))
+
+                with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1b"}):
+                    results_dual_down = doctor.check_herdr(
+                        lambda name: f"/fake/bin/{name}" if name in ("herdr", "hc") else None,
+                        health_fn=lambda: terminal.Health("0.1.23", False, "not_running"),
+                    )
+                    self.assertEqual(results_dual_down[0].line(), "ok: hc — 0.1.23")
+                    self.assertEqual((results_dual_down[1].status, results_dual_down[1].name), ("missing", "hc server"))
+
+                with mock.patch.object(readonly, "ENABLED", True), contextlib.redirect_stdout(io.StringIO()):
+                    results_ro = doctor.check_herdr(lambda name: "/fake/bin/hc" if name == "hc" else None)
+                self.assertEqual([r.line() for r in results_ro], ["warn: hc — 只读开关开着，没有查 hc 版本和服务"])
+
+        for name, flags, stdin in HOOK_CASES:
+            with self.subTest(hook=name):
+                board = _Board()
+                thread = threading.Thread(target=board.serve_forever, daemon=True)
+                thread.start()
+                self.addCleanup(board.server_close)
+                self.addCleanup(board.shutdown)
+                script = HOOKS / name
+                done = run.run(
+                    [sys.executable, "-c", WAIT_FOR_TREE, *flags, str(script)],
+                    cwd=script.parent,
+                    env={"ORCBOARD_URL": f"http://127.0.0.1:{board.server_address[1]}", "HC_TERMINAL_ID": "t1b"},
+                    stdin=stdin,
+                )
+                self.assertEqual((done.code, done.out, done.err), (0, "", ""))
+                self.assertTrue(board.received.wait(WAIT), f"{script.name} 没有发请求")
+                _, header, body = board.requests[-1]
+                self.assertEqual(header or body.get("pane"), "t1b")
 
 
 if __name__ == "__main__":

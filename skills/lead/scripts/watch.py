@@ -178,6 +178,26 @@ def get_herdr_agents() -> list[dict[str, Any]] | None:
     return agents if isinstance(agents, list) else None
 
 
+_ORIG_GET_HERDR_AGENTS = get_herdr_agents
+
+
+def _get_terminal_world() -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    if get_herdr_agents is not _ORIG_GET_HERDR_AGENTS:
+        return get_herdr_agents(), []
+    try:
+        snap = terminal.snapshot()
+    except terminal.TerminalError:
+        return None, []
+    if not isinstance(snap, dict):
+        return None, []
+    agents = snap.get("agents")
+    workspaces = snap.get("workspaces")
+    return (
+        agents if isinstance(agents, list) else None,
+        workspaces if isinstance(workspaces, list) else [],
+    )
+
+
 def read_herdr_pane(pane_id: str) -> str:
     if not pane_id:
         return ""
@@ -1213,10 +1233,13 @@ def scan_once(
         prev_workers = {}
 
     running_procs = get_running_processes()
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+    workspace_id = (terminal.current_place() or "").strip()
 
-    # Herdr workers are read first: a wake is not reported while a worker of its issue is working.
-    agents = get_herdr_agents()
+    # Herdr/hc workers are read first: a wake is not reported while a worker of its issue is working.
+    agents, workspaces = _get_terminal_world()
+    allowed_workspaces = (
+        terminal.matching_places(workspace_id, workspaces=workspaces) if workspace_id else set()
+    )
     workers: list[dict[str, Any]] = []
     prefix_tag = f"{prefix}-"
     for ag in agents or []:
@@ -1227,7 +1250,11 @@ def scan_once(
             ag_ws = str(ag.get("workspace_id") or "").strip()
             pane = str(ag.get("pane_id") or "").strip()
             tab = str(ag.get("tab_id") or "").strip()
-            if ag_ws != workspace_id and not pane.startswith(f"{workspace_id}:") and not tab.startswith(f"{workspace_id}:"):
+            if (
+                ag_ws not in allowed_workspaces
+                and not pane.startswith(f"{workspace_id}:")
+                and not tab.startswith(f"{workspace_id}:")
+            ):
                 continue
         workers.append(ag)
 

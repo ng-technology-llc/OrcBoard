@@ -249,10 +249,16 @@ class GateCase(unittest.TestCase):
             f'exec {shlex.quote(sys.executable)} -I {shlex.quote(str(self.bin / "fake_gh.py"))} "$@"',
             "",
         ]))
-        # 主路径会问 herdr 有哪些窗口在跑；这里一个都没有。
+        # 主路径会问 herdr 有哪些窗口在跑；这里一个都没有。同时放入 hc 不可用伴生替身避免落入 tools/fake-bin/hc。
         self.write_executable(self.bin / "herdr", "\n".join([
             "#!/bin/sh",
             """echo '{"result": {"tabs": [], "agents": []}}'""",
+            "",
+        ]))
+        self.write_executable(self.bin / "hc", "\n".join([
+            "#!/bin/sh",
+            'echo \'{"error":{"kind":"server_not_running","message":"hc unavailable"}}\' >&2',
+            "exit 127",
             "",
         ]))
         self.set_issues()

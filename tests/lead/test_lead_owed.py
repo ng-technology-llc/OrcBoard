@@ -253,6 +253,12 @@ class OwedCase(unittest.TestCase):
             f'exec {python} -I {shlex.quote(str(self.bin / "gh.py"))} {shlex.quote(str(self.calls))} "$@"',
             "",
         ]))
+        self.write_executable(self.bin / "hc", "\n".join([
+            "#!/bin/sh",
+            'echo \'{"error":{"kind":"server_not_running","message":"hc is unavailable"}}\' >&2',
+            "exit 127",
+            "",
+        ]))
         self.herdr(SESSION_A)
         git = shutil.which("git", path=os.pathsep.join(tool_dirs()))
         if git is None:

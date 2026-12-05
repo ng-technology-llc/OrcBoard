@@ -165,9 +165,10 @@ def _terminal():
 
 
 def check_herdr(which_fn, runner=None, platform="darwin", *, health_fn=None):
-    """herdr present, new enough, and its server reachable. `runner` is unused: the base runs herdr."""
-    path = which_fn("herdr")
-    if not path:
+    """herdr or hc present, new enough, and its server reachable. `runner` is unused: the base runs them."""
+    herdr_path = which_fn("herdr")
+    hc_path = which_fn("hc")
+    if not herdr_path and not hc_path:
         return [missing("herdr", HERDR_HINT[platform])]
     try:
         terminal = _terminal()
@@ -175,10 +176,34 @@ def check_herdr(which_fn, runner=None, platform="darwin", *, health_fn=None):
         return [missing("herdr", "底座导入失败，无法检查 herdr")]
     health = (terminal.health if health_fn is None else health_fn)()
     version = _version(health.version)
+    use_hc = bool(hc_path) and (
+        not herdr_path
+        or bool(os.environ.get("HC_TERMINAL_ID"))
+        or (bool(health.server_ok) and version is not None and version < MIN_HERDR)
+    )
+    if use_hc:
+        if version is None:
+            if health.detail == "readonly":
+                return [warn("hc", "只读开关开着，没有查 hc 版本和服务")]
+            reason = f"{hc_path} --version：{health.detail}" if health.detail else f"{hc_path} --version 没有 x.y.z"
+            return [missing("hc", f"读不出 hc 版本（{reason}）；跑不起来就重装 hc")]
+        found = ok("hc", _join(version))
+        if health.server_ok:
+            return [found, ok("hc server", "hc server status 连上了")]
+        if health.detail == "readonly":
+            return [found, warn("hc server", "只读开关开着，没有查 hc 服务")]
+        return [
+            found,
+            missing(
+                "hc server",
+                f"hc server status 失败（{health.detail or '连不上'}），连不上服务；先运行 hc server start",
+            ),
+        ]
+
     if version is None:
         if health.detail == "readonly":
             return [warn("herdr", "只读开关开着，没有查 herdr 版本和服务")]
-        reason = f"{path} --version：{health.detail}" if health.detail else f"{path} --version 没有 x.y.z"
+        reason = f"{herdr_path} --version：{health.detail}" if health.detail else f"{herdr_path} --version 没有 x.y.z"
         return [missing("herdr", f"读不出版本（{reason}）；需要 0.9.5 以上，跑不起来就重装")]
     if version < MIN_HERDR:
         return [missing("herdr", f"{_join(version)} 太旧，需要 0.9.5 以上；运行 herdr update")]
