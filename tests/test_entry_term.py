@@ -384,8 +384,9 @@ class HcEntryTermTest(unittest.TestCase):
         self.assertEqual(json.loads(got.out)["text"], "hc term line\n")
 
         sent = run.orcboard("term", "send", "t1b", "hello", "--json", cwd=self.tmp)
-        self.assertEqual(sent.code, 2, sent.err)
-        self.assertEqual(json.loads(sent.out)["error"]["code"], "unsupported")
+        self.assertEqual(sent.code, 0, sent.err)
+        self.assertEqual(json.loads(sent.out)["ok"], True)
+        self.assertEqual(fhc.received(self.hc, "t1b"), ["hello"])
 
         closed = run.orcboard("term", "close", "t1b", "--json", cwd=self.tmp)
         self.assertEqual(closed.code, 0, closed.err)
