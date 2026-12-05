@@ -13,7 +13,11 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.support import clock, fake_github, fake_herdr, run
+from unittest import mock
+
+import collect.transcript_locate as transcript_locate
+import jobs.locate as jobs_locate
+from tests.support import clock, fake_github, fake_hc, fake_herdr, run
 from tests.support.board import start_board
 
 WORKER = "orc-x7"
@@ -557,6 +561,159 @@ class ResourcesBaseCleanupTest(unittest.TestCase):
                 out = res.clean([f"worktree:{wt2}"])
             self.assertTrue(out["results"][0]["ok"], out)
             self.assertFalse(wt2.exists())
+
+
+class HcBoardAndClaudeFallbackTest(unittest.TestCase):
+    """看板经 hc 观测与无会话号 Claude transcript 按目录/存活 PID 兜底测试（#243）。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="orcboard-hc-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / "home"
+        self.config_dir = self.tmp / "claude-cfg"
+        (self.home / ".claude" / "projects").mkdir(parents=True)
+        (self.config_dir / "sessions").mkdir(parents=True)
+
+    def test_claude_locator_fallback_checks_created_ms_cwd_and_excludes_live_other_pids(self):
+        repo_dir = self.tmp / "demo-proj"
+        repo_dir.mkdir()
+        cwd = str(repo_dir.resolve())
+        slug = cwd.replace("/", "-")
+        slug_dir = self.home / ".claude" / "projects" / slug
+        slug_dir.mkdir(parents=True)
+
+        old_jsonl = slug_dir / "old-sess.jsonl"
+        live_other_jsonl = slug_dir / "other-live-sess.jsonl"
+        dead_other_jsonl = slug_dir / "free-dead-sess.jsonl"
+        own_jsonl = slug_dir / "own-sess.jsonl"
+        for p in (old_jsonl, live_other_jsonl, dead_other_jsonl, own_jsonl):
+            p.write_text('{"type":"user","message":{"role":"user","content":"hi"}}\n', encoding="utf-8")
+
+        base_ms = 1_750_000_000_000
+        base_s = base_ms / 1000.0
+        os.utime(old_jsonl, (base_s - 60, base_s - 60))
+        os.utime(dead_other_jsonl, (base_s + 10, base_s + 10))
+        os.utime(live_other_jsonl, (base_s + 20, base_s + 20))
+        os.utime(own_jsonl, (base_s + 30, base_s + 30))
+
+        # 活进程（当前测试进程 PID）占着 other-live-sess；不存活 PID 占着 free-dead-sess；另一个活 PID 4194999 走自己的 foreground_pid。
+        live_pid = os.getpid()
+        dead_pid = 4_999_991
+        (self.config_dir / "sessions" / f"{live_pid}.json").write_text(
+            json.dumps({"pid": live_pid, "sessionId": "other-live-sess"}),
+            encoding="utf-8",
+        )
+        (self.config_dir / "sessions" / f"{dead_pid}.json").write_text(
+            json.dumps({"pid": dead_pid, "sessionId": "free-dead-sess"}),
+            encoding="utf-8",
+        )
+
+        locator = jobs_locate.CachedLocator(home=self.home)
+        agent_base = {
+            "agent": "claude",
+            "cwd": cwd,
+            "created_ms": base_ms,
+            "pid": 4_194_998,
+            "foreground_pid": 4_194_999,
+        }
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config_dir)}):
+            # 没有 sid、occupied_sessions 排除 own-sess、live_pid 排除 other-live-sess、old-sess 早于 created_ms → 落到未占用最新的 dead_other_jsonl。
+            found = locator.find(agent_base, occupied_sessions={"own-sess"})
+            self.assertEqual(found, dead_other_jsonl)
+
+            # 若 foreground_pid 恰好等于 live_pid（是自己的会话），不应排除自己：落到更新的 live_other_jsonl 或 own_jsonl（unoccupied 时）。
+            own_agent = dict(agent_base, foreground_pid=live_pid)
+            self.assertEqual(locator.find(own_agent), own_jsonl)
+            self.assertEqual(locator.find(own_agent, occupied_sessions={"own-sess"}), live_other_jsonl)
+
+            # 非正 created_ms 或空 cwd 不兜底。
+            self.assertIsNone(locator.find({"agent": "claude", "cwd": cwd, "created_ms": 0}))
+            self.assertIsNone(locator.find({"agent": "claude", "cwd": "", "created_ms": base_ms}))
+            self.assertIsNone(transcript_locate.Locator(home=self.home).find({"agent": "claude", "cwd": cwd, "created_ms": -1}))
+
+    def test_board_observes_hc_claude_agent_without_session_id_and_closes_pane(self):
+        proj = self.tmp / "proj-hc"
+        proj.mkdir()
+        (proj / ".scratch" / "coord").mkdir(parents=True)
+        resolved_proj = str(proj.resolve())
+        slug_dir = self.home / ".claude" / "projects" / resolved_proj.replace("/", "-")
+        slug_dir.mkdir(parents=True)
+        transcript_path = slug_dir / "fallback-sess.jsonl"
+        now_ms = int(time.time() * 1000) - 5000
+        transcript_path.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "origin": {"kind": "human"},
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "message": {"role": "user", "content": "请检查 hc 看板"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        herdr_state = fake_herdr.new_world(self.tmp / "herdr")
+        fake_herdr.install_fake_herdr(herdr_state)
+        hc_state = self.tmp / "hc" / "state.json"
+        fake_hc.init_state(hc_state)
+        fake_hc.install_fake_hc(hc_state)
+        fake_hc.add_terminal(
+            hc_state,
+            resolved_proj,
+            tid="t7",
+            name="orc-x9",
+            template="claude",
+            status="idle",
+            created_ms=now_ms,
+            fg_name="claude",
+            fg_argv=["claude"],
+            fg_pid=4194555,
+            pid=4194554,
+            argv=["zsh"],
+            screen="hc idle prompt\n",
+        )
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(self.config_dir)}):
+            board = start_board(self, tmp=self.tmp / "board-run")
+        deadline = time.monotonic() + 10
+        agent_row = None
+        while time.monotonic() < deadline:
+            code, payload = board.get("/api/board")
+            if code == 200:
+                for p in (payload.get("board") or {}).get("projects") or ():
+                    for a in p.get("all_agents") or ():
+                        if a.get("name") == "orc-x9":
+                            agent_row = a
+                            break
+            if agent_row is not None:
+                break
+            time.sleep(0.2)
+        self.assertIsNotNone(agent_row, "看板快照未采集到 hc 工人 orc-x9")
+        self.assertEqual(agent_row["pane"], "t7")
+
+        peek_code, peek_payload = board.get("/api/peek?pane=t7")
+        self.assertEqual(peek_code, 200, peek_payload)
+        self.assertIn("hc idle prompt", peek_payload.get("text", ""))
+        self.assertTrue(
+            any("请检查 hc 看板" in (msg.get("text") or "") for msg in peek_payload.get("chat") or ()),
+            peek_payload,
+        )
+
+        import resources
+
+        with mock.patch.dict(os.environ, run.fake_env()):
+            res = resources.Resources(
+                audit=Path(fake_herdr.__file__),
+                audit_cwd=proj,
+                keep_path=self.tmp / "keep.json",
+                seen_path=self.tmp / "seen.json",
+                clean_log_path=self.tmp / "clean.jsonl",
+            )
+            ok, msg = res._close_terminal("t7")
+        self.assertTrue(ok, msg)
+        self.assertEqual([r["address"] for r in fake_hc.killed(hc_state)], ["t7"])
+        self.assertEqual([r["address"] for r in fake_hc.removed(hc_state)], ["t7"])
 
 
 if __name__ == "__main__":

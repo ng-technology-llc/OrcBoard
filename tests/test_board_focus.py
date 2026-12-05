@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.support import clock, fake_herdr, run
+from tests.support import clock, fake_hc, fake_herdr, run
 from tests.support.board import start_board
 
 WORKER = "orc-x7"
@@ -20,6 +20,11 @@ class BoardFocusTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.herdr = fake_herdr.new_world(self.tmp / "herdr")
         fake_herdr.install_fake_herdr(self.herdr)
+        self.hc = self.tmp / "hc" / "state.json"
+        fake_hc.init_state(self.hc)
+        fake_hc.install_fake_hc(self.hc)
+        fake_hc.add_terminal(self.hc, str(self.tmp / "ws" / "demo"), tid="t7", name="orc-hc1", template="claude", status="idle")
+        fake_hc.add_terminal(self.hc, str(self.tmp / "ws" / "demo"), tid="t1b", name="orc-hc2", template="claude", status="idle")
         self.project = self.tmp / "ws" / "demo"
         self.project.mkdir(parents=True)
         fake_herdr.add_workspace(self.herdr, "w1", label="demo", cwd=self.project)
@@ -103,6 +108,32 @@ class BoardFocusTest(unittest.TestCase):
         self.assertEqual(code, 200, payload)
         self.assertEqual(payload, {"ok": True})
         self.assertEqual(fake_herdr.focused(self.herdr), PANE)
+
+    def test_focus_and_reply_summary_accept_hc_pane_shape_and_reject_words(self):
+        """`t7`/`t1b`/`t1v`/`t1q` 过正则校验到 hc 不支持聚焦，词类串与尾部换行被拒。"""
+        board = self._start()
+        for tid in ("t7", "t1b", "t1v", "t1q"):
+            with self.subTest(focus_tid=tid):
+                code, payload = board.post("/api/focus", {"pane": tid})
+                self.assertEqual(code, 400, payload)
+                self.assertEqual(payload.get("error"), "hc does not support focus")
+            with self.subTest(reply_tid=tid):
+                code, payload = board.get(f"/api/reply-summary?pane={tid}")
+                self.assertEqual(code, 200, payload)
+
+        for bad in ("tab", "tea", "tee", "test"):
+            with self.subTest(focus_bad=bad):
+                code, payload = board.post("/api/focus", {"pane": bad})
+                self.assertEqual(code, 400, payload)
+                self.assertEqual(payload.get("error"), f"not a pane id: {bad!r}")
+            with self.subTest(reply_bad=bad):
+                code, payload = board.get(f"/api/reply-summary?pane={bad}")
+                self.assertEqual(code, 400, payload)
+                self.assertEqual(payload, {"error": "not a pane id"})
+
+        code, payload = board.get("/api/reply-summary?pane=t7%0A")
+        self.assertEqual(code, 400, payload)
+        self.assertEqual(payload, {"error": "not a pane id"})
 
 
 if __name__ == "__main__":

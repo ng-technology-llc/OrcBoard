@@ -191,7 +191,7 @@ def _check_fake_bin_log():
 
 def isolate_runtime():
     for key in list(os.environ):
-        if key.startswith("HERDR_"):
+        if key.startswith("HERDR_") or key.startswith("HC_"):
             os.environ.pop(key, None)
         elif key == "ORCBOARD_DIRECT_KEY":
             os.environ.pop(key, None)

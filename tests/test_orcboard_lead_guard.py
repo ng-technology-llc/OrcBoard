@@ -179,7 +179,18 @@ class FakeHerdr:
     # ── 顶替 subprocess.run ───────────────────────────────────────────
     def run(self, command, *args, **kwargs):
         words = [os.fsdecode(part) for part in command] if isinstance(command, (list, tuple)) else []
-        if not words or os.path.basename(words[0]) != "herdr":
+        prog = os.path.basename(words[0]) if words else ""
+        if prog == "hc":
+            code = 127
+            stdout = ""
+            stderr = json.dumps({"error": {"kind": "server_not_running", "message": "hc is unavailable"}}) + "\n"
+            if not (kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding")
+                    or kwargs.get("errors")):
+                stdout, stderr = stdout.encode("utf-8"), stderr.encode("utf-8")
+            if kwargs.get("check"):
+                raise subprocess.CalledProcessError(code, command, output=stdout, stderr=stderr)
+            return subprocess.CompletedProcess(command, code, stdout, stderr)
+        if prog != "herdr":
             return REAL_RUN(command, *args, **kwargs)
         argv = words[1:]
         self.calls.append(argv)

@@ -192,7 +192,7 @@
       "properties": {
         "pane": {
           "type": "string",
-          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9]+:[A-Za-z0-9]+$",
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?(?:[A-Za-z0-9]+:[A-Za-z0-9]+|t[a-z]*[0-9][0-9a-z]*)$",
           "description": "窗格标识符：本机窗格写 workspace:pane；远程机器上的窗格写 <机器>/<workspace:pane>（#2614），只读屏幕，reply、turns、chat、steps 为空，机器最近一次没连上时不读屏、text 写明原因"
         },
         "screen": {

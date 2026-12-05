@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -100,7 +101,16 @@ def measure_poller_round():
     lock = CountingLock()
     poller.lock = lock
 
-    with mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
+    real_which = shutil.which
+
+    def fake_which(cmd, *args, **kwargs):
+        if cmd == "hc":
+            return None
+        return real_which(cmd, *args, **kwargs)
+
+    with mock.patch("shutil.which", side_effect=fake_which), \
+         mock.patch("orc.base._hc._run", side_effect=AssertionError("perf_budget must not call _hc._run")), \
+         mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
          mock.patch("watcher._run", side_effect=fake_watcher_run), \
          mock.patch("ci_queue._run_gh", side_effect=fake_ci_run_gh), \
          mock.patch("infer.call_model", side_effect=fake_infer_call_model), \
@@ -141,7 +151,16 @@ def measure_watch_round():
     poller.tracker = tracker
     poller.facts = facts
 
-    with mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
+    real_which = shutil.which
+
+    def fake_which(cmd, *args, **kwargs):
+        if cmd == "hc":
+            return None
+        return real_which(cmd, *args, **kwargs)
+
+    with mock.patch("shutil.which", side_effect=fake_which), \
+         mock.patch("orc.base._hc._run", side_effect=AssertionError("perf_budget must not call _hc._run")), \
+         mock.patch("orc.base._herdr._run", side_effect=fake_herdr_run), \
          mock.patch("watcher._run", side_effect=fake_watcher_run), \
          mock.patch("ci_queue._run_gh", side_effect=fake_ci_run_gh), \
          mock.patch("infer.call_model", side_effect=fake_infer_call_model), \

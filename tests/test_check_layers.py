@@ -1,7 +1,7 @@
 """分层检查（tools/check_layers.py）与快检触发判定（tools/check_fast_runner.py）的测试（#119、#120）。
 
 覆盖：
-- 真检出通过并输出基线总数与底座外 herdr/gh 总数；
+- 真检出通过并输出基线总数与底座外 herdr/hc/gh 总数；
 - 新增越界、基线放行、过期基线报错；
 - 分文件基线的四种红（来源不符、源文件不存在、空基线文件、旧基线文件还在）与缺清零报错；
 - orc/ 登记为 orc.base（含 _ 开头文件与 __init__.py）、同层只放行 orc.base -> common、上层可用 orc.base、orc/ 下未登记文件报错；
@@ -71,7 +71,7 @@ class RealCheckoutTest(unittest.TestCase):
             f"第一行汇总应当匹配基线总数格式，实际：{baseline_line!r}\nstdout:\n{res.stdout}",
         )
         starts_match = re.fullmatch(
-            r"check_layers: starts outside the base: herdr (\d+), gh (\d+)",
+            r"check_layers: starts outside the base: herdr (\d+), hc (\d+), gh (\d+)",
             starts_line,
         )
         self.assertIsNotNone(
@@ -144,7 +144,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
             err.splitlines()[-3:],
             [
                 "check_layers: baseline 0 entries in 0 files",
-                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: starts outside the base: herdr 0, hc 0, gh 0",
                 "check_layers: FAILED",
             ],
         )
@@ -163,7 +163,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
             out.splitlines()[-3:],
             [
                 "check_layers: baseline 1 entries in 1 files",
-                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: starts outside the base: herdr 0, hc 0, gh 0",
                 "check_layers: OK",
             ],
         )
@@ -184,7 +184,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
             err.splitlines()[-3:],
             [
                 "check_layers: baseline 1 entries in 1 files",
-                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: starts outside the base: herdr 0, hc 0, gh 0",
                 "check_layers: FAILED",
             ],
         )
@@ -491,7 +491,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
             out.splitlines()[-3:],
             [
                 "check_layers: baseline 1 entries in 1 files",
-                "check_layers: starts outside the base: herdr 0, gh 0",
+                "check_layers: starts outside the base: herdr 0, hc 0, gh 0",
                 "check_layers: OK",
             ],
         )
@@ -507,7 +507,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         combined = out + err
         self.assertEqual(rc, 1, combined)
         self.assertIn("web/x.py: starts gh 1 times outside the base, baseline allows 0 (lines 2)", combined)
-        self.assertIn("check_layers: starts outside the base: herdr 0, gh 1", combined)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 0, gh 1", combined)
 
     def test_starts_outside_base_matching_baseline_passes(self):
         repo = self.make_repo(
@@ -519,7 +519,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         )
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("check_layers: starts outside the base: herdr 0, gh 1", out)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 0, gh 1", out)
         self.assertNotIn("check_layers: note:", out)
 
     def test_starts_outside_base_fewer_than_baseline_passes_with_note(self):
@@ -541,7 +541,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
             out.splitlines()[-3:],
             [
                 "check_layers: baseline 1 entries in 1 files",
-                "check_layers: starts outside the base: herdr 0, gh 1",
+                "check_layers: starts outside the base: herdr 0, hc 0, gh 1",
                 "check_layers: OK",
             ],
         )
@@ -597,7 +597,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         )
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 0, gh 0", out)
 
     def test_gh_in_orc_base_other_file_fails(self):
         repo = self.make_repo(
@@ -624,7 +624,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         )
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 0, gh 0", out)
 
     def test_for_loop_comprehension_single_tuple_and_strings_not_counted(self):
         repo = self.make_repo(
@@ -642,7 +642,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         )
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 0, gh 0", out)
 
     def test_which_herdr_and_direct_which_gh_are_counted(self):
         repo = self.make_repo(
@@ -657,7 +657,34 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         self.assertEqual(rc, 1, combined)
         self.assertIn("web/x.py: starts herdr 1 times outside the base", combined)
         self.assertIn("web/y.py: starts gh 1 times outside the base", combined)
-        self.assertIn("check_layers: starts outside the base: herdr 1, gh 1", combined)
+        self.assertIn("check_layers: starts outside the base: herdr 1, hc 0, gh 1", combined)
+
+    def test_which_hc_and_start_hc_are_checked_and_allowed_in_base(self):
+        repo_ok = self.make_repo(
+            "hc-in-base",
+            {
+                "orc/__init__.py": "",
+                "orc/base/__init__.py": "",
+                "orc/base/_hc.py": "import shutil\nshutil.which('hc')\nCMD = ['hc', 'ls', '--json']\n",
+            },
+        )
+        rc_ok, out_ok, err_ok = self.run_check(repo_ok)
+        self.assertEqual(rc_ok, 0, out_ok + err_ok)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 0, gh 0", out_ok)
+
+        repo_bad = self.make_repo(
+            "hc-outside-base",
+            {
+                "web/x.py": "import shutil\nshutil.which('hc')\n",
+                "orc/__init__.py": "CMD = ['hc', 'ls']\n",
+            },
+        )
+        rc_bad, out_bad, err_bad = self.run_check(repo_bad)
+        combined_bad = out_bad + err_bad
+        self.assertEqual(rc_bad, 1, combined_bad)
+        self.assertIn("web/x.py: starts hc 1 times outside the base", combined_bad)
+        self.assertIn("orc/__init__.py: starts hc 1 times outside the base", combined_bad)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 2, gh 0", combined_bad)
 
     def test_lead_scripts_and_orcboard_starts_are_checked(self):
         repo = self.make_repo(
@@ -672,7 +699,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         self.assertEqual(rc, 1, combined)
         self.assertIn("skills/lead/scripts/demo.py: starts herdr 1 times outside the base", combined)
         self.assertIn("orcboard: starts herdr 1 times outside the base", combined)
-        self.assertIn("check_layers: starts outside the base: herdr 2, gh 0", combined)
+        self.assertIn("check_layers: starts outside the base: herdr 2, hc 0, gh 0", combined)
 
     def test_eight_legacy_packages_underscore_files_scan_starts(self):
         repo = self.make_repo(
@@ -698,7 +725,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         )
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("check_layers: starts outside the base: herdr 0, gh 0", out)
+        self.assertIn("check_layers: starts outside the base: herdr 0, hc 0, gh 0", out)
 
 
 class FastRunnerLayersNeededTest(unittest.TestCase):

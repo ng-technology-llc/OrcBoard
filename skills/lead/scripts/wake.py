@@ -155,7 +155,11 @@ def prefixed_workers(prefix: str) -> tuple[list[str], list[str]]:
     data = snap.get("agents", []) if isinstance(snap, dict) else None
     if not isinstance(data, list):
         return [], ["error: watch herdr agent list did not print JSON"]
+    workspaces = snap.get("workspaces") if isinstance(snap, dict) and isinstance(snap.get("workspaces"), list) else []
     workspace_id = (terminal.current_place() or "").strip()
+    allowed_workspaces = (
+        terminal.matching_places(workspace_id, workspaces=workspaces) if workspace_id else set()
+    )
     names: list[str] = []
     for agent in data:
         if not isinstance(agent, dict):
@@ -168,7 +172,7 @@ def prefixed_workers(prefix: str) -> tuple[list[str], list[str]]:
             pane = str(agent.get("pane_id") or "").strip()
             tab = str(agent.get("tab_id") or "").strip()
             if (
-                agent_ws != workspace_id
+                agent_ws not in allowed_workspaces
                 and not pane.startswith(f"{workspace_id}:")
                 and not tab.startswith(f"{workspace_id}:")
             ):

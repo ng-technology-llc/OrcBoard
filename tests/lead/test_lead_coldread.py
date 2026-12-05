@@ -103,6 +103,30 @@ class ColdReadRecordTest(kit.OwedCase):
             self.assertTrue(missing.stderr.startswith("coldread: 无法读取草稿："), self.shown(missing))
             self.assertEqual(len(missing.stderr.splitlines()), 1, self.shown(missing))
 
+    def test_hc_pane_ids_are_flagged_while_words_are_allowed_across_pane_regexes(self):
+        """`t7`/`t1b`/`t1v`/`t1q` 报生窗格号；`tab`/`tea`/`tee`/`test` 与带数字尾词不受误伤。"""
+        scripts_dir = str(ROOT / "skills" / "lead" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import coldread as coldread_mod
+        import requests as requests_mod
+        from domain import catchup as catchup_mod
+
+        for raw in ("t7", "t1b", "t1v", "t1q", "w1:p2"):
+            with self.subTest(pane=raw):
+                self.assertRegex(f"去 {raw} 查看进度", coldread_mod.PANE_REF_RE)
+                self.assertRegex(f"去 {raw} 查看进度", requests_mod.PANE_REF)
+                self.assertRegex(f"去 {raw} 查看进度", catchup_mod._PANE_REF)
+                draft = self.draft(f"pane-{raw}.md", f"已完成，细节见 {raw} 屏幕。\n")
+                out = self.script("coldread.py", "--file", draft, now=T0)
+                self.assertIn(raw, out.stdout)
+
+        for word in ("tab", "tea", "tee", "test"):
+            with self.subTest(word=word):
+                self.assertIsNone(coldread_mod.PANE_REF_RE.search(f"open {word} view"))
+                self.assertIsNone(requests_mod.PANE_REF.search(f"open {word} view"))
+                self.assertIsNone(catchup_mod._PANE_REF.search(f"open {word} view"))
+
 
 if __name__ == "__main__":
     unittest.main()

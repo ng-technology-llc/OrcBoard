@@ -12,6 +12,7 @@ from pathlib import Path
 
 from orc import entry
 from orc.base.terminal import TerminalError
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 from tools.contract_check import Validator
@@ -344,6 +345,51 @@ class EntryErrorMappingTest(unittest.TestCase):
                 self.assertEqual(payload, {"ok": False, "error": {"code": kind, "message": "boom"}})
                 if kind != "unmapped_kind":
                     self.assertEqual(error_validator.validate(payload), [])
+
+
+class HcEntryTermTest(unittest.TestCase):
+    """hc 终端在 `orc term` 只读与关停入口下的行为（#243）。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="entry-hc-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        herdr_state = fh.new_world(self.tmp / "herdr-state.json")
+        fh.install_fake_herdr(herdr_state)
+        self.hc = self.tmp / "hc-state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            ALPHA,
+            tid="t1b",
+            name="orc-c1",
+            template="claude",
+            status="idle",
+            screen="hc term line\n",
+        )
+
+    def test_orc_term_list_read_close_and_focus_on_hc(self):
+        listed = run.orcboard("term", "list", "--project", "alpha", "--json", cwd=self.tmp)
+        self.assertEqual(listed.code, 0, listed.err)
+        refs = [item["ref"] for item in json.loads(listed.out)["terms"]]
+        self.assertEqual(refs, ["t1b"])
+
+        shown = run.orcboard("term", "show", "t1b", "--json", cwd=self.tmp)
+        self.assertEqual(shown.code, 0, shown.err)
+        self.assertEqual(json.loads(shown.out)["term"]["ref"], "t1b")
+
+        got = run.orcboard("term", "read", "t1b", "--source", "visible", "--json", cwd=self.tmp)
+        self.assertEqual(got.code, 0, got.err)
+        self.assertEqual(json.loads(got.out)["text"], "hc term line\n")
+
+        sent = run.orcboard("term", "send", "t1b", "hello", "--json", cwd=self.tmp)
+        self.assertEqual(sent.code, 2, sent.err)
+        self.assertEqual(json.loads(sent.out)["error"]["code"], "unsupported")
+
+        closed = run.orcboard("term", "close", "t1b", "--json", cwd=self.tmp)
+        self.assertEqual(closed.code, 0, closed.err)
+        self.assertEqual(json.loads(closed.out), {"ok": True, "target": "t1b"})
 
 
 if __name__ == "__main__":

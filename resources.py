@@ -3800,8 +3800,13 @@ class Resources:
         """Close this one pane. Never the tab: another pane of the same tab stays (AUDIT.md section 8)."""
         if not pane:
             return False, "没有窗格信息，未处理"
-        ok, out = self._call(["herdr", "pane", "close", pane])
-        return (True, "已关闭这个终端窗格") if ok else (False, out)
+        try:
+            closed = terminal.close(pane, whole_group=False)
+        except terminal.TerminalError as e:
+            return False, infer.redact(str(e))[:200]
+        if not closed:
+            return False, "找不到这个终端窗格"
+        return True, "已关闭这个终端窗格"
 
     def _remove_worktree(self, path):
         # git refuses to remove the checkout you are standing in, so ask from the main checkout.
