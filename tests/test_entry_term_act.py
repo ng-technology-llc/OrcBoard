@@ -299,5 +299,469 @@ class EntryTermActCliTest(unittest.TestCase):
         self.assertEqual(down_data["error"]["code"], "not_running")
 
 
+_CLOSE_TAB_ON_RUN = """\
+import json, os, subprocess, sys
+with open(os.environ["ORCBOARD_FAKE_HERDR_STATE"], encoding="utf-8") as handle:
+    tabs = json.load(handle)["machines"][""]["tabs"]
+for tab_id, tab in tabs.items():
+    if tab["label"] == sys.argv[2]:
+        subprocess.run([sys.executable, "-I", sys.argv[1], "tab", "close", tab_id], check=True)
+"""
+
+
+class EntryTermOpenCliTest(unittest.TestCase):
+    """只经 run.orcboard(...) 与 fake_herdr 验证 term open 及其错误与回滚。"""
+
+    def setUp(self) -> None:
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="entry-term-open-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.tree = self.tmp / "tree"
+        self.tree.mkdir()
+        self.state = fh.new_world(self.tmp / "world" / "state.json")
+        fh.install_fake_herdr(self.state)
+
+        fh.add_workspace(self.state, "w1", label="alpha", cwd=ALPHA)
+        fh.add_workspace(self.state, "w2", label="beta", cwd=BETA)
+        fh.add_tab(self.state, "w1:t1", ws="w1", label="work")
+        fh.add_tab(self.state, "w2:t1", ws="w2", label="review")
+        fh.add_pane(self.state, "w1:p1", tab="w1:t1", cwd=ALPHA, screen="x7 screen\n")
+        fh.add_pane(self.state, "w1:p2", tab="w1:t1", cwd=ALPHA, screen="$ \n")
+        fh.add_pane(self.state, "w2:p1", tab="w2:t1", cwd=BETA, screen="r7 screen\n")
+        fh.add_agent(self.state, "w1:p1", name="orc-x7", kind="claude", status="working", focused=True)
+        fh.add_agent(self.state, "w2:p1", name="orc-r7", kind="codex", status="idle")
+
+    def assert_schema(self, schema_name: str, raw_stdout: str) -> dict:
+        data = json.loads(raw_stdout)
+        problems = load_validator(schema_name).validate(data)
+        self.assertEqual(problems, [], f"{schema_name} 校验失败：{problems}")
+        return data
+
+    def _world(self) -> dict:
+        return fh.load(self.state)["machines"][""]
+
+    def _calls(self) -> list[list[str]]:
+        log = self.state.parent / "calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def _assert_initial_world(self) -> None:
+        world = self._world()
+        self.assertEqual(sorted(world["workspaces"]), ["w1", "w2"])
+        self.assertEqual(sorted(world["tabs"]), ["w1:t1", "w2:t1"])
+        self.assertEqual(sorted(world["panes"]), ["w1:p1", "w1:p2", "w2:p1"])
+        self.assertEqual(
+            {pane: agent["name"] for pane, agent in world["agents"].items()},
+            {"w1:p1": "orc-x7", "w2:p1": "orc-r7"},
+        )
+
+    def test_term_usage_lists_open_and_existing_words(self) -> None:
+        for argv in (("term",), ("term", "nope")):
+            with self.subTest(argv=argv):
+                done = run.orcboard(*argv, cwd=self.tmp)
+                self.assertEqual(done.code, 2)
+                self.assertEqual(done.out, "")
+                lines = done.err.splitlines()
+                self.assertGreaterEqual(len(lines), 2, done.err)
+                self.assertTrue(lines[0].startswith("usage: "), done.err)
+                for word in ("list", "show", "read", "send", "keys", "wait", "close", "open"):
+                    self.assertIn(word, lines[1])
+
+    def test_open_text_shell_by_project_respects_place_and_keeps_focus(self) -> None:
+        # 即使当前环境变量在 w1，传 --project beta 也必须开在 beta（w2）里。
+        done = run.orcboard(
+            "term",
+            "open",
+            "ab-c1",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "beta",
+            cwd=self.tmp,
+            env={"HERDR_WORKSPACE_ID": "w1"},
+        )
+        self.assertEqual(done.code, 0, done.err)
+        self.assertEqual(done.err, "")
+
+        world = self._world()
+        new_panes = sorted(set(world["panes"]) - {"w1:p1", "w1:p2", "w2:p1"})
+        self.assertEqual(len(new_panes), 1, world["panes"])
+        new_pane = new_panes[0]
+        self.assertEqual(done.out, f"opened: {new_pane}\n")
+
+        self.assertEqual([(t["label"], t["cwd"]) for t in fh.tabs(self.state, ws="w2")], [
+            ("review", BETA),
+            ("ab-c1", str(self.tree)),
+        ])
+        self.assertEqual([(t["label"], t["cwd"]) for t in fh.tabs(self.state, ws="w1")], [
+            ("work", ALPHA),
+        ])
+        self.assertEqual(fh.focused(self.state), "w1:p1")
+        self.assertEqual(fh.commands_run(self.state, new_pane), [])
+        self.assertNotIn(new_pane, world["agents"])
+
+        # 未设置 HERDR_WORKSPACE_ID 时，--project 也能正常工作。
+        second = run.orcboard(
+            "term",
+            "open",
+            "ab-c3",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            cwd=self.tmp,
+        )
+        self.assertEqual(second.code, 0, second.err)
+        self.assertEqual(
+            [(t["label"], t["cwd"]) for t in fh.tabs(self.state, ws="w1")],
+            [("work", ALPHA), ("ab-c3", str(self.tree))],
+        )
+
+    def test_open_here_json_with_title_prelude_and_focus(self) -> None:
+        done = run.orcboard(
+            "term",
+            "open",
+            "ab-c2",
+            "--cwd",
+            str(self.tree),
+            "--here",
+            "--prelude",
+            "export DEMO=1",
+            "--focus",
+            "--title",
+            "custom-tab",
+            "--json",
+            cwd=self.tmp,
+            env={"HERDR_WORKSPACE_ID": "w2"},
+        )
+        self.assertEqual(done.code, 0, done.err)
+        self.assertEqual(done.err, "")
+        payload = self.assert_schema("term-open.schema.json", done.out)
+
+        world = self._world()
+        new_panes = sorted(set(world["panes"]) - {"w1:p1", "w1:p2", "w2:p1"})
+        self.assertEqual(len(new_panes), 1)
+        new_pane = new_panes[0]
+        new_tab = world["panes"][new_pane]["tab"]
+        self.assertEqual(
+            payload,
+            {
+                "ok": True,
+                "term": {
+                    "ref": new_pane,
+                    "name": "custom-tab",
+                    "project": "beta",
+                    "cwd": str(self.tree),
+                    "pane_cwd": str(self.tree),
+                    "status": "unknown",
+                    "kind": None,
+                    "session_id": None,
+                    "completion_seq": None,
+                    "focused": True,
+                    "title": "",
+                    "machine": None,
+                    "group": new_tab,
+                    "group_name": "custom-tab",
+                    "group_size": 1,
+                },
+            },
+        )
+        self.assertEqual(fh.focused(self.state), new_pane)
+        self.assertEqual(fh.commands_run(self.state, new_pane), ["export DEMO=1"])
+        self.assertNotIn(new_pane, world["agents"])
+
+    def test_open_kind_without_double_dash_and_with_dash_args(self) -> None:
+        # 给了 --kind 但未带 --：必须传 argv=[] 以启动 AI（不能传 argv=None）。
+        bare_ai = run.orcboard(
+            "term",
+            "open",
+            "ai-bare",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--kind",
+            "claude",
+            "--json",
+            cwd=self.tmp,
+        )
+        self.assertEqual(bare_ai.code, 0, bare_ai.err)
+        self.assertEqual(bare_ai.err, "")
+        bare_payload = self.assert_schema("term-open.schema.json", bare_ai.out)
+
+        world = self._world()
+        new_pane = bare_payload["term"]["ref"]
+        self.assertIn(new_pane, world["agents"])
+        agent = world["agents"][new_pane]
+        self.assertEqual((agent["name"], agent["kind"], agent["args"]), ("ai-bare", "claude", []))
+        self.assertEqual(bare_payload["term"]["kind"], "claude")
+        self.assertEqual(bare_payload["term"]["name"], "ai-bare")
+        self.assertEqual(bare_payload["term"]["status"], "idle")
+
+        start_calls = [c for c in self._calls() if c[:2] == ["agent", "start"]]
+        self.assertEqual(len(start_calls), 1)
+        self.assertEqual(start_calls[0][start_calls[0].index("--timeout") + 1], "30000")
+
+        # 带 -- 与以 - 开头参数，并带自定义 --timeout。
+        with_args = run.orcboard(
+            "term",
+            "open",
+            "ai-args",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--kind",
+            "claude",
+            "--timeout",
+            "45",
+            "--",
+            "--model",
+            "opus",
+            "-c",
+            cwd=self.tmp,
+        )
+        self.assertEqual(with_args.code, 0, with_args.err)
+        self.assertEqual(with_args.err, "")
+
+        world2 = self._world()
+        args_pane = next(p for p, a in world2["agents"].items() if a["name"] == "ai-args")
+        self.assertEqual(with_args.out, f"opened: {args_pane}\n")
+        self.assertEqual(world2["agents"][args_pane]["args"], ["--model", "opus", "-c"])
+        start_calls2 = [c for c in self._calls() if c[:2] == ["agent", "start"]]
+        self.assertEqual(len(start_calls2), 2)
+        self.assertEqual(start_calls2[1][start_calls2[1].index("--timeout") + 1], "45000")
+
+        # -- 后的 --json 必须作为被启动命令的参数，而不是 term open 的输出开关。
+        json_arg = run.orcboard(
+            "term",
+            "open",
+            "ai-json-arg",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--kind",
+            "claude",
+            "--",
+            "--json",
+            cwd=self.tmp,
+        )
+        self.assertEqual(json_arg.code, 0, json_arg.err)
+        world3 = self._world()
+        json_pane = next(p for p, a in world3["agents"].items() if a["name"] == "ai-json-arg")
+        self.assertEqual(json_arg.out, f"opened: {json_pane}\n")
+        self.assertEqual(world3["agents"][json_pane]["args"], ["--json"])
+
+    def test_open_command_after_double_dash_and_empty_command_invalid(self) -> None:
+        done = run.orcboard(
+            "term",
+            "open",
+            "cmd-runner",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--prelude",
+            "export PRE=1",
+            "--",
+            "python3",
+            "-c",
+            "print(1)",
+            cwd=self.tmp,
+        )
+        self.assertEqual(done.code, 0, done.err)
+        self.assertEqual(done.err, "")
+
+        world = self._world()
+        new_panes = sorted(set(world["panes"]) - {"w1:p1", "w1:p2", "w2:p1"})
+        self.assertEqual(len(new_panes), 1)
+        new_pane = new_panes[0]
+        self.assertEqual(done.out, f"opened: {new_pane}\n")
+        self.assertEqual(
+            fh.commands_run(self.state, new_pane),
+            ["export PRE=1", "python3 -c 'print(1)'"],
+        )
+        self.assertNotIn(new_pane, world["agents"])
+
+        # 未给 --kind 但写了空 --：底座报 invalid，退出码 2，不建新标签页。
+        empty_cmd = run.orcboard(
+            "term",
+            "open",
+            "cmd-empty",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--json",
+            "--",
+            cwd=self.tmp,
+        )
+        self.assertEqual(empty_cmd.code, 2)
+        self.assertTrue(empty_cmd.err.splitlines()[0].startswith("invalid: "), empty_cmd.err)
+        err_data = self.assert_schema("term-error.schema.json", empty_cmd.out)
+        self.assertEqual(err_data["error"]["code"], "invalid")
+        self.assertEqual(len(self._world()["panes"]), 4)
+
+    def test_open_usage_errors_and_invalid_inputs(self) -> None:
+        # 缺 --here/--project、两者互斥、缺必填参数或多余位置参数，即使带 --json 也只输出 usage: 到 stderr，stdout 为空。
+        usage_cases = [
+            ("missing place text", ("ab-c1", "--cwd", str(self.tree))),
+            ("missing place json", ("ab-c1", "--cwd", str(self.tree), "--json")),
+            ("both here and project text", ("ab-c1", "--cwd", str(self.tree), "--here", "--project", "alpha")),
+            ("both here and project json", ("ab-c1", "--cwd", str(self.tree), "--here", "--project", "alpha", "--json")),
+            ("missing name json", ("--cwd", str(self.tree), "--project", "alpha", "--json")),
+            ("missing cwd json", ("ab-c1", "--project", "alpha", "--json")),
+            ("extra positional without --", ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "echo", "--json")),
+            ("unknown flag", ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "--nope", "--json")),
+            ("non-numeric timeout", ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "--timeout", "abc", "--json")),
+        ]
+        for label, cli_args in usage_cases:
+            with self.subTest(label=label):
+                done = run.orcboard("term", "open", *cli_args, cwd=self.tmp)
+                self.assertEqual(done.code, 2)
+                self.assertEqual(done.out, "")
+                self.assertTrue(done.err.splitlines()[0].startswith("usage: "), done.err)
+                self.assertIn("orcboard term open", done.err)
+        self._assert_initial_world()
+        self.assertEqual(fh.closed(self.state), [])
+
+        # --here 未设置 HERDR_WORKSPACE_ID：经底座报 invalid，退出码 2。
+        for extra in ((), ("--json",)):
+            with self.subTest(here_missing_env=extra):
+                done = run.orcboard(
+                    "term", "open", "ab-c1", "--cwd", str(self.tree), "--here", *extra, cwd=self.tmp
+                )
+                self.assertEqual(done.code, 2)
+                self.assertTrue(done.err.splitlines()[0].startswith("invalid: "), done.err)
+                if extra:
+                    err_data = self.assert_schema("term-error.schema.json", done.out)
+                    self.assertEqual(err_data["error"]["code"], "invalid")
+                else:
+                    self.assertEqual(done.out, "")
+
+        # 其余参数内容不合法（如空 cwd、负 timeout、非法 name、空 project）：返回 invalid（退出 2）。
+        invalid_cases = [
+            ("empty cwd", ("ab-c1", "--cwd", "", "--project", "alpha", "--json")),
+            ("negative timeout", ("ab-c1", "--cwd", str(self.tree), "--project", "alpha", "--timeout", "-1", "--json")),
+            ("invalid name", ("BadName", "--cwd", str(self.tree), "--project", "alpha", "--json")),
+            ("empty project", ("ab-c1", "--cwd", str(self.tree), "--project", "", "--json")),
+        ]
+        for label, cli_args in invalid_cases:
+            with self.subTest(label=label):
+                done = run.orcboard("term", "open", *cli_args, cwd=self.tmp)
+                self.assertEqual(done.code, 2)
+                self.assertTrue(done.err.splitlines()[0].startswith("invalid: "), done.err)
+                err_data = self.assert_schema("term-error.schema.json", done.out)
+                self.assertEqual(err_data["error"]["code"], "invalid")
+        self._assert_initial_world()
+        self.assertEqual(fh.closed(self.state), [])
+
+    def test_open_failures_rollback_readonly_gone_and_server_down(self) -> None:
+        # 1. 下层 agent start 报错（如别处同名 AI orc-r7 已占）：映射为 error（退出 5）且回滚关掉半截标签页。
+        taken = run.orcboard(
+            "term",
+            "open",
+            "orc-r7",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--kind",
+            "claude",
+            "--json",
+            cwd=self.tmp,
+        )
+        self.assertEqual(taken.code, 5)
+        self.assertTrue(taken.err.splitlines()[0].startswith("error: "), taken.err)
+        err_data = self.assert_schema("term-error.schema.json", taken.out)
+        self.assertEqual(err_data["error"]["code"], "error")
+        self._assert_initial_world()
+        closed_tabs = [item["tab"] for item in fh.closed(self.state) if item["what"] == "tab"]
+        self.assertEqual(len(closed_tabs), 1)
+        self.assertNotIn(closed_tabs[0], ("w1:t1", "w2:t1"))
+
+        # 2. --prelude 执行失败：同样回滚不留半截标签页。
+        fh.add_failure(self.state, command="pane run", code="pane_not_ready", times=1)
+        prelude_fail = run.orcboard(
+            "term",
+            "open",
+            "ab-pre",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--prelude",
+            "export FAIL=1",
+            "--json",
+            cwd=self.tmp,
+        )
+        self.assertEqual(prelude_fail.code, 5)
+        self.assertTrue(prelude_fail.err.splitlines()[0].startswith("error: "), prelude_fail.err)
+        err_pre = self.assert_schema("term-error.schema.json", prelude_fail.out)
+        self.assertEqual(err_pre["error"]["code"], "error")
+        self._assert_initial_world()
+        self.assertEqual(len([item for item in fh.closed(self.state) if item["what"] == "tab"]), 2)
+
+        # 3. 刚打开的标签页在回读前消失：返回 gone（退出 1）。
+        closer = [sys.executable, "-I", "-c", _CLOSE_TAB_ON_RUN, fh.__file__, "ab-gone"]
+        fh.add_reaction(self.state, on="run", who=None, then=[{"exec": closer}])
+        gone = run.orcboard(
+            "term",
+            "open",
+            "ab-gone",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--json",
+            "--",
+            "sleep",
+            "1",
+            cwd=self.tmp,
+        )
+        self.assertEqual(gone.code, 1)
+        self.assertTrue(gone.err.splitlines()[0].startswith("gone: "), gone.err)
+        err_gone = self.assert_schema("term-error.schema.json", gone.out)
+        self.assertEqual(err_gone["error"]["code"], "gone")
+        self._assert_initial_world()
+
+        # 4. 只读模式由底座统一拦截，直接返回 readonly（退出 3）。
+        ro = run.orcboard(
+            "term",
+            "open",
+            "ab-ro",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            cwd=self.tmp,
+            env={"ORCBOARD_READONLY": "1"},
+        )
+        self.assertEqual(ro.code, 3)
+        self.assertTrue(ro.err.splitlines()[0].startswith("readonly: "), ro.err)
+        self._assert_initial_world()
+
+        # 5. herdr 服务未启动：返回 not_running（退出 5）。
+        fh.set_down(self.state)
+        down = run.orcboard(
+            "term",
+            "open",
+            "ab-down",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--json",
+            cwd=self.tmp,
+        )
+        self.assertEqual(down.code, 5)
+        self.assertTrue(down.err.splitlines()[0].startswith("not_running: "), down.err)
+        err_down = self.assert_schema("term-error.schema.json", down.out)
+        self.assertEqual(err_down["error"]["code"], "not_running")
+        self._assert_initial_world()
+
+
 if __name__ == "__main__":
     unittest.main()
