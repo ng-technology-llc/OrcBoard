@@ -1786,6 +1786,44 @@ class FinishMergedTargetCiTest(unittest.TestCase):
             shas.append(run.run(["git", "rev-parse", "HEAD"], cwd=self.repo).out.strip())
         return tuple(shas)
 
+    def _start_fake_parent_relay(self, issue=7):
+        """起一个仍在跑且命令行含 relay.py --issue <issue> 的假父进程，并在测试结束时回收。"""
+        fake_script = self.tmp / f"fake-parent-{issue}" / "relay.py"
+        fake_script.parent.mkdir(parents=True, exist_ok=True)
+        fake_script.write_text(
+            "import sys\nsys.stdout.write('ready\\n')\nsys.stdout.flush()\nsys.stdin.read()\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen(
+            [sys.executable, str(fake_script), "--issue", str(issue)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+
+        def cleanup():
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            else:
+                proc.wait(timeout=5)
+
+        self.addCleanup(cleanup)
+        self.assertEqual(proc.stdout.readline(), "ready\n")
+        self.assertIsNone(proc.poll())
+        return proc
+
     def _make_runner(self, target="dev", required_checks=("test",), *, watch_target_ci=False, waiting_sha=""):
         (self.coord / "dispatch.json").write_text(
             json.dumps({"privacy": "off", "required_checks": list(required_checks), "skippable_checks": []}),
@@ -1963,14 +2001,14 @@ class FinishMergedTargetCiTest(unittest.TestCase):
         self.assertFalse(red_file.exists(), "后继提交 CI 通过后应清除 dev-ci-red")
         self.assertFalse(runner.state_file.exists(), "watch_target_ci 通过后不应创建 relay-7.json")
 
-        # 已有未清理的 relay-7.json（如父接力正要退出）时，--watch-target-ci 初始化也不得误判 relay-running。
-        runner.state_file.write_text(
-            json.dumps({"pid": os.getpid(), "step": "merged"}),
-            encoding="utf-8",
-        )
+        # 已有未清理的 relay-7.json（如仍在跑、命令行含 relay.py --issue 7 的父接力）时，
+        # --watch-target-ci 初始化不得误判 relay-running，也不得改写状态文件。
+        parent_proc = self._start_fake_parent_relay(issue=7)
+        original_state = json.dumps({"pid": parent_proc.pid, "step": "merged"})
+        runner.state_file.write_text(original_state, encoding="utf-8")
         runner2 = self._make_runner(target="dev", required_checks=("test",), watch_target_ci=True, waiting_sha=self.sha_c)
         runner2.watch_target_ci(self.sha_c)
-        self.assertEqual(json.loads(runner.state_file.read_text(encoding="utf-8"))["step"], "merged")
+        self.assertEqual(runner.state_file.read_text(encoding="utf-8"), original_state)
 
         # cancelled / timeout 仅记日志退出，不写红灯也不建 relay-7.json。
         runner.state_file.unlink()
@@ -1986,19 +2024,14 @@ class FinishMergedTargetCiTest(unittest.TestCase):
         self.assertIn("cancelled", log_text)
         self.assertIn("timed out", log_text)
 
-    def test_cli_watch_target_ci_with_empty_checks_exits_zero_without_state_file(self):
-        (self.coord / "dispatch.json").write_text(
-            json.dumps({"privacy": "off", "required_checks": [], "skippable_checks": []}),
-            encoding="utf-8",
-        )
-        self.assertFalse((self.coord / "relay-7.json").exists())
-        done = run.run(
+    def _run_watch_target_ci_cli(self, waiting_sha):
+        return run.run(
             [
                 sys.executable,
                 str(SCRIPTS / "relay.py"),
                 "--watch-target-ci",
                 "--waiting-main-sha",
-                self.sha_b,
+                waiting_sha,
                 "--issue",
                 "7",
                 "--prefix",
@@ -2018,6 +2051,14 @@ class FinishMergedTargetCiTest(unittest.TestCase):
             ],
             cwd=self.repo,
         )
+
+    def test_cli_watch_target_ci_with_empty_checks_exits_zero_without_state_file(self):
+        (self.coord / "dispatch.json").write_text(
+            json.dumps({"privacy": "off", "required_checks": [], "skippable_checks": []}),
+            encoding="utf-8",
+        )
+        self.assertFalse((self.coord / "relay-7.json").exists())
+        done = self._run_watch_target_ci_cli(self.sha_b)
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertFalse((self.coord / "relay-7.json").exists(), "CLI --watch-target-ci 不得创建 relay-7.json")
 
@@ -2037,35 +2078,44 @@ class FinishMergedTargetCiTest(unittest.TestCase):
             conclusion="failure",
             jobs=[("test", "failure")],
         )
-        done_fail = run.run(
-            [
-                sys.executable,
-                str(SCRIPTS / "relay.py"),
-                "--watch-target-ci",
-                "--waiting-main-sha",
-                self.sha_b,
-                "--issue",
-                "7",
-                "--prefix",
-                "orc",
-                "--repo",
-                str(self.repo),
-                "--target",
-                "dev",
-                "--worktree-root",
-                str(self.worktrees),
-                "--risk",
-                "normal",
-                "--coord-dir",
-                str(self.coord),
-                "--workspace",
-                "w1",
-            ],
-            cwd=self.repo,
-        )
+        done_fail = self._run_watch_target_ci_cli(self.sha_b)
         self.assertEqual(done_fail.code, 0, done_fail.out + done_fail.err)
         self.assertTrue((self.coord / "dev-ci-red").is_file())
         self.assertFalse((self.coord / "relay-7.json").exists(), "CLI --watch-target-ci 写红灯后也不得建 relay-7.json")
+
+    def test_cli_watch_target_ci_ignores_live_parent_relay_state_file(self):
+        """relay-7.json 记着仍在跑的父接力进程（命令行含 relay.py --issue 7）时，CLI --watch-target-ci 仍退出 0、写出 dev-ci-red 且不改写状态文件。"""
+        parent_proc = self._start_fake_parent_relay(issue=7)
+        state_file = self.coord / "relay-7.json"
+        original_state = json.dumps({"pid": parent_proc.pid, "step": "merged"}, indent=2) + "\n"
+        state_file.write_text(original_state, encoding="utf-8")
+
+        (self.coord / "dispatch.json").write_text(
+            json.dumps({"privacy": "off", "required_checks": ["test"], "skippable_checks": []}),
+            encoding="utf-8",
+        )
+        fake_github.add_run(
+            self.github,
+            301,
+            name="ci",
+            head_sha=self.sha_b,
+            branch="dev",
+            event="push",
+            status="completed",
+            conclusion="failure",
+            jobs=[("test", "failure")],
+        )
+
+        done = self._run_watch_target_ci_cli(self.sha_b)
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertNotIn("relay-running", done.out)
+        red_file = self.coord / "dev-ci-red"
+        self.assertTrue(red_file.is_file(), "存在存活父接力状态文件时，CLI --watch-target-ci 仍应写出 dev-ci-red")
+        red_data = json.loads(red_file.read_text(encoding="utf-8"))
+        self.assertEqual(red_data.get("sha"), self.sha_b)
+        self.assertIn("test failed", red_data.get("failure", ""))
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original_state)
 
 
 class DoneStallTimeoutTest(unittest.TestCase):
