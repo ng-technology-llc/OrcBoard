@@ -27,6 +27,8 @@ import roles
 SUCCESSOR_RETRY_COUNT = 2
 SUCCESSOR_DEFAULT_TIMEOUT_SECONDS = 600.0
 SUCCESSOR_DEFAULT_POLL_SECONDS = 15.0
+HANDOVER_MARKER_NAME = "handover-exit.json"
+HANDOVER_DEFAULT_TTL_SECONDS = 300.0
 TERMINAL_LINE_PREFIXES = frozenset("\u23bf\u23fa\u25cf\u203a>\u2502\u276f")
 
 
@@ -49,6 +51,69 @@ def get_coord_dir(main_checkout: Path) -> Path:
     if claude_coord.is_dir():
         return claude_coord
     return main_checkout / ".scratch" / "coord"
+
+
+def _resolve_coord_dir() -> Path:
+    try:
+        main_checkout = get_main_checkout()
+    except Exception:
+        main_checkout = Path.cwd()
+    return get_coord_dir(main_checkout)
+
+
+def handover_marker_path(coord_dir: Path | None = None) -> Path:
+    return (coord_dir or _resolve_coord_dir()) / HANDOVER_MARKER_NAME
+
+
+def _current_session_for_pane(caller_pane: str, coord_dir: Path | None = None) -> str:
+    session = extract_session_value(get_herdr_agent(caller_pane))
+    if session:
+        return session
+    seat_file = (coord_dir or _resolve_coord_dir()) / "seat.json"
+    if seat_file.is_file():
+        try:
+            data = json.loads(seat_file.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+        if isinstance(data, dict) and data.get("pane_id") == caller_pane:
+            return extract_session_value(data) or ""
+    return ""
+
+
+def write_handover_marker(
+    coord_dir: Path,
+    caller_pane: str,
+    *,
+    session_id: str | None = None,
+    reason: str = "handover",
+    handoff_mtime: float | None = None,
+    ttl: float = HANDOVER_DEFAULT_TTL_SECONDS,
+    now: float | None = None,
+) -> Path:
+    """Atomically write `<coord-dir>/handover-exit.json` intent marker for lead-loop."""
+    coord_dir.mkdir(parents=True, exist_ok=True)
+    now_epoch = time.time() if now is None else float(now)
+    payload: dict[str, object] = {
+        "version": 1,
+        "pane_id": caller_pane,
+        "session_id": session_id or "",
+        "reason": reason or "handover",
+        "requested_at": datetime.fromtimestamp(now_epoch, timezone.utc).isoformat(),
+        "requested_epoch": now_epoch,
+        "expires_epoch": now_epoch + max(10.0, float(ttl)),
+    }
+    if handoff_mtime is not None:
+        payload["handoff_mtime"] = float(handoff_mtime)
+    marker = handover_marker_path(coord_dir)
+    coordfile.write_atomic(marker, payload, prefix=".handover-exit-", ensure_ascii=True)
+    return marker
+
+
+def clear_handover_marker(coord_dir: Path | None = None) -> None:
+    try:
+        handover_marker_path(coord_dir).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def get_repo_paths(main_checkout: Path) -> list[Path]:
@@ -135,8 +200,10 @@ def cmd_check() -> int:
     main_checkout = get_main_checkout()
     coord_dir = get_coord_dir(main_checkout)
     seat_file = coord_dir / "seat.json"
+    caller_pane = (terminal.current_ref() or "").strip()
 
     # 1. If seat.json exists and pane is alive with matching agent_session -> taken
+    # (except when called by that very same pane+session after lead-loop pre-synced seat.json).
     if seat_file.is_file():
         try:
             seat_data = json.loads(seat_file.read_text(encoding="utf-8"))
@@ -154,6 +221,7 @@ def cmd_check() -> int:
                     recorded_session
                     and current_session
                     and recorded_session == current_session
+                    and not (caller_pane and recorded_pane == caller_pane)
                 ):
                     workspace_id = agent.get("workspace_id") or seat_data.get("workspace_id", "unknown")
                     name = agent.get("name") or "unnamed"
@@ -162,7 +230,6 @@ def cmd_check() -> int:
 
     # 2. Otherwise scan herdr agent list across all workspaces
     agents = get_herdr_agents()
-    caller_pane = (terminal.current_ref() or "").strip()
     repo_paths = get_repo_paths(main_checkout)
 
     possible_lines: list[str] = []
@@ -523,23 +590,146 @@ def run_successor_attempt(caller_pane: str) -> tuple[str | None, str | None]:
     return successor_pane, failure or "timeout"
 
 
-def run_in_place_successor(caller_pane: str) -> tuple[bool, str | None]:
+def run_in_place_successor(
+    caller_pane: str, *, reason: str = "successor"
+) -> tuple[bool, str | None]:
     timeout = positive_seconds_env(
         "LEAD_SUCCESSOR_TIMEOUT_SECONDS", SUCCESSOR_DEFAULT_TIMEOUT_SECONDS
     )
+    marked_dir: Path | None = None
+    try:
+        backend = terminal.backend(caller_pane)
+    except terminal.TerminalError:
+        backend = ""
+    if backend == "hc":
+        try:
+            cdir = _resolve_coord_dir()
+            if cdir.parent.parent.is_dir():
+                write_handover_marker(
+                    cdir,
+                    caller_pane,
+                    session_id=_current_session_for_pane(caller_pane, cdir),
+                    reason=reason,
+                    ttl=max(HANDOVER_DEFAULT_TTL_SECONDS, timeout + 60.0),
+                )
+                marked_dir = cdir
+        except Exception:
+            marked_dir = None
     try:
         status = terminal.wait_status(
             caller_pane, until=("idle", "done"), timeout=timeout
         )
     except terminal.TerminalError as err:
+        if marked_dir is not None:
+            clear_handover_marker(marked_dir)
         return False, str(err) or "wait failed"
     if status not in ("idle", "done"):
+        if marked_dir is not None:
+            clear_handover_marker(marked_dir)
         return False, "timeout"
     try:
         terminal.send(caller_pane, "/exit")
     except terminal.TerminalError as err:
+        if marked_dir is not None:
+            clear_handover_marker(marked_dir)
         return False, str(err) or "send exit"
     return True, None
+
+
+def cmd_handover(
+    reason: str = "handover",
+    *,
+    mark_only: bool = False,
+    clear: bool = False,
+    allow_missing_handoff: bool = False,
+    timeout: float | None = None,
+    ttl: float = HANDOVER_DEFAULT_TTL_SECONDS,
+) -> int:
+    coord_dir = _resolve_coord_dir()
+    if clear:
+        clear_handover_marker(coord_dir)
+        print("cleared: handover-exit")
+        return 0
+
+    caller_pane = (terminal.current_ref() or "").strip()
+    if not caller_pane:
+        print("missing: HERDR_PANE_ID")
+        return 1
+
+    try:
+        backend = terminal.backend(caller_pane)
+    except terminal.TerminalError:
+        backend = ""
+    if backend != "hc" or os.environ.get("ORCBOARD_LEAD_LOOP") != "1":
+        print("refused: in-place handover requires hc with ORCBOARD_LEAD_LOOP=1")
+        return 1
+
+    handoff_mtime: float | None = None
+    handoff_file = coord_dir / "HANDOFF.md"
+    if not allow_missing_handoff:
+        if not handoff_file.is_file():
+            print("failed: handover missing HANDOFF.md")
+            return 1
+        try:
+            content = handoff_file.read_text(encoding="utf-8").strip()
+            handoff_mtime = handoff_file.stat().st_mtime
+        except OSError as err:
+            print(f"failed: handover read HANDOFF.md: {err}")
+            return 1
+        if not content:
+            print("failed: handover empty HANDOFF.md")
+            return 1
+    elif handoff_file.is_file():
+        try:
+            handoff_mtime = handoff_file.stat().st_mtime
+        except OSError:
+            handoff_mtime = None
+
+    wait_timeout = (
+        float(timeout)
+        if timeout is not None and timeout > 0
+        else positive_seconds_env(
+            "LEAD_SUCCESSOR_TIMEOUT_SECONDS", SUCCESSOR_DEFAULT_TIMEOUT_SECONDS
+        )
+    )
+    eff_ttl = max(float(ttl), wait_timeout + 60.0) if not mark_only else float(ttl)
+    try:
+        marker = write_handover_marker(
+            coord_dir,
+            caller_pane,
+            session_id=_current_session_for_pane(caller_pane, coord_dir),
+            reason=reason,
+            handoff_mtime=handoff_mtime,
+            ttl=eff_ttl,
+        )
+    except Exception as exc:
+        print(f"failed: handover marker: {exc}")
+        return 1
+
+    if mark_only:
+        print(f"marked: {caller_pane} {marker}")
+        return 0
+
+    try:
+        status = terminal.wait_status(
+            caller_pane, until=("idle", "done"), timeout=wait_timeout
+        )
+    except terminal.TerminalError as err:
+        clear_handover_marker(coord_dir)
+        print(f"failed: handover {str(err) or 'wait failed'}")
+        return 1
+    if status not in ("idle", "done"):
+        clear_handover_marker(coord_dir)
+        print("failed: handover timeout")
+        return 1
+    try:
+        terminal.send(caller_pane, "/exit")
+    except terminal.TerminalError as err:
+        clear_handover_marker(coord_dir)
+        print(f"failed: handover {str(err) or 'send exit'}")
+        return 1
+    print(f"ok: handover {caller_pane}")
+    return 0
 
 
 def cmd_successor() -> int:
@@ -1058,6 +1248,33 @@ def main() -> int:
     sub.add_parser("claim", help="Claim the seat")
     sub.add_parser("mine", help="Verify seat ownership")
     sub.add_parser("successor", help="Start a successor lead and confirm takeover")
+    handover_parser = sub.add_parser(
+        "handover",
+        help="Write handover-exit intent marker and exit cleanly for hc lead-loop rotation",
+    )
+    handover_parser.add_argument("--reason", default="handover", help="Handover reason")
+    handover_parser.add_argument(
+        "--mark-only",
+        action="store_true",
+        help="Only write handover-exit.json marker without waiting or sending /exit",
+    )
+    handover_parser.add_argument(
+        "--clear",
+        action="store_true",
+        help="Remove existing handover-exit.json marker",
+    )
+    handover_parser.add_argument(
+        "--allow-missing-handoff",
+        action="store_true",
+        help="Allow marking handover even if HANDOFF.md is absent",
+    )
+    handover_parser.add_argument("--timeout", type=float, default=None, help="Wait timeout seconds")
+    handover_parser.add_argument(
+        "--ttl",
+        type=float,
+        default=HANDOVER_DEFAULT_TTL_SECONDS,
+        help="Handover marker TTL in seconds",
+    )
     sub.add_parser(
         "retire-leftovers",
         help="Retire settled old lead panes in the current workspace",
@@ -1078,6 +1295,15 @@ def main() -> int:
         return cmd_mine()
     elif args.command == "successor":
         return cmd_successor()
+    elif args.command == "handover":
+        return cmd_handover(
+            reason=args.reason,
+            mark_only=args.mark_only,
+            clear=args.clear,
+            allow_missing_handoff=args.allow_missing_handoff,
+            timeout=args.timeout,
+            ttl=args.ttl,
+        )
     elif args.command == "retire-leftovers":
         return cmd_retire_leftovers()
     elif args.command == "retire":

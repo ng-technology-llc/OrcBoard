@@ -127,3 +127,39 @@ class ScreenModuleTest(unittest.TestCase):
         self.assertIs(roles.find_trust_folder_dialog, self.screen.find_trust_folder_dialog)
 
         self.assertIs(watch.screen_fingerprint, self.screen.screen_fingerprint)
+
+
+class DomainScreenTokenTest(unittest.TestCase):
+    """domain/screen.py 的 token 用量解析与 320k 交接阈值判定（#248）。"""
+
+    def test_parse_token_count_and_context_ratio(self):
+        import domain.screen as ds
+
+        self.assertEqual(ds.HANDOVER_CONTEXT_TOKENS, 320_000)
+        self.assertEqual(ds.parse_token_count("331k"), 331_000)
+        self.assertEqual(ds.parse_token_count("319.9k"), 319_900)
+        self.assertEqual(ds.parse_token_count("1.2M"), 1_200_000)
+        self.assertEqual(ds.parse_token_count("320,000"), 320_000)
+        self.assertIsNone(ds.parse_token_count(True))
+        self.assertIsNone(ds.parse_token_count("-5k"))
+        self.assertIsNone(ds.parse_token_count("not-a-number"))
+
+        self.assertEqual(ds.parse_context_used_tokens("331k/1M"), 331_000)
+        self.assertEqual(ds.parse_context_used_tokens("320k/1M"), 320_000)
+        self.assertIsNone(ds.parse_context_used_tokens(None))
+
+    def test_parse_context_tokens_and_threshold(self):
+        import domain.screen as ds
+
+        screen = "\n".join([
+            "Opus 5.5 · effort high │ repo │ main",
+            "ctx █████░  33% · 331k/1M",
+        ])
+        self.assertEqual(ds.parse_context_used("claude", screen), "331k/1M")
+        self.assertEqual(ds.parse_context_tokens("claude", screen), 331_000)
+        self.assertTrue(ds.is_context_over_limit("320k/1M"))
+        self.assertTrue(ds.is_context_over_limit("331k/1M"))
+        self.assertFalse(ds.is_context_over_limit("319.9k/1M"))
+        self.assertTrue(ds.is_context_over_limit(None, transcript_tokens=325_000))
+        self.assertFalse(ds.is_context_over_limit("310k/1M", transcript_tokens=350_000))
+        self.assertFalse(ds.is_context_over_limit(None, transcript_tokens=None))

@@ -42,10 +42,11 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1346,7 +1347,7 @@ def lead(project):
             argv=[sys.executable, str(Path(__file__).resolve()), "lead-loop", "--", *args],
             kind="claude",
             env=lead_env,
-            labels={"orc.managed": "1", "orc.kind": "claude"},
+            labels={"orc.managed": "1", "orc.kind": "claude", "orc.lead_loop": "1"},
             title="lead",
         )
     else:
@@ -1427,10 +1428,82 @@ def lead(project):
 LEAD_LOOP_USAGE = "用法：orcboard lead-loop [-- <claude 参数>…]"
 LEAD_LOOP_WINDOW_SECONDS = 60.0
 LEAD_LOOP_MAX_FAST_EXITS = 3
+HANDOVER_MARKER_NAME = "handover-exit.json"
+HANDOVER_SEAT_GRACE_SECONDS = 120.0
+
+
+def _lead_loop_coord_dir():
+    cwd = Path.cwd()
+    mc = main_checkout_of(cwd) or cwd
+    return _coord_dir(mc)
+
+
+def _atomic_write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(data, ensure_ascii=True, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _read_active_handover_marker(coord_dir, pane, now_epoch=None):
+    marker_path = Path(coord_dir) / HANDOVER_MARKER_NAME
+    if not marker_path.is_file():
+        return None
+    try:
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    marker_pane = data.get("pane_id")
+    if pane and isinstance(marker_pane, str) and marker_pane and marker_pane != pane:
+        return None
+    expires = data.get("expires_epoch")
+    now_ts = time.time() if now_epoch is None else float(now_epoch)
+    if isinstance(expires, (int, float)) and not isinstance(expires, bool) and now_ts > float(expires):
+        return None
+    return data
+
+
+def _sync_seat_on_handover(coord_dir, pane, new_uid, old_uid, workspace_id=""):
+    seat_path = Path(coord_dir) / "seat.json"
+    existing = {}
+    if seat_path.is_file():
+        try:
+            loaded = json.loads(seat_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, ValueError):
+            existing = {}
+    now_ts = time.time()
+    now_dt = datetime.fromtimestamp(now_ts, timezone.utc)
+    until_dt = datetime.fromtimestamp(now_ts + HANDOVER_SEAT_GRACE_SECONDS, timezone.utc)
+    ws = workspace_id or existing.get("workspace_id") or ""
+    seat_data = {
+        "pane_id": pane or existing.get("pane_id") or "",
+        "workspace_id": ws,
+        "agent_session": new_uid,
+        "claimed_at": now_dt.isoformat(),
+        "previous_session": old_uid,
+        "handover_until": until_dt.isoformat(),
+    }
+    _atomic_write_json(seat_path, seat_data)
 
 
 def lead_loop(argv):
-    """hc 领队窗格的原地重启循环：写入 `orc.session_id` 标签并在 0 退出时换新会话重拉。"""
+    """hc 领队窗格的原地重启循环：仅在主动交接退出 0 时换新 `--session-id` + `/lead` 并同步 seat.json；无标记退出按 #244 恢复并保留 60 秒 3 次熔断。"""
     if argv[:1] in (["-h"], ["--help"]):
         print(LEAD_LOOP_USAGE)
         return 0
@@ -1442,36 +1515,89 @@ def lead_loop(argv):
     from orc.base import terminal
 
     pane = (terminal.current_ref() or "").strip()
+    place = (terminal.current_place() or "").strip()
+    coord_dir = _lead_loop_coord_dir()
+    loop_state_path = coord_dir / "lead-loop.json"
+    my_pid = os.getpid()
     zero_exits = []
-    round_no = 0
-    while True:
-        round_no += 1
-        uid = str(uuid.uuid4())
-        if pane:
+    uid = str(uuid.uuid4())
+    mode = "new"  # "new" | "handover" | "resume"
+    try:
+        while True:
+            if pane:
+                labels = {"orc.session_id": uid}
+                if mode in ("new", "handover"):
+                    labels["orc.lead_loop"] = "1"
+                try:
+                    terminal.set_labels(pane, labels)
+                except terminal.TerminalError as err:
+                    if err.kind != "unsupported":
+                        print(f"lead-loop: 设置 orc.session_id 失败：{err}", file=sys.stderr)
+                try:
+                    _atomic_write_json(
+                        loop_state_path,
+                        {"pane_id": pane, "pid": my_pid, "session_id": uid, "managed": True},
+                    )
+                except OSError:
+                    pass
+            if mode == "resume":
+                cmd = ["claude", "--resume", uid, *claude_args]
+            elif mode == "handover":
+                cmd = ["claude", "--session-id", uid, *claude_args, "/lead"]
+            else:
+                cmd = ["claude", "--session-id", uid, *claude_args]
             try:
-                terminal.set_labels(pane, {"orc.session_id": uid})
-            except terminal.TerminalError as err:
-                if err.kind != "unsupported":
-                    print(f"lead-loop: 设置 orc.session_id 失败：{err}", file=sys.stderr)
-        cmd = ["claude", "--session-id", uid, *claude_args]
-        if round_no > 1:
-            cmd.append("/lead")
+                proc = subprocess.run(cmd)
+            except OSError as exc:
+                print(f"lead-loop: 启动 claude 失败：{exc}", file=sys.stderr)
+                return 127 if isinstance(exc, FileNotFoundError) else 1
+
+            marker_path = coord_dir / HANDOVER_MARKER_NAME
+            marker = _read_active_handover_marker(coord_dir, pane)
+            if proc.returncode != 0:
+                try:
+                    marker_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                print(f"lead-loop: claude 退出码 {proc.returncode}，停止重启。", file=sys.stderr)
+                return proc.returncode
+
+            if marker is not None:
+                try:
+                    marker_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                old_uid = uid
+                uid = str(uuid.uuid4())
+                if pane:
+                    try:
+                        _sync_seat_on_handover(coord_dir, pane, uid, old_uid, workspace_id=place)
+                    except OSError as err:
+                        print(f"lead-loop: 更新 seat.json 失败：{err}", file=sys.stderr)
+                zero_exits.clear()
+                mode = "handover"
+                continue
+
+            if marker_path.exists():
+                try:
+                    marker_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            now = time.monotonic()
+            zero_exits = [ts for ts in zero_exits if now - ts <= LEAD_LOOP_WINDOW_SECONDS]
+            zero_exits.append(now)
+            if len(zero_exits) >= LEAD_LOOP_MAX_FAST_EXITS:
+                print("lead-loop: 60 秒内连续退出 0 达 3 次，触发熔断停止重启。", file=sys.stderr)
+                return 1
+            mode = "resume"
+    finally:
         try:
-            proc = subprocess.run(cmd)
-        except OSError as exc:
-            print(f"lead-loop: 启动 claude 失败：{exc}", file=sys.stderr)
-            return 127 if isinstance(exc, FileNotFoundError) else 1
-
-        if proc.returncode != 0:
-            print(f"lead-loop: claude 退出码 {proc.returncode}，停止重启。", file=sys.stderr)
-            return proc.returncode
-
-        now = time.monotonic()
-        zero_exits = [ts for ts in zero_exits if now - ts <= LEAD_LOOP_WINDOW_SECONDS]
-        zero_exits.append(now)
-        if len(zero_exits) >= LEAD_LOOP_MAX_FAST_EXITS:
-            print("lead-loop: 60 秒内连续退出 0 达 3 次，触发熔断停止重启。", file=sys.stderr)
-            return 1
+            if loop_state_path.is_file():
+                current = json.loads(loop_state_path.read_text(encoding="utf-8"))
+                if isinstance(current, dict) and current.get("pid") == my_pid:
+                    loop_state_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 UI_BUILD_USAGE = "用法：orcboard ui-build [--dir <目录>]"

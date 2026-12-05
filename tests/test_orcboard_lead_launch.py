@@ -278,7 +278,7 @@ class HcLeadLaunchTest(LeadLaunchCase):
         self.assertIn("/lead", text)
         self.assertEqual(fhc.received(self.hc, rec["tid"]), [])
 
-    def test_hc_lead_loop_rotates_session_id_refreshes_seat_and_trips_breaker(self):
+    def test_hc_lead_loop_rotates_on_handover_resumes_on_crash_and_trips_breaker(self):
         tid = fhc.add_terminal(
             self.hc,
             str(self.main),
@@ -290,19 +290,27 @@ class HcLeadLaunchTest(LeadLaunchCase):
         )
         log_file = self.root / "claude-runs.jsonl"
         seat_script = Path(__file__).resolve().parent.parent / "skills" / "lead" / "scripts" / "seat.py"
+        coord_dir = self.main / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        (coord_dir / "HANDOFF.md").write_text("正在想：收尾\n下一步：继续\n", encoding="utf-8")
         fake_claude = f"""
 import json, os, subprocess, sys
 from pathlib import Path
 
 log = Path({str(log_file)!r})
 args = sys.argv[1:]
-sid = args[args.index("--session-id") + 1]
+sid = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1]
 with open(os.environ["ORCBOARD_FAKE_HC_STATE"], encoding="utf-8") as fh_state:
     labels = json.load(fh_state)["machines"][""]["terminals"][os.environ["HC_TERMINAL_ID"]]["labels"]
 count = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
-log.open("a", encoding="utf-8").write(json.dumps({{"args": args, "sid": sid, "label_sid": labels.get("orc.session_id")}}) + "\\n")
+log.open("a", encoding="utf-8").write(json.dumps({{
+    "args": args,
+    "sid": sid,
+    "label_sid": labels.get("orc.session_id"),
+    "lead_loop_label": labels.get("orc.lead_loop"),
+}}) + "\\n")
 
-# 第 1、2 轮模拟会话运行 /lead（check -> claim）刷新 seat.json。
+# 第 1、2 轮模拟会话运行 /lead（check -> claim）；第 1 轮在交接模式下写 handover-exit.json。
 check_res = subprocess.run([sys.executable, {str(seat_script)!r}, "check"], cwd={str(self.main)!r}, capture_output=True, text=True)
 if check_res.returncode != 0:
     sys.stderr.write("expected free check on round: " + check_res.stdout + check_res.stderr)
@@ -312,7 +320,14 @@ if claim_res.returncode != 0:
     sys.stderr.write("claim failed: " + claim_res.stdout + claim_res.stderr)
     sys.exit(12)
 if os.environ.get("TEST_NONZERO") == "1":
+    if os.environ.get("TEST_STALE_MARKER") == "1":
+        subprocess.run([sys.executable, {str(seat_script)!r}, "handover", "--mark-only"], cwd={str(self.main)!r}, check=True)
     sys.exit(3)
+if count == 0 and os.environ.get("TEST_HANDOVER_FIRST") == "1":
+    hand = subprocess.run([sys.executable, {str(seat_script)!r}, "handover", "--mark-only", "--reason", "context_limit"], cwd={str(self.main)!r}, capture_output=True, text=True)
+    if hand.returncode != 0:
+        sys.stderr.write("handover mark failed: " + hand.stdout + hand.stderr)
+        sys.exit(13)
 sys.exit(0)
 """
         claude_dir = self._install_fake_claude(fake_claude)
@@ -321,32 +336,48 @@ sys.exit(0)
             "HC_TERMINAL_ID": tid,
             "ORCBOARD_LEAD_LOOP": "1",
         }
-        # 连退 3 次 0（<60s）后熔断停止，并每次刷新 seat.json。
-        res = run.orcboard("lead-loop", "--", "--model", "test-model", cwd=self.main, env=loop_env, path_first=[claude_dir])
+
+        # 1) 第 1 轮主动写 handover-exit.json 退出 0 -> 跳过 --resume、换全新 --session-id 并附 /lead，同时同步 seat.json；
+        # 随后无交接标记连退 3 次 0（<60s）走 --resume 并触发熔断停止。
+        res = run.orcboard(
+            "lead-loop", "--", "--model", "test-model",
+            cwd=self.main, env={**loop_env, "TEST_HANDOVER_FIRST": "1"}, path_first=[claude_dir],
+        )
         self.assertEqual(res.code, 1, res.out + res.err)
         self.assertIn("熔断", res.err)
         entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(len(entries), 3)
+        self.assertEqual(len(entries), 4)
+        # Round 0: initial --session-id <uid1>
         self.assertEqual(entries[0]["args"][:4], ["--session-id", entries[0]["sid"], "--model", "test-model"])
         self.assertNotIn("/lead", entries[0]["args"])
+        # Round 1: handover exit -> brand-new --session-id <uid2> + /lead (skipped --resume)
+        self.assertIn("--session-id", entries[1]["args"])
+        self.assertNotIn("--resume", entries[1]["args"])
         self.assertEqual(entries[1]["args"][-1], "/lead")
-        self.assertEqual(entries[2]["args"][-1], "/lead")
-        self.assertEqual(len({e["sid"] for e in entries}), 3)
+        self.assertNotEqual(entries[1]["sid"], entries[0]["sid"])
+        # Rounds 2 & 3: unexpected exit 0 without handover marker -> --resume <uid2> without /lead until breaker
+        self.assertEqual(entries[2]["args"][:2], ["--resume", entries[1]["sid"]])
+        self.assertNotIn("/lead", entries[2]["args"])
+        self.assertEqual(entries[3]["args"][:2], ["--resume", entries[1]["sid"]])
+        self.assertNotIn("/lead", entries[3]["args"])
         for entry in entries:
             self.assertEqual(entry["label_sid"], entry["sid"])
-        seat_data = json.loads((self.main / ".scratch" / "coord" / "seat.json").read_text(encoding="utf-8"))
+            self.assertEqual(entry["lead_loop_label"], "1")
+        self.assertFalse((coord_dir / "handover-exit.json").exists())
+        seat_data = json.loads((coord_dir / "seat.json").read_text(encoding="utf-8"))
         self.assertEqual(seat_data["pane_id"], tid)
         self.assertEqual(seat_data["agent_session"], entries[-1]["sid"])
 
-        # 非零退出码立即停，不再重启。
+        # 2) 非零退出码立即停，不重启，并清理残留交接标记。
         log_file.unlink()
         nz = run.orcboard(
             "lead-loop", "--", "--model", "test-model",
-            cwd=self.main, env={**loop_env, "TEST_NONZERO": "1"}, path_first=[claude_dir],
+            cwd=self.main, env={**loop_env, "TEST_NONZERO": "1", "TEST_STALE_MARKER": "1"}, path_first=[claude_dir],
         )
         self.assertEqual(nz.code, 3, nz.out + nz.err)
         entries_nz = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(entries_nz), 1)
+        self.assertFalse((coord_dir / "handover-exit.json").exists())
 
 
 class CrossBackendLeadLaunchTest(LeadLaunchCase):

@@ -340,6 +340,12 @@ class PollLoop(threading.Thread):
         lead_wake = getattr(self, "lead_wake", None)
         if lead_wake is not None and hasattr(lead_wake, "wake"):
             lead_wake.wake()
+        handover_cb = getattr(self, "_on_handover_check", None)
+        if callable(handover_cb):
+            try:
+                handover_cb(now=now)
+            except Exception:
+                LOG.exception("on_handover_check callback failed")
 
 
     def _keep_poll_reads(self, found):

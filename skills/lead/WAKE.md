@@ -45,11 +45,12 @@ Handle each printed line in order:
   - When `ORCBOARD_LEAD_LOOP=1` (in-place `lead-loop` session under hc): update
     `HANDOFF.md` (`正在想：` and `下一步：`), stop `watch.py`, record the restart
     in `decisions.md`, launch `python3 <skill-dir>/scripts/seat.py successor` in
-    the background with Claude Code's `run_in_background` (`cmd_successor` waits
-    until this pane reaches `idle`/`done`, sends `"/exit"`, and prints
-    `ok: in-place <pane>`), then finish this turn. When `lead-loop` restarts
-    `/lead` in place, step 1 runs `seat.py check` -> `seat.py claim`
-    to refresh `seat.json`.
+    the background with Claude Code's `run_in_background` (`cmd_successor` writes
+    `<coord-dir>/handover-exit.json`, waits until this pane reaches
+    `idle`/`done`, sends `"/exit"`, and prints `ok: in-place <pane>`), then
+    finish this turn. When `lead-loop` restarts `/lead` in place with a fresh
+    `orc.session_id` and synced `seat.json`, step 1 runs `seat.py check` ->
+    `seat.py claim` cleanly.
   - When `ORCBOARD_LEAD_LOOP` is not set (cross-tab succession): run
     `python3 <skill-dir>/scripts/seat.py successor` in the background with
     Claude Code's `run_in_background`; the script opens a new tab and sends
@@ -112,6 +113,16 @@ no line of its own. Handle each message once: check first, and if this wake or
 an earlier one already restarted the watchdog, do not restart it again or start
 a second copy. Then reply with one line giving the result, for example 「已重启看守。」,
 「看守在运行，无需处理。」, or 「看守在运行，接力由它拉起。」.
+
+### Proactive context handover (`【看板自动消息】上下文交接`)
+
+When woken by `【看板自动消息】上下文交接（context_limit | batch_done | manual）` (triggered proactively when an `hc` `orcboard lead-loop` session reaches `>= 320,000` context tokens with `>= 30` minutes of continuous idle, when a full batch of issues finishes cleanly, or via manual handover):
+
+1. Refresh ONLY the `正在想：` and `下一步：` lines in `<coord-dir>/HANDOFF.md` to summarize current state and what runs next (first appending legacy content to `HANDOFF-archive.md` once if needed).
+2. Stop any running background `watch.py` task if active and record the handover reason in `decisions.md`.
+3. Under `ORCBOARD_LEAD_LOOP=1` (`hc`), run `python3 <skill-dir>/scripts/seat.py handover --reason <reason> --mark-only` (writes `<coord-dir>/handover-exit.json`), then finish this turn cleanly without starting new work so the pane reaches `idle`/`done` and the board/base delivers `"/exit"`. (Or launch `seat.py handover --reason <reason>` in the background via `run_in_background`.)
+4. `orcboard lead-loop` checks `<coord-dir>/handover-exit.json` on exit code `0`: only with an active handover marker and exit `0` does it skip `--resume`, assign a fresh `--session-id`, update `orc.session_id` and `seat.json`, and launch `/lead` cleanly. Unexpected crashes without a handover marker keep `--resume` recovery and the 3-exits-in-60s circuit breaker.
+5. **Dual-world redline (`herdr` vs `hc`)**: legacy `herdr` TUI panes (`ORCBOARD_LEAD_LOOP` unset) do not support `seat.py handover`; never send `/exit` or close the pane directly—use cross-tab `seat.py successor` (`TAKEOVER`) only.
 
 ## 2. Ticket gate and plan review
 

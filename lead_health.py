@@ -36,10 +36,33 @@ def panes_of(agents):
     return {a["pane_id"]: session_of(a) for a in agents or () if isinstance(a, dict) and a.get("pane_id")}
 
 
-def read_seat(path):
-    """Read seat.json. Returns ({"pane", "session", "claimed_at"}, None), or (None, reason) when it cannot be used."""
+def read_handover_marker(path):
+    """Read handover-exit.json if present and valid; return dict or None."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    pane = data.get("pane_id")
+    if not isinstance(pane, str) or not pane:
+        return None
+    expires = data.get("expires_epoch")
+    requested = data.get("requested_epoch")
+    return {
+        "pane_id": pane,
+        "session_id": data.get("session_id") if isinstance(data.get("session_id"), str) else None,
+        "reason": data.get("reason") if isinstance(data.get("reason"), str) else None,
+        "requested_epoch": float(requested) if isinstance(requested, (int, float)) and not isinstance(requested, bool) else _epoch(data.get("requested_at")),
+        "expires_epoch": float(expires) if isinstance(expires, (int, float)) and not isinstance(expires, bool) else None,
+    }
+
+
+def read_seat(path):
+    """Read seat.json. Returns ({"pane", "session", "claimed_at", ...}, None), or (None, reason) when it cannot be used."""
+    seat_path = Path(path)
+    try:
+        data = json.loads(seat_path.read_text(encoding="utf-8"))
     except OSError:
         return None, "读取失败"
     except ValueError:
@@ -50,11 +73,21 @@ def read_seat(path):
     if not isinstance(pane, str) or not pane:
         return None, "没有 pane_id"
     claimed = data.get("claimed_at")
-    return {
+    out = {
         "pane": pane,
         "session": session_of(data),
         "claimed_at": claimed if isinstance(claimed, str) else None,
-    }, None
+    }
+    prev = data.get("previous_session")
+    if isinstance(prev, str) and prev:
+        out["previous_session"] = prev
+    until = _epoch(data.get("handover_until"))
+    if until is not None:
+        out["handover_until"] = until
+    marker = read_handover_marker(seat_path.with_name("handover-exit.json"))
+    if marker is not None and marker["pane_id"] == pane:
+        out["handover_marker"] = marker
+    return out, None
 
 
 ISSUE_REF = re.compile(r"#(\d+)(?!\d)")
@@ -72,7 +105,36 @@ def read_handoff(path):
     return {"mtime": mtime, "issues": sorted({int(n) for n in ISSUE_REF.findall(text)})}, None
 
 
-def seat_state(seat, panes):
+HANDOVER_TRANSITION_GRACE_SECONDS = 180.0
+
+
+def _in_inplace_handover(seat, pane, current=None, *, now=None):
+    """Whether `seat` is inside an active in-place lead-loop handover window on the same pane (#248)."""
+    if not isinstance(seat, dict) or not pane or seat.get("pane") != pane:
+        return False
+    marker = seat.get("handover_marker")
+    if isinstance(marker, dict) and marker.get("pane_id") == pane:
+        expires = marker.get("expires_epoch")
+        if expires is None or now is None or float(now) <= float(expires):
+            msid = marker.get("session_id")
+            if not msid or current is None or msid in (seat.get("session"), current):
+                return True
+    prev = seat.get("previous_session")
+    if isinstance(prev, str) and prev:
+        until = _epoch(seat.get("handover_until"))
+        claimed_at = _epoch(seat.get("claimed_at"))
+        within_window = False
+        if until is not None:
+            within_window = True if now is None else float(now) <= until
+        elif claimed_at is not None and now is not None:
+            delta = float(now) - claimed_at
+            within_window = -5.0 <= delta <= HANDOVER_TRANSITION_GRACE_SECONDS
+        if within_window and (current is None or prev == current):
+            return True
+    return False
+
+
+def seat_state(seat, panes, *, now=None):
     """The seat's state against the live panes: ok, gone (pane no longer there), taken (another session runs on it),
     missing, unreadable, or unknown (no session to compare)."""
     if seat is None:
@@ -87,7 +149,11 @@ def seat_state(seat, panes):
     current = panes[pane]
     if not current or not seat.get("session"):
         return "unknown"
-    return "ok" if current == seat["session"] else "taken"
+    if current == seat["session"]:
+        return "ok"
+    if _in_inplace_handover(seat, pane, current, now=now):
+        return "ok"
+    return "taken"
 
 
 # Why a relay woke the lead, in words for the lead (#626), by the reason of the last item of stage_times.wakes.
@@ -190,6 +256,8 @@ def _is_handover(seat, seat_s, questions_s, requests_s, now, relay_times, handof
     """
     if seat_s == "taken":
         return True
+    if _in_inplace_handover(seat, (seat or {}).get("pane"), None, now=now):
+        return True
     if questions_s == "previous" or requests_s == "previous":
         return True
     claimed_at = _epoch((seat or {}).get("claimed_at"))
@@ -244,7 +312,7 @@ def health(*, seat, panes, handoff, now, watchdog, relays_stopped, questions, re
     problems = []
     has_live_work = bool((watchdog or {}).get("has_live_work"))
 
-    seat_s = seat_state(seat, panes or {})
+    seat_s = seat_state(seat, panes or {}, now=now)
     if seat_s in SEAT_PROBLEMS:
         problems.append(SEAT_PROBLEMS[seat_s])
     elif seat_s == "unreadable":

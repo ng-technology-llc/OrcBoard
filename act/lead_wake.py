@@ -120,6 +120,8 @@ def send_lead_wake(
     if getattr(readonly, "ENABLED", False):
         raise TerminalError("只读实例不发送领队唤醒", kind="readonly")
     ts = float(time.time() if now is None else now)
+    if not force and project and is_handover_suppressed(str(project), now=ts):
+        return None
     if dedup_key and not force:
         if was_woken(dedup_key, within_seconds=within_seconds, now=ts):
             return None
@@ -1202,6 +1204,9 @@ class LeadWakeRunner(threading.Thread):
         now: float,
     ) -> str:
         """Send wake and return `'sent'`, `'deduped'`, or `'failed'`."""
+        if project_key and is_handover_suppressed(project_key, now=now):
+            LOG.info("lead-wake: %s 正在交接中，跳过 %s 唤醒投递", project_key, kind)
+            return "failed"
         if not lead_pane:
             LOG.info("lead-wake: %s 没有在线领队窗格，暂缓发送 %s", project_key, kind)
             return "failed"

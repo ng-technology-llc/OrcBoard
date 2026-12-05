@@ -36,8 +36,39 @@ KEPT_INPUTS = 64
 PENDING_TAIL_BYTES = 1024 * 1024
 
 
+def _record_epoch(value):
+    """Parse an ISO-8601 timestamp string or numeric epoch into float seconds, or None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _int_or_zero(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return max(0, int(value))
+
+
 def _is_assistant(record):
     return isinstance(record, dict) and record.get("type") == "assistant"
+
+
+def read_token_usage(path, kind="claude"):
+    """One-shot read of latest transcript context token usage dict, or None."""
+    return Reader().token_usage(path, kind)
+
+
+def read_idle_duration(path, kind="claude", now=None):
+    """One-shot read of continuous idle seconds since last output ended, or None."""
+    return Reader().idle_duration(path, kind, now=now)
 
 
 def pending_tool(path, kind="claude"):
@@ -232,6 +263,48 @@ class Reader:
         with self._lock:
             return self._read(path, kind)
 
+    def token_usage(self, path, kind="claude"):
+        """Latest token usage parsed from the transcript, or None if unavailable."""
+        if path is None:
+            return None
+        with self._lock:
+            self._read(path, kind)
+            entry = self._files.get(str(path))
+            usage = (entry or {}).get("usage")
+            return dict(usage) if isinstance(usage, dict) else None
+
+    def idle_info(self, path, kind="claude", now=None):
+        """Detailed idle status since last assistant output ended: {'idle_seconds', 'last_ended_at', 'working'}."""
+        if path is None:
+            return None
+        with self._lock:
+            self._read(path, kind)
+            entry = self._files.get(str(path))
+            if entry is None:
+                return None
+            now_ts = time.time() if now is None else float(now)
+            prog = entry.get("progress")
+            if prog is not None and (prog.pending or prog.open_tasks):
+                return {"idle_seconds": 0.0, "last_ended_at": entry.get("last_output_ended_at"), "working": True}
+            if entry.get("turn_open"):
+                return {"idle_seconds": 0.0, "last_ended_at": entry.get("last_output_ended_at"), "working": True}
+            candidates = [t for t in (prog.ended_at if prog is not None else None, entry.get("last_output_ended_at")) if t is not None]
+            ended_at = max(candidates) if candidates else None
+            if prog is not None and prog.turn_at is not None and ended_at is not None and prog.turn_at > ended_at:
+                return {"idle_seconds": 0.0, "last_ended_at": ended_at, "working": True}
+            if ended_at is None:
+                return {"idle_seconds": None, "last_ended_at": None, "working": False}
+            return {
+                "idle_seconds": max(0.0, now_ts - ended_at),
+                "last_ended_at": ended_at,
+                "working": False,
+            }
+
+    def idle_duration(self, path, kind="claude", now=None):
+        """Continuous idle seconds since last output ended, 0.0 if currently working, or None if unknown."""
+        info = self.idle_info(path, kind, now=now)
+        return None if info is None else info.get("idle_seconds")
+
     def turn_at(self, path, kind, length):
         """(chat_turn, chat_via) opened by the last input (an Owner message or an event) that ends within the first
         `length` bytes of the transcript, read up to its last whole line: the turn and via the lead's messages written
@@ -281,6 +354,9 @@ class Reader:
                 "inputs_cut": False,
                 "size": 0,
                 "progress": Progress() if kind in PROGRESS_PARSERS else None,
+                "usage": None,
+                "last_output_ended_at": None,
+                "turn_open": False,
             },
         )
         try:
@@ -299,6 +375,9 @@ class Reader:
                     inputs=[],
                     inputs_cut=False,
                     progress=Progress() if kind in PROGRESS_PARSERS else None,
+                    usage=None,
+                    last_output_ended_at=None,
+                    turn_open=False,
                 )
             entry["size"] = size
             with open(path, "rb") as f:
@@ -333,10 +412,103 @@ class Reader:
                 entry["progress"].feed(d, kind)
             except Exception:
                 pass
+        if isinstance(d, dict):
+            try:
+                self._apply_usage_and_idle(entry, d, kind)
+            except Exception:
+                pass
         try:
             self._apply_record(entry, parse, d, line_end)
         except Exception:
             return
+
+    @staticmethod
+    def _apply_usage_and_idle(entry, d, kind):
+        """Extract latest context token usage and assistant output-ended timestamps from a transcript record."""
+        if d.get("isSidechain") is True:
+            return
+        at = _record_epoch(d.get("timestamp"))
+        rtype = d.get("type")
+
+        if rtype == "system" and d.get("subtype") == "compact_boundary":
+            entry["usage"] = {
+                "context_tokens": 0,
+                "input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 0,
+                "at": at,
+            }
+            return
+
+        if kind == "claude" and rtype == "assistant":
+            msg = d.get("message")
+            if isinstance(msg, dict):
+                usage = msg.get("usage")
+                if isinstance(usage, dict):
+                    inp = _int_or_zero(usage.get("input_tokens"))
+                    cc = _int_or_zero(usage.get("cache_creation_input_tokens"))
+                    cr = _int_or_zero(usage.get("cache_read_input_tokens"))
+                    out = _int_or_zero(usage.get("output_tokens"))
+                    total = inp + cc + cr + out
+                    if total == 0 and isinstance(usage.get("total_tokens"), (int, float)):
+                        total = _int_or_zero(usage.get("total_tokens"))
+                    if total > 0:
+                        entry["usage"] = {
+                            "context_tokens": total,
+                            "input_tokens": inp,
+                            "cache_creation_input_tokens": cc,
+                            "cache_read_input_tokens": cr,
+                            "output_tokens": out,
+                            "at": at,
+                        }
+                content = msg.get("content")
+                has_tool_use = isinstance(content, list) and any(
+                    isinstance(b, dict) and b.get("type") == "tool_use" for b in content
+                )
+                stop_reason = msg.get("stop_reason")
+                if has_tool_use or stop_reason == "tool_use":
+                    entry["turn_open"] = True
+                elif stop_reason == "end_turn" or (isinstance(content, list) and _texts(content)):
+                    entry["turn_open"] = False
+                    if at is not None:
+                        entry["last_output_ended_at"] = at
+            return
+
+        if kind == "claude" and rtype == "system" and d.get("subtype") == "turn_duration":
+            entry["turn_open"] = False
+            if at is not None:
+                entry["last_output_ended_at"] = at
+            return
+
+        if kind == "claude" and rtype == "user" and not d.get("isMeta"):
+            content = (d.get("message") or {}).get("content") if isinstance(d.get("message"), dict) else None
+            has_tool_result = isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+            )
+            if not has_tool_result:
+                entry["turn_open"] = True
+            return
+
+        if kind == "codex" and rtype == "event_msg":
+            payload = d.get("payload")
+            if isinstance(payload, dict) and payload.get("type") == "token_count":
+                info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+                last = info.get("last_token_usage") or info.get("total_token_usage")
+                if isinstance(last, dict):
+                    inp = _int_or_zero(last.get("input_tokens"))
+                    cr = _int_or_zero(last.get("cached_input_tokens") or last.get("cache_read_input_tokens"))
+                    out = _int_or_zero(last.get("output_tokens"))
+                    total = _int_or_zero(last.get("total_tokens")) or (inp + cr + out)
+                    if total > 0:
+                        entry["usage"] = {
+                            "context_tokens": total,
+                            "input_tokens": inp,
+                            "cache_creation_input_tokens": 0,
+                            "cache_read_input_tokens": cr,
+                            "output_tokens": out,
+                            "at": at,
+                        }
 
     def _apply_record(self, entry, parse, d, line_end=None):
         """Apply parsed messages and commands from one decoded transcript record ending at `line_end` in the file."""
