@@ -12,6 +12,9 @@
     orcboard run        run in the foreground (Ctrl+C stops)
     orcboard lead <project>   open a new tab in that Herdr workspace and start its lead:
                                  Claude Code with the lead skill's model and effort, then /lead
+    orcboard lead-loop [-- <claude 参数>…]
+                               in-place supervisor loop for hc lead sessions: assigns orc.session_id
+                               via terminal.set_labels and restarts claude with /lead on clean exits
     orcboard autostart on|off [--adopt]  start the server by itself and restart it if it dies
                                  (autostart naming another checkout is left alone; --adopt takes it over):
                                  macOS: a launchd agent, started at login
@@ -41,6 +44,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -1242,6 +1246,16 @@ def lead(project):
         return 1
 
     new_workspace = not terms
+    if terms:
+        agents = [t for t in terms if t.kind is not None]
+        current = next((t for t in agents if is_lead_name(t.name)), None)
+        probe_ref = current.ref if current else terms[0].ref
+        is_hc = terminal.backend(probe_ref) == "hc"
+    else:
+        agents = []
+        current = None
+        is_hc = terminal.backend(terminal.Place(project=project, create=True)) == "hc"
+
     if new_workspace:
         repo = Path.home() / "project" / project
         if not repo.is_dir():
@@ -1272,8 +1286,6 @@ def lead(project):
         name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-"))[:32]
         prompt = "/lead"
     else:
-        agents = [t for t in terms if t.kind is not None]
-        current = next((t for t in agents if is_lead_name(t.name)), None)
         panes = [{"pane_id": t.ref, "cwd": t.pane_cwd} for t in terms if t.pane_cwd]
         ws_stub = {"label": label}
         checkouts, pane_checkouts = _workspace_checkouts(ws_stub, panes)
@@ -1291,9 +1303,10 @@ def lead(project):
         if current:
             used = {t.name for t in agents}
             stamp = int(time.time())
-            while f"next-lead-{stamp}"[:32] in used:
+            next_prefix = "lead-next-" if is_hc else "next-lead-"
+            while f"{next_prefix}{stamp}"[:32] in used:
                 stamp += 1
-            name = f"next-lead-{stamp}"[:32]
+            name = f"{next_prefix}{stamp}"[:32]
             prompt = f"/lead succeed {current.ref}"
         else:
             name = ("lead-" + re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-"))[:32]
@@ -1314,15 +1327,32 @@ def lead(project):
             return 1
         env[key] = value
 
-    try:
-        info = terminal.launch(terminal.LaunchSpec(
+    args = lead_args()
+    if is_hc:
+        lead_env = dict(env)
+        lead_env["ORCBOARD_LEAD_LOOP"] = "1"
+        launch_spec = terminal.LaunchSpec(
+            name=name,
+            place=terminal.Place(project=place_project, create=new_workspace),
+            cwd=Path(cwd),
+            argv=[sys.executable, str(Path(__file__).resolve()), "lead-loop", "--", *args],
+            kind="claude",
+            env=lead_env,
+            labels={"orc.managed": "1", "orc.kind": "claude"},
+            title="lead",
+        )
+    else:
+        launch_spec = terminal.LaunchSpec(
             name=name,
             place=terminal.Place(project=place_project, create=new_workspace),
             cwd=Path(cwd),
             argv=None,
             env=env,
             title="lead",
-        ))
+        )
+
+    try:
+        info = terminal.launch(launch_spec)
     except terminal.TerminalError as err:
         print(f"开窗口失败：{_redact_path_value(str(err).strip(), guard)[:300]}")
         return 1
@@ -1331,11 +1361,37 @@ def lead(project):
     ws_label = info.project or label
     if new_workspace:
         print(f"新建了 workspace {ws_label}")
-    args = lead_args()
     if new_workspace:
         print(f"正在用 {_lead_args_label(args)} 启动 Claude Code…")
     else:
         print(f"在 {ws_label} 新开了 tab（{pane}），正在用 {_lead_args_label(args)} 启动 Claude Code…")
+
+    if is_hc:
+        try:
+            term_status = terminal.wait_status(
+                pane,
+                until=("idle", "done", "blocked"),
+                timeout=90,
+            )
+        except terminal.TerminalError as err:
+            print(
+                f"等 Claude Code 就绪失败（窗格 {pane} 已保留，就绪后手动发 {prompt}）："
+                f"{_redact_path_value(str(err).strip(), guard)[:300]}"
+            )
+            return 1
+        if term_status == "blocked":
+            print(f"新领队在 {ws_label}（{pane}）停在交互确认，窗格已保留：处理完后在那里输入 {prompt}。")
+            return 1
+        if term_status is None:
+            print(f"等待 {ws_label} 的领队（{pane}）就绪超时，窗格已保留：就绪后在那里输入 {prompt}。")
+            return 1
+        try:
+            terminal.send(pane, prompt)
+        except terminal.TerminalError as err:
+            print(f"发 {prompt} 失败：{_redact_path_value(str(err).strip(), guard)[:300]}")
+            return 1
+        print(f"已启动 {name}（{pane}），并发送了 {prompt}。切到 {ws_label} 的 lead 就能跟它对话。")
+        return 0
 
     try:
         terminal.start_agent(pane, name=name, kind="claude", argv=args, timeout=90)
@@ -1358,6 +1414,56 @@ def lead(project):
 
     print(f"已启动 {name}，并发送了 {prompt}。在 Herdr 里切到 {ws_label} 的 lead tab 就能跟它对话。")
     return 0
+
+
+LEAD_LOOP_USAGE = "用法：orcboard lead-loop [-- <claude 参数>…]"
+LEAD_LOOP_WINDOW_SECONDS = 60.0
+LEAD_LOOP_MAX_FAST_EXITS = 3
+
+
+def lead_loop(argv):
+    """hc 领队窗格的原地重启循环：写入 `orc.session_id` 标签并在 0 退出时换新会话重拉。"""
+    if argv[:1] in (["-h"], ["--help"]):
+        print(LEAD_LOOP_USAGE)
+        return 0
+    claude_args = list(argv[1:] if argv[:1] == ["--"] else argv)
+
+    here = str(HERE)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from orc.base import terminal
+
+    pane = (terminal.current_ref() or "").strip()
+    zero_exits = []
+    round_no = 0
+    while True:
+        round_no += 1
+        uid = str(uuid.uuid4())
+        if pane:
+            try:
+                terminal.set_labels(pane, {"orc.session_id": uid})
+            except terminal.TerminalError as err:
+                if err.kind != "unsupported":
+                    print(f"lead-loop: 设置 orc.session_id 失败：{err}", file=sys.stderr)
+        cmd = ["claude", "--session-id", uid, *claude_args]
+        if round_no > 1:
+            cmd.append("/lead")
+        try:
+            proc = subprocess.run(cmd)
+        except OSError as exc:
+            print(f"lead-loop: 启动 claude 失败：{exc}", file=sys.stderr)
+            return 127 if isinstance(exc, FileNotFoundError) else 1
+
+        if proc.returncode != 0:
+            print(f"lead-loop: claude 退出码 {proc.returncode}，停止重启。", file=sys.stderr)
+            return proc.returncode
+
+        now = time.monotonic()
+        zero_exits = [ts for ts in zero_exits if now - ts <= LEAD_LOOP_WINDOW_SECONDS]
+        zero_exits.append(now)
+        if len(zero_exits) >= LEAD_LOOP_MAX_FAST_EXITS:
+            print("lead-loop: 60 秒内连续退出 0 达 3 次，触发熔断停止重启。", file=sys.stderr)
+            return 1
 
 
 UI_BUILD_USAGE = "用法：orcboard ui-build [--dir <目录>]"
@@ -1417,6 +1523,8 @@ def main(argv):
             print("用法：orcboard lead <项目名或 workspace id>")
             return 2
         return lead(argv[1])
+    if cmd == "lead-loop":
+        return lead_loop(argv[1:])
     if cmd == "autostart":
         return autostart(argv[1] if len(argv) > 1 else "", adopt="--adopt" in argv[2:])
     if cmd == "hooks":

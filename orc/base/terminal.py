@@ -207,6 +207,27 @@ def _hc_call(fn, *args, **kwargs):
         raise
 
 
+def backend(target_or_place: str | Place | None = None) -> str:
+    """判断给定目标或工作区所属的活跃终端口子后端（`"hc"` 或 `"herdr"`）。"""
+    if isinstance(target_or_place, Place):
+        proj = target_or_place.project
+        if isinstance(proj, str) and _HC_PLACE_RE.match(proj):
+            return "hc"
+        return "hc" if _prefer_hc() else "herdr"
+    if isinstance(target_or_place, str) and target_or_place:
+        if _is_hc_target(target_or_place) or _HC_PLACE_RE.match(target_or_place):
+            return "hc"
+        if _is_herdr_target(target_or_place):
+            return "herdr"
+        try:
+            term = get(target_or_place)
+        except TerminalError:
+            term = None
+        if term is not None:
+            return "hc" if _is_hc_target(term.ref) else "herdr"
+    return "hc" if _prefer_hc() else "herdr"
+
+
 def _validate_name(name: str, what: str = "name") -> str:
     """校验 AI 或终端名字是否符合 `^[a-z][a-z0-9_-]{0,31}\\Z`。"""
     if not isinstance(name, str) or not _AGENT_NAME_RE.match(name):
@@ -1085,7 +1106,14 @@ def place_name(place: str) -> str | None:
     """按工作区编号查询其名称，不存在时返回 None。"""
     if isinstance(place, str) and _HC_PLACE_RE.match(place):
         return _hc_call(_hc.place_name, place)
-    return _herdr.place_name(place)
+    try:
+        return _herdr.place_name(place)
+    except TerminalError as herdr_err:
+        if herdr_err.kind in ("missing", "not_running") and shutil.which("hc") is not None:
+            if _has_hc_env() or not _hc_in_cooldown():
+                if _hc_health().server_ok:
+                    return None
+        raise herdr_err from None
 
 
 def rename_place(place: str, label: str) -> None:

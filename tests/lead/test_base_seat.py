@@ -15,12 +15,14 @@
 
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
-from tests.support.run import clear_fakes, lead, run
+from tests.support.run import CHECKOUT, clear_fakes, lead, run
 
 ME = {"HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID": "w1"}
 
@@ -207,6 +209,83 @@ class ClaimWithoutCallerAICase(SeatWorld):
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(done.out.splitlines(), ["claimed: w1:p1"])
         self.assertEqual(self.seat_record().get("workspace_id"), "w1")
+
+
+class HcSeatDegradationTest(unittest.TestCase):
+    """hc 下 seat 忽略 set_alias/rename_place 的 unsupported 并把 ansi 读屏退回 visible。"""
+
+    maxDiff = None
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="seat-hc-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = self.tmp / "demo"
+        self.project.mkdir()
+        done = run(["git", "init", "-q", str(self.project)], cwd=self.tmp)
+        self.assertEqual(done.code, 0, done.err)
+        self.coord = self.project / ".scratch" / "coord"
+        self.coord.mkdir(parents=True)
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        self.tid = fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1",
+            name="worker-alias",
+            template="claude",
+            status="idle",
+            fg_name="claude",
+            fg_argv=["claude"],
+            labels={"orc.project": "demo", "orc.kind": "claude", "orc.session_id": "sid-hc-1"},
+        )
+        self.old_tid = fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t2",
+            name="lead-demo-old",
+            template="claude",
+            status="idle",
+            fg_name="claude",
+            fg_argv=["claude"],
+            screen="\n".join(["────", "❯", "────", "  ? for shortcuts"]),
+            history="M7\nHANDED-OFF\n",
+            labels={"orc.project": "demo", "orc.kind": "claude"},
+        )
+
+    def test_claim_mine_retire_and_ansi_fallback_on_hc(self):
+        env = {"HC_TERMINAL_ID": self.tid, "ORC_PROJECT": "demo"}
+        claimed = lead("seat.py", "claim", cwd=self.project, env=env)
+        self.assertEqual(claimed.code, 0, claimed.out + claimed.err)
+        self.assertEqual(claimed.out.splitlines(), [f"claimed: {self.tid}"])
+        self.assertNotIn("label-failed:", claimed.err)
+
+        mine = lead("seat.py", "mine", cwd=self.project, env=env)
+        self.assertEqual(mine.code, 0, mine.out + mine.err)
+        self.assertEqual(mine.out.splitlines()[:1], ["mine"])
+        self.assertNotIn("rename-failed:", mine.err)
+
+        # 直接通过子进程验证 read_visible_pane(..., "ansi") 在 hc 报 unsupported 时退回普通 visible。
+        probe = run(
+            [
+                sys.executable,
+                "-c",
+                "import json, sys; sys.path.insert(0, sys.argv[1]); import seat; "
+                "print(json.dumps(seat.read_visible_pane(sys.argv[2], 'ansi')))",
+                str(CHECKOUT / "skills" / "lead" / "scripts"),
+                self.old_tid,
+            ],
+            cwd=self.project,
+            env=env,
+        )
+        self.assertEqual(probe.code, 0, probe.out + probe.err)
+        self.assertEqual(json.loads(probe.out), ["────", "❯", "────", "  ? for shortcuts"])
+
+        retired = lead("seat.py", "retire", self.old_tid, "--marker", "M7", cwd=self.project, env=env)
+        self.assertEqual(retired.code, 0, retired.out + retired.err)
+        self.assertEqual(retired.out.splitlines(), [f"closed: {self.old_tid}"])
+        self.assertEqual([r["address"] for r in fhc.removed(self.hc)], [self.old_tid])
 
 
 if __name__ == "__main__":

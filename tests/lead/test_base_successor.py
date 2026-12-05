@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 
 from tests.support import clock
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support.run import CHECKOUT, clear_fakes, fake_env, lead, run
 
@@ -257,6 +258,71 @@ class SeatCase(unittest.TestCase):
         self.assertIn("handed-off", lines[0].split()[2:])
         self.assertIn(OLD, self.panes())
         self.assertEqual(fh.closed(self.state), [])
+
+
+class InPlaceSuccessorHcTest(unittest.TestCase):
+    """`ORCBOARD_LEAD_LOOP=1` 在 hc 下原地等 idle/done 后发 `/exit`，不新开窗口。"""
+
+    maxDiff = None
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-seat-hc-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = self.tmp / "storefront"
+        self.project.mkdir()
+        done = run(["git", "init", "-q", str(self.project)], cwd=self.tmp)
+        self.assertEqual(done.code, 0, done.err)
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        self.tid = fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1",
+            name="lead-storefront",
+            template="claude",
+            status="working",
+            labels={"orc.project": "storefront", "orc.kind": "claude", "orc.managed": "1"},
+        )
+
+    def test_in_place_waits_for_idle_or_done_and_sends_exit(self):
+        fhc.add_reaction(self.hc, on="wait", who=self.tid, then=[{"status": "done"}])
+        done = lead(
+            "seat.py",
+            "successor",
+            cwd=self.project,
+            env={"HC_TERMINAL_ID": self.tid, "ORCBOARD_LEAD_LOOP": "1"},
+        )
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(done.out.splitlines(), [f"ok: in-place {self.tid}"])
+        self.assertEqual(fhc.received(self.hc, self.tid), ["/exit"])
+        self.assertEqual(fhc.launched(self.hc), [])
+
+    def test_in_place_missing_caller_keeps_herdr_missing_message(self):
+        done = lead(
+            "seat.py",
+            "successor",
+            cwd=self.project,
+            env={"ORCBOARD_LEAD_LOOP": "1"},
+        )
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual(done.out.splitlines(), ["missing: HERDR_PANE_ID"])
+
+    def test_in_place_timeout_fails_without_sending_exit(self):
+        done = lead(
+            "seat.py",
+            "successor",
+            cwd=self.project,
+            env={
+                "HC_TERMINAL_ID": self.tid,
+                "ORCBOARD_LEAD_LOOP": "1",
+                "LEAD_SUCCESSOR_TIMEOUT_SECONDS": "0.05",
+            },
+        )
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertTrue(done.out.startswith("failed: successor timeout"), done.out)
+        self.assertEqual(fhc.received(self.hc, self.tid), [])
 
 
 if __name__ == "__main__":
