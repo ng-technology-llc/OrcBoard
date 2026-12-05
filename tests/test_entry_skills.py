@@ -471,9 +471,22 @@ class SelfInstallLeadGateTest(unittest.TestCase):
                 with self.subTest(root=rel, case=label):
                     self.assertEqual(self.gate(rel, marker), expected)
 
+    def test_external_marker_with_other_managed_by_still_passes(self) -> None:
+        """外部同步写的完好标记带别的 managed_by：不算受损，照原逻辑放行，不暂停自动清理。"""
+        marker = json.dumps({
+            "managed_by": "skills-sync",
+            "project_commit": self.head,
+            "content_hash": "sha256:" + "5b" * 32,
+            "installed_at": "2026-12-01T09:30:00Z",
+        })
+        for rel in ROOT_RELS:
+            with self.subTest(root=rel):
+                self.assertEqual(self.gate(rel, marker), "")
+
 
 class InstallShSkillsStepTest(unittest.TestCase):
-    """`install.sh --dry-run` 第 3 步：改用 `orcboard skills install`，外部技能缺了不再硬停，不停外部同步定时器。"""
+    """`install.sh` 第 3 步：改用 `orcboard skills install`，外部技能缺了不再硬停，不停外部同步定时器；
+    真装时遇到外部同步的同名目录，打印迁移指引后接着往下装。"""
 
     STUB_ORCBOARD = """#!/usr/bin/env python3
 import json, os, sys
@@ -518,6 +531,9 @@ sys.exit(0)
             script.chmod(0o755)
 
     def dry_run(self, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
+        return self.install_sh("--dry-run", extra_env=extra_env)
+
+    def install_sh(self, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         py_dir = str(Path(sys.executable).resolve().parent)
         env = {
             "HOME": str(self.home),
@@ -525,10 +541,10 @@ sys.exit(0)
             "LANG": "C.UTF-8",
             "ORCBOARD_PLATFORM": "linux",
             "ORCBOARD_TEST_CALLS": str(self.calls),
-            **extra_env,
+            **(extra_env or {}),
         }
         return subprocess.run(
-            ["bash", str(self.repo / "install.sh"), "--dry-run", "--without-usage"],
+            ["bash", str(self.repo / "install.sh"), *args, "--without-usage"],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -575,6 +591,33 @@ sys.exit(0)
                     if "sync" in line and re.search(r"\b(disable|stop|bootout|unload|mask)\b", line)
                 ]
                 self.assertEqual(said, [], "安装脚本要停外部同步定时器")
+
+    def test_real_run_passes_step3_when_roots_hold_externally_synced_skills(self) -> None:
+        """非 dry-run：三处根里都是外部同步投递的 lead、catch-up 时，真跑 `orcboard skills install`（被拦下、退出 3），
+        安装脚本打印迁移指引后走到第 4 步，原目录逐字节不变。脚本截在第 4 步的标题行之后，不跑后面的真实步骤。"""
+        text = (CHECKOUT / "install.sh").read_text(encoding="utf-8")
+        head, sep, rest = text.partition('\nstep "4. ')
+        self.assertTrue(sep, "install.sh 里没找到第 4 步的标题行")
+        _write(self.repo / "install.sh", head + sep + rest[: rest.index("\n") + 1] + "exit 0\n")
+
+        before: dict[str, dict[str, tuple]] = {}
+        for rel in ROOT_RELS:
+            _foreign_skill(self.home / rel / "lead", "lead", "external")
+            _foreign_skill(self.home / rel / "catch-up", "catch-up", "other_owner")
+            before[rel] = _snapshot(self.home / rel)
+
+        proc = self.install_sh()
+        shown = f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        self.assertEqual(proc.returncode, 0, shown)
+        self.assertTrue(self.step3(proc.stdout), f"没走过第 3 步、到第 4 步：\n{shown}")
+
+        calls = self.calls.read_text(encoding="utf-8").splitlines()
+        orcboard_calls = [json.loads(line) for line in calls if line.startswith("[")]
+        self.assertIn(["skills", "install"], orcboard_calls, f"第 3 步没真跑 orcboard skills install：{orcboard_calls}")
+        output = proc.stdout + proc.stderr
+        self.assertTrue("备份" in output or "移出" in output, f"没打印迁移指引：\n{shown}")
+        for rel in ROOT_RELS:
+            self.assertEqual(_snapshot(self.home / rel), before[rel], f"{rel} 被改了")
 
 
 if __name__ == "__main__":
