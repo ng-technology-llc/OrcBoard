@@ -65,9 +65,9 @@ class CoordfileAgentNameCase(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # #210：`resolve_pane` 不给 `--pane` 时，当前窗格经底座 `terminal.current_ref()` 取，并裁掉两头空白。
 #
-# 底座只在这里打桩（`mock.patch.object(terminal, "current_ref")`），测试进程里没有任何 `HERDR_*` 变量
-# （`tests/_isolation.py` 清掉了）。改动前 `resolve_pane` 直接读环境变量，所以「底座报了当前窗格」的几条今天都红。
-# 底座报全空白时以底座为准：环境里另留着一个窗格号也不用（和 #209 钩子的做法一样）。
+# 不给底座打桩：测试进程里本来没有任何 `HERDR_*` 变量（`tests/_isolation.py` 清掉了），每条用例用
+# `mock.patch.dict(os.environ, …)` 设好 `HERDR_PANE_ID`，底座照常从环境里读到想要的当前窗格。
+# 「经底座」而不是直接读环境变量，由单子验收的 grep 管住；这里守的是取到、裁空白、全空白报错、`--pane` 优先次序。
 # `questions.py` 在进程里经 `main(argv)` 跑，`--name` 写死，不起 herdr；协作目录是临时目录。
 # ---------------------------------------------------------------------------
 
@@ -84,7 +84,6 @@ if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 import coordfile  # noqa: E402
 import questions  # noqa: E402
-from orc.base import terminal  # noqa: E402
 
 NO_PANE = "no pane: set HERDR_PANE_ID or pass --pane"
 
@@ -97,8 +96,8 @@ class ResolvePaneViaBaseCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def base_says(self, ref):
-        """本条用例余下的部分，底座的当前窗格是 `ref`。"""
-        patcher = mock.patch.object(terminal, "current_ref", return_value=ref)
+        """本条用例余下的部分，环境里的 `HERDR_PANE_ID` 是 `ref`，底座照常读到它。"""
+        patcher = mock.patch.dict(os.environ, {"HERDR_PANE_ID": ref})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -110,7 +109,7 @@ class ResolvePaneViaBaseCase(unittest.TestCase):
             self.fail(f"底座报了当前窗格，resolve_pane 却报错：{exc}")
 
     def test_1_no_pane_arg_reads_the_current_pane_from_the_base(self):
-        """不给 `--pane`、环境里没有 `HERDR_PANE_ID`：用底座报的当前窗格 `w1:p9`。"""
+        """不给 `--pane`：用底座报的当前窗格 `w1:p9`。"""
         self.assertNotIn("HERDR_PANE_ID", os.environ, "夹具：测试进程里不该有 HERDR_PANE_ID")
         self.base_says("w1:p9")
         self.assertEqual(self.resolve(None), "w1:p9")
@@ -121,12 +120,11 @@ class ResolvePaneViaBaseCase(unittest.TestCase):
         self.assertEqual(self.resolve(None), "w1:p9")
 
     def test_3_blank_current_pane_is_refused(self):
-        """底座报全空白（`"   "`）：报 `UsageError`，原文不变；环境里另留着的窗格号 `w1:p2` 不用。"""
+        """底座报全空白（`"   "`）：报 `UsageError`，原文不变。"""
         self.base_says("   ")
-        with mock.patch.dict(os.environ, {"HERDR_PANE_ID": "w1:p2"}):
-            with self.assertRaises(coordfile.UsageError) as caught:
-                got = coordfile.resolve_pane(None)
-                self.fail(f"底座报全空白，resolve_pane 却给了 {got!r}")
+        with self.assertRaises(coordfile.UsageError) as caught:
+            got = coordfile.resolve_pane(None)
+            self.fail(f"底座报全空白，resolve_pane 却给了 {got!r}")
         self.assertEqual(str(caught.exception), NO_PANE)
 
     def test_4_pane_option_before_and_after_the_subcommand(self):

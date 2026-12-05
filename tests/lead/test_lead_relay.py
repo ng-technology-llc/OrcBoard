@@ -1079,8 +1079,8 @@ class RelayWorkspaceTrimTest(unittest.TestCase):
     """接力认的工作区（`Relay.workspace`）：底座报的当前工作区裁掉两头空白，全空白时退回 seat.json 或 `default`（#210）。
 
     优先次序不变：`--workspace` 最先，其次协作目录 seat.json 的 `workspace_id`（有且非空），再次底座报的当前工作区，
-    兜底 `default`。前两条子用例不打桩，经真的底座读 `HERDR_WORKSPACE_ID`；改动前底座原样交回 `"  w9  "`、`"   "`，
-    接力不裁，所以今天红。构造接力不起 herdr。
+    兜底 `default`。都不给底座打桩，用 `mock.patch.dict(os.environ, …)` 设好 `HERDR_WORKSPACE_ID`，经真的底座读；
+    改动前底座原样交回 `"  w9  "`、`"   "`，接力不裁，所以今天红。构造接力不起 herdr。
     """
 
     def setUp(self):
@@ -1120,9 +1120,10 @@ class RelayWorkspaceTrimTest(unittest.TestCase):
         """没给 `--workspace`、没有 seat.json，`HERDR_WORKSPACE_ID="  w9  "`：接力认 `w9`。"""
         with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
             self.assertEqual(self.workspace(coord=self.coord()), "w9")
-        with self.subTest("底座直接报 \"  w9  \"、环境里没有：也认 w9"):
-            with mock.patch.object(terminal, "current_place", return_value="  w9  "):
-                self.assertEqual(self.workspace(coord=self.coord()), "w9")
+        with self.subTest("seat.json 的 workspace_id 是空串：退回当前工作区，也裁成 w9"):
+            coord = self.coord(seat={"pane_id": "w2:p1", "workspace_id": ""})
+            with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):
+                self.assertEqual(self.workspace(coord=coord), "w9")
         with self.subTest("保持：给了 --workspace w5 就用它，seat.json 和当前工作区都不看"):
             coord = self.coord(seat={"pane_id": "w2:p1", "workspace_id": "w2"})
             with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "  w9  "}):

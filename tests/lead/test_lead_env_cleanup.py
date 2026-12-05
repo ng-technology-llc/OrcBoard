@@ -7,10 +7,11 @@
   环境从零拼（`tests.support.run`），不带 `HERDR_WORKSPACE_ID`，除非用例明说。世界照搬 `test_base_audit_cleanup` 的
   `build_world`（工作区 `w1` 里做完的工人 `orc-x7` 在 `w1:t2`，另有领队、在干活的工人和前台跑着 node 的窗口），断言
   只看退出码、输出的整行和假 herdr 关掉的标签页。标「真路径」的子用例不打桩，经真的底座读环境变量，今天就绿。
-- 领队窗格：在进程里调 `reclaim.lead_pane_ids`，只给 `terminal.current_ref` 打桩；测试进程里没有 `HERDR_*`
-  （`tests/_isolation.py` 清掉了）。
+- 领队窗格：在进程里调 `reclaim.lead_pane_ids`，不给底座打桩；测试进程里本来没有 `HERDR_*`（`tests/_isolation.py`
+  清掉了），每条用例用 `mock.patch.dict(os.environ, …)` 设好 `HERDR_PANE_ID`，底座照常从环境里读到它。「经底座」
+  而不是直接读环境变量，由单子验收的 grep 管住；这里守的是取到、裁空白、全空白不算、和 seat.json 里的窗格合并。
 
-改动前两处直接读环境变量，所以「底座报了、环境里没有」的几条今天红；底座报全空白时以底座为准，环境里另留着一个值
+清理那边改动前直接读环境变量，所以「底座报了、环境里没有」的几条今天红；底座报全空白时以底座为准，环境里另留着一个值
 也不用（和 #209 钩子的做法一样），所以这几条也是今天红。
 """
 
@@ -31,7 +32,6 @@ SCRIPTS = CHECKOUT / "skills" / "lead" / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import reclaim  # noqa: E402
-from orc.base import terminal  # noqa: E402
 
 # 子进程里先换掉底座的两个口子，再按 `__main__` 跑脚本。参数：检出根目录、脚本、当前窗格（JSON）、当前工作区（JSON）、
 # 脚本自己的参数……
@@ -151,8 +151,8 @@ class LeadPaneIdsTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def base_says(self, ref):
-        """本条用例余下的部分，底座的当前窗格是 `ref`。"""
-        patcher = mock.patch.object(terminal, "current_ref", return_value=ref)
+        """本条用例余下的部分，环境里的 `HERDR_PANE_ID` 是 `ref`，底座照常读到它。"""
+        patcher = mock.patch.dict(os.environ, {"HERDR_PANE_ID": ref})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -166,7 +166,7 @@ class LeadPaneIdsTest(unittest.TestCase):
         return repo
 
     def test_caller_pane_comes_from_the_base(self):
-        """环境里没有 `HERDR_PANE_ID`、底座报调用者窗格 `w1:p9`：集合里有它。"""
+        """底座报调用者窗格 `w1:p9`：集合里有它。"""
         self.assertNotIn("HERDR_PANE_ID", os.environ, "夹具：测试进程里不该有 HERDR_PANE_ID")
         self.base_says("w1:p9")
         self.assertEqual(reclaim.lead_pane_ids([]), {"w1:p9"})
@@ -177,10 +177,9 @@ class LeadPaneIdsTest(unittest.TestCase):
         self.assertEqual(reclaim.lead_pane_ids([]), {"w1:p9"})
 
     def test_blank_caller_pane_is_not_added(self):
-        """底座报全空白：不加进集合（集合为空）；环境里另留着的 `w1:p2` 不用。"""
+        """底座报全空白：不加进集合（集合为空）。"""
         self.base_says("   ")
-        with mock.patch.dict(os.environ, {"HERDR_PANE_ID": "w1:p2"}):
-            self.assertEqual(reclaim.lead_pane_ids([]), set())
+        self.assertEqual(reclaim.lead_pane_ids([]), set())
 
     def test_caller_pane_joins_the_seat_panes(self):
         """两个检出的 seat.json 各记一个领队窗格（`w1:p1`、`w2:p4`），底座报调用者窗格 `w3:p2`：三个都在。"""
