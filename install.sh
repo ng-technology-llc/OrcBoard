@@ -9,8 +9,8 @@
 #
 # 每一步先检查，已经做好的打印「已有，跳过」，所以可以反复跑。
 # Mac 上四处要人亲手做，脚本会停下来等：Homebrew 要的系统密码、Claude Code 登录（没登录时才要）、gh auth login、钥匙串里的 key。
-# Linux 上不用 brew、不跑 sudo：缺 git、Python、gh、herdr、Codex 就停下，给出 apt 或官方安装页；技能由技能仓库的
-# tools/sync_sources.py --install-agent 投递；PATH 写进 ~/.profile；开机自启是 systemd 用户服务。要人亲手做的几处：
+# Linux 上不用 brew、不跑 sudo：缺 git、Python、gh、herdr、Codex 就停下，给出 apt 或官方安装页；自有技能由
+# orcboard skills install 安装，外部技能（如 account-pool）按需读取不阻断安装；PATH 写进 ~/.profile；开机自启是 systemd 用户服务。要人亲手做的几处：
 # Claude Code 登录（没登录时才要）、gh auth login、Vault 凭据（第 5、6 步改从 Vault 取 modelproxy key，docs/setup.md 第 4 节）、
 # linger 没开时跑 sudo loginctl enable-linger（最后「还要你手工做的」里会列出）。
 # Vault 里的位置可以用 ORCBOARD_VAULT_PROJECT、ORCBOARD_VAULT_ENV、ORCBOARD_VAULT_KEY 覆盖，写进取 key 脚本的是校验过的字面值。
@@ -480,7 +480,20 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. skills
-step "3. 投递 skills（docs/setup.md 第 3 步）"
+step "3. 安装自有 skills 并检查外部技能（docs/setup.md 第 3 步）"
+if [ "$DRY_RUN" = 1 ]; then
+  act "orcboard skills install（安装 OrcBoard 自有技能 lead、catch-up 到 ~/.claude/skills、~/.codex/skills、~/.agents/skills）" "$REPO/orcboard" skills install
+else
+  say "  → orcboard skills install（安装 OrcBoard 自有技能 lead、catch-up）"
+  skills_rc=0
+  "$REPO/orcboard" skills install || skills_rc=$?
+  if [ "$skills_rc" -eq 3 ]; then
+    say "  注意：目标位置存在外部同步或未托管目录（退出 3），已按迁移指引保留原目录；继续完成后续安装步骤"
+  elif [ "$skills_rc" -ne 0 ]; then
+    die "orcboard skills install 失败（退出码 ${skills_rc}）"
+  fi
+fi
+
 lead_skill=$(_resolve_builtin_skill lead SKILL.md)
 pool_py=$(_resolve_external_skill account-pool scripts/pool.py "${LEAD_POOL_SCRIPT:-}")
 herdr_skill=$(_resolve_external_skill herdr SKILL.md "${ORCBOARD_HERDR_SKILL:-}")
@@ -494,51 +507,16 @@ if [ -f "$lead_skill" ] && [ -f "$pool_py" ] && [ "$herdr_skill_ok" = 1 ]; then
   else
     skip "skills（lead、account-pool 已就绪）"
   fi
-elif [ -z "$SKILLS_REPO" ]; then
-  if [ "$PLATFORM" = linux ]; then
-    skills_hint="；再在技能仓库检出里跑一次 python3 tools/sync_sources.py --install-agent，等它投递完"
-  else
-    skills_hint=""
-  fi
-  need_tool "外部技能（如 account-pool）还没就绪（已查 ~/.claude/skills、~/.codex/skills、~/.agents/skills），也没有设 ORCBOARD_SKILLS_REPO：把它设成技能仓库的「组织/仓库」${skills_hint}"
-elif [ "$PLATFORM" = linux ]; then
-  # Linux 上技能由技能仓库的 systemd 定时器投递（tools/sync_sources.py --install-agent），不跑 bootstrap_mac.py，也不替人装
-  need_tool "外部技能（如 account-pool）还没就绪：在 ${SKILLS_NAME} 检出里跑一次 python3 tools/sync_sources.py --install-agent，装上技能同步的定时器，等它投递完"
 else
-  # 同级目录指主检出的同级：在 worktree 里跑时，也按主检出算
-  common=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-  if [ -n "$common" ]; then main_root=$(dirname "$common"); else main_root=$REPO; fi
-  skills_repo=$(dirname "$main_root")/$SKILLS_NAME
-
-  if [ -f "$skills_repo/tools/bootstrap_mac.py" ]; then
-    skip "${SKILLS_NAME}（${skills_repo}）"
-  else
-    act "clone $SKILLS_NAME 到 $skills_repo" \
-      git clone "https://github.com/${SKILLS_REPO}.git" "$skills_repo"
-  fi
-
-  if [ "$DRY_RUN" = 1 ]; then
-    say "  [dry-run] 将：python3 tools/bootstrap_mac.py（在 $skills_repo 里）"
-  else
-    boot_log=$(mktemp "${TMPDIR:-/tmp}/orcboard-bootstrap.XXXXXX")
-    say "  → python3 tools/bootstrap_mac.py（在 $skills_repo 里）"
-    set +e
-    (cd "$skills_repo" && python3 tools/bootstrap_mac.py) 2>&1 | tee "$boot_log"
-    boot_rc=${PIPESTATUS[0]}
-    set -e
-    case "$boot_rc" in
-      0)
-        say "  bootstrap_mac.py 全部完成"
-        rm -f "$boot_log"
-        ;;
-      2)
-        say "  bootstrap_mac.py 退出码 2：已投递，还有手工项，继续。手工项会在最后再列一遍。"
-        manual_log=$boot_log
-        ;;
-      *)
-        die "bootstrap_mac.py 退出码 ${boot_rc}（1 某一步失败，3 缺前提）。看上面的输出，修好后重跑 ./install.sh"
-        ;;
-    esac
+  missing_ext=""
+  if [ ! -f "$pool_py" ]; then missing_ext="account-pool"; fi
+  if [ "$herdr_skill_ok" = 0 ]; then missing_ext="${missing_ext:+$missing_ext、}herdr"; fi
+  if [ -n "$missing_ext" ]; then
+    if [ -n "$SKILLS_REPO" ]; then
+      say "  注意：外部技能（${missing_ext}）未就绪；多账号调度或旧 herdr 集成可由外部技能仓库（${SKILLS_REPO}）按需提供，不阻断 OrcBoard 安装"
+    else
+      say "  注意：外部技能（${missing_ext}）未就绪（已查 ~/.claude/skills、~/.codex/skills、~/.agents/skills）；如需多账号调度或旧 herdr 集成，可由外部技能仓库或 ~/.config/orcboard/skills.json 提供，不阻断 OrcBoard 安装"
+    fi
   fi
 fi
 

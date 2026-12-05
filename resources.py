@@ -1614,11 +1614,18 @@ class Resources:
         record = self.audit.parent.parent / LEAD_DELIVERY_NAME
         if record.exists():
             try:
-                commit = json.loads(record.read_text(encoding="utf-8")).get("project_commit")
-            except (OSError, ValueError, AttributeError):
+                data = json.loads(record.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 return AUTO_PAUSE_RECORD
+            if not isinstance(data, dict):
+                return AUTO_PAUSE_RECORD
+            commit = data.get("project_commit")
             if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,64}", commit):
                 return AUTO_PAUSE_RECORD
+            if data.get("managed_by") == "orcboard":
+                ok_commit, _out = self._call([*git, "cat-file", "-e", f"{commit}^{{commit}}"])
+                if not ok_commit:
+                    return AUTO_PAUSE_RECORD
         elif self._is_checkout_audit(git):
             ok_head, head_out = self._call([*git, "rev-parse", "HEAD"])
             commit = head_out.strip() if ok_head else ""

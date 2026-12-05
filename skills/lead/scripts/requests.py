@@ -282,6 +282,11 @@ def check_request(r: dict[str, Any], index: int, seen: set[str]) -> None:
         fail("handed_to", "must not be set unless the state is handed_off")
 
     # taken_from: optional object {project, id}.
+    if "planned_count" in r:
+        planned_count = r["planned_count"]
+        if isinstance(planned_count, bool) or not isinstance(planned_count, int) or planned_count <= 0:
+            fail("planned_count", "must be a positive integer")
+
     taken_from = r.get("taken_from")
     if taken_from is not None:
         if not isinstance(taken_from, dict):
@@ -378,6 +383,12 @@ def add_command(args: argparse.Namespace, doc: dict[str, Any], notes: list[str])
     if origin is not None and origin not in ORIGINS:
         raise UsageError(f"--origin must be one of {', '.join(ORIGINS)}")
 
+    # --planned-count: optional positive integer baseline.
+    planned_count = getattr(args, "planned_count", None)
+    if planned_count is not None:
+        if isinstance(planned_count, bool) or not isinstance(planned_count, int) or planned_count <= 0:
+            raise UsageError("--planned-count must be a positive integer")
+
     # --took-over: validate shape <project>:R<n>.
     took_over = getattr(args, "took_over", None)
     taken_from: dict[str, str] | None = None
@@ -418,6 +429,8 @@ def add_command(args: argparse.Namespace, doc: dict[str, Any], notes: list[str])
     }
     if origin == "lead":
         record["origin"] = origin
+    if planned_count is not None:
+        record["planned_count"] = planned_count
     if handed_to is not None:
         record["handed_to"] = handed_to
     if taken_from is not None:
@@ -467,6 +480,11 @@ def update_command(args: argparse.Namespace, doc: dict[str, Any], notes: list[st
         request["now"] = fit("now", required_text("--now", args.now), rid, notes)
     if args.next is not None:
         request["next"] = fit("next", args.next.strip(), rid, notes)
+    planned_count = getattr(args, "planned_count", None)
+    if planned_count is not None:
+        if isinstance(planned_count, bool) or not isinstance(planned_count, int) or planned_count <= 0:
+            raise UsageError("--planned-count must be a positive integer")
+        request["planned_count"] = planned_count
     if request["state"] in ENDED_STATES:
         request["next"] = ""
     if becomes_done:
@@ -607,6 +625,8 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--now", required=True, help="one line on where it stands, 60 characters at most")
     add.add_argument("--next", help="what happens next, 40 characters at most")
     add.add_argument("--origin", choices=ORIGINS, help="who raised it: owner (default, not written) or lead")
+    add.add_argument("--planned-count", type=positive_int, default=None, metavar="N",
+                     help="planned issue count baseline for expansion checks (positive integer)")
     add.add_argument("--handed-to", dest="handed_to", metavar="PROJECT",
                      help="hand off to another project's lead in one step")
     add.add_argument("--took-over", dest="took_over", metavar="PROJECT:R<n>",
@@ -626,6 +646,8 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--title", help="one line naming the request, 24 characters at most")
     update.add_argument("--now", help="one line on where it stands, 60 characters at most")
     update.add_argument("--next", help="what happens next, 40 characters at most; empty clears it")
+    update.add_argument("--planned-count", type=positive_int, default=None, metavar="N",
+                        help="planned issue count baseline for expansion checks (positive integer)")
 
     done = sub.add_parser("done", parents=[writer], help="mark a request done")
     done.add_argument("--id", required=True)

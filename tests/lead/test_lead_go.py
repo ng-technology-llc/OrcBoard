@@ -210,5 +210,64 @@ class GoStartTest(WorldCase):
             self.assertTrue(rec["no_parent"])
 
 
+class GoDispatchPausedBrakeTest(WorldCase):
+    """dispatch-paused.json 物理刹车：paused=true 时 go.py start 在建 worktree 前即拒绝（#249）。"""
+
+    def test_start_refused_before_worktree_when_paused(self):
+        for real_roles in (False, True):
+            with self.subTest(real_roles=real_roles):
+                world = GoWorld(self, real_roles=real_roles)
+                world.write(
+                    world.coord / "dispatch-paused.json",
+                    json.dumps(
+                        {
+                            "paused": True,
+                            "pause_merge": False,
+                            "reason": "monitor red brake",
+                            "paused_at": "2026-12-01T10:00:00Z",
+                            "by": "owner",
+                        }
+                    ),
+                )
+
+                code, text = world.start(NORMAL_ISSUE)
+
+                self.assertEqual(code, 4, text)
+                self.assertIn("dispatch_paused", text)
+                self.assertIn("monitor red brake", text)
+                self.assertFalse(
+                    (world.worktrees / f"orc-x{NORMAL_ISSUE}").exists(),
+                    f"paused 时不应创建 worktree；输出：{text!r}",
+                )
+                self.assert_nothing_started(world, text)
+                if not real_roles:
+                    self.assertEqual(world.roles_calls(), [])
+
+    def test_start_refused_on_corrupt_dispatch_paused_file(self):
+        world = GoWorld(self, real_roles=False)
+        world.write(world.coord / "dispatch-paused.json", "{not-json")
+
+        code, text = world.start(NORMAL_ISSUE)
+
+        self.assertEqual(code, 4, text)
+        self.assertIn("dispatch_paused", text)
+        self.assertFalse((world.worktrees / f"orc-x{NORMAL_ISSUE}").exists())
+        self.assert_nothing_started(world, text)
+        self.assertEqual(world.roles_calls(), [])
+
+    def test_start_proceeds_when_only_pause_merge_is_true(self):
+        world = GoWorld(self, real_roles=True)
+        world.write(
+            world.coord / "dispatch-paused.json",
+            json.dumps({"paused": False, "pause_merge": True, "reason": "merge hold only"}),
+        )
+
+        code, text = world.start(NORMAL_ISSUE)
+
+        self.assertEqual(code, 0, text)
+        self.assertTrue((world.worktrees / f"orc-x{NORMAL_ISSUE}").is_dir())
+        self.assertTrue(world.started())
+
+
 if __name__ == "__main__":
     unittest.main()

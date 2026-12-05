@@ -4,4 +4,5 @@ from __future__ import annotations
 
 GROUPS: dict[str, str] = {
     "term": "orc.base.cli",
+    "skills": "orc.entry.skills",
 }

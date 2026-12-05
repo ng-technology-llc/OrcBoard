@@ -65,7 +65,8 @@ BLOCKED_PANE_CHANGING_CAP_SECONDS = 900.0  # 15 minutes; Herdr continuously repo
 SELF_HEAL_REDISPATCH_REASONS = ("no-conclusion", "loop")
 # #1004: roles.py could not get the worker to its prompt, so its tab is closed
 # before the wake. The worker never received the brief, so this is not a retirement.
-UNSTARTED_DISPATCH_CODES = ("agent_not_ready", "agent_name_taken")
+UNSTARTED_DISPATCH_CODES = ("agent_not_ready", "agent_name_taken", "dispatch_paused")
+DISPATCH_PAUSED_FILE = "dispatch-paused.json"
 RE_COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 DISPATCH_RETRY_INTERVAL = 300.0  # 5 minutes between dispatch retries (busy or no agent)
 DISPATCH_RETRY_ATTEMPTS = 12
@@ -1820,6 +1821,10 @@ class Relay:
         else:
             self.main_red_poll_interval = 300.0 if self.poll_interval >= 10.0 else self.poll_interval
         self.main_red_max_wait = float(getattr(args, "main_red_max_wait", 14400.0))
+        self.pause_merge_poll_interval = (
+            60.0 if self.poll_interval >= 10.0 else self.poll_interval
+        )
+        self._merge_pause_log_key: str | None = None
         self.ci_incident_max_wait = float(
             getattr(args, "ci_incident_max_wait", CI_INCIDENT_MAX_WAIT)
         )
@@ -2009,6 +2014,86 @@ class Relay:
         self.main_ci_poll_interval = 0.01
         self.merge_error_poll_interval = 0.01
         self.merge_error_max_polls = 5
+        self.pause_merge_poll_interval = 0.01
+
+    def read_dispatch_paused(self) -> dict[str, Any]:
+        """Read <coord-dir>/dispatch-paused.json; malformed files fail closed."""
+        coord_dir = getattr(self, "coord_dir", None)
+        if coord_dir is None:
+            return {"paused": False, "pause_merge": False, "reason": "", "error": None}
+        path = Path(coord_dir) / DISPATCH_PAUSED_FILE
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            if path.is_symlink():
+                return {
+                    "paused": True,
+                    "pause_merge": True,
+                    "reason": "dispatch-paused.json broken symlink",
+                    "error": "broken symlink",
+                }
+            return {"paused": False, "pause_merge": False, "reason": "", "error": None}
+        except (OSError, UnicodeDecodeError) as exc:
+            return {
+                "paused": True,
+                "pause_merge": True,
+                "reason": f"dispatch-paused.json unreadable: {exc}",
+                "error": str(exc),
+            }
+        try:
+            data = json.loads(raw_text)
+        except ValueError as exc:
+            return {
+                "paused": True,
+                "pause_merge": True,
+                "reason": f"dispatch-paused.json malformed: {exc}",
+                "error": str(exc),
+            }
+        if not isinstance(data, dict):
+            return {
+                "paused": True,
+                "pause_merge": True,
+                "reason": "dispatch-paused.json must be a JSON object",
+                "error": "not an object",
+            }
+        paused = data.get("paused", False)
+        pause_merge = data.get("pause_merge", False)
+        if not isinstance(paused, bool) or not isinstance(pause_merge, bool):
+            return {
+                "paused": True,
+                "pause_merge": True,
+                "reason": "dispatch-paused.json paused flags must be booleans",
+                "error": "invalid boolean",
+            }
+        return {
+            "paused": paused,
+            "pause_merge": pause_merge,
+            "reason": str(data.get("reason") or "").strip(),
+            "error": None,
+        }
+
+    def wait_if_merge_paused(self, pr: int) -> bool:
+        """Hold before gh pr merge while pause_merge is true, keeping step='merging'."""
+        pause_state = self.read_dispatch_paused()
+        if not pause_state["pause_merge"]:
+            if getattr(self, "_merge_pause_log_key", None) is not None:
+                self._merge_pause_log_key = None
+                self.log(f"PR #{pr}: pause_merge cleared, resuming merge")
+            return False
+
+        reason = pause_state["reason"]
+        log_key = reason or "__paused__"
+        if getattr(self, "_merge_pause_log_key", None) != log_key:
+            first_enter = getattr(self, "_merge_pause_log_key", None) is None
+            self._merge_pause_log_key = log_key
+            detail = f" ({reason})" if reason else ""
+            self.log(f"PR #{pr}: merge held by dispatch-paused.json{detail}")
+            if first_enter:
+                self.save_state()
+
+        interval = float(getattr(self, "pause_merge_poll_interval", 0.01))
+        self.sleep(interval)
+        return True
 
     def log(self, message: str) -> None:
         timestamp = datetime.now(timezone.utc).isoformat()
@@ -4672,6 +4757,8 @@ class Relay:
             "--prompt",
             prompt,
         ]
+        if getattr(self, "coord_dir", None) is not None:
+            cmd.extend(["--coord-dir", str(self.coord_dir)])
         current_skipped = list(skipped)
         if current_skipped:
             cmd.extend(["--skip", ",".join(current_skipped)])
@@ -4898,6 +4985,8 @@ class Relay:
             cmd.extend(["--tag", tab_suffix])
         else:
             cmd.extend(["--issue", str(self.issue)])
+        if getattr(self, "coord_dir", None) is not None:
+            cmd.extend(["--coord-dir", str(self.coord_dir)])
         current_skipped = list(skipped)
         if current_skipped:
             cmd.extend(["--skip", ",".join(current_skipped)])
@@ -10947,6 +11036,9 @@ class Relay:
                 if self.wait_for_checks(pr, current_head):
                     # #1795: the target moved and the branch was updated; the new
                     # head goes round the loop to be judged, and nothing merges yet.
+                    continue
+                if self.wait_if_merge_paused(pr):
+                    # pause_merge is active: hold at step="merging", then re-check PR state.
                     continue
                 # gh pr merge <pr> --squash --match-head-commit <当前 head>
                 merge_res = self.gh(
