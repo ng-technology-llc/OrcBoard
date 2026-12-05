@@ -1,11 +1,11 @@
-"""外发拦截在异常情况下不放行（#3）：自动流程给工人开窗口（`relay.py:2705`）。
+"""接力给工人开窗口（`Relay.open_tab`）：拦截环境原样带进新窗口，开完拿到真的窗格和标签页编号（#3、#154）。
 
-`relay.py` 的 `load_guard_env` 调 `roles.privacy_guard_env`，接住它的拒绝后叫醒领队、不开窗口。
-这张单不改 `relay.py`，但 `privacy_guard_env` 多了「缺文件也拒绝」，这里要看到新的拒绝真的传到了。
+`relay.py` 的 `load_guard_env` 调 `roles.privacy_guard_env`，接住它的拒绝后叫醒领队、不开窗口（#3）。
+#154 起开窗口改调底座的 `terminal.launch`：要求拦截时 `LEAD_PRIVACY` 和以外壳目录打头的 `PATH` 原样带进新窗口；
+开窗口失败时叫醒的那一行不带环境的值；同一处已有同名的标签页时不再叠开一个。
 
 拦截目录经 `roles.SHIM_DIR` 注入（临时目录里的一份拷贝，`gh`、`git` 拷自检出里的 `skills/lead/scripts/shim/`）。
-接力对象是真的 `relay.Relay`，只有它跑命令的 `run_cmd` 换成桩（记下 `herdr tab create`）。
-标着「保持」的行今天就是通过的；其余的行今天不通过，等实现。
+接力对象是真的 `relay.Relay`，不换它的方法；它经底座起的 herdr 是 #55 的假 herdr，断言对着假 herdr 的结果写。
 
 文件后半是 #45：合入时转记工人交活留言里的 `测试问题：` 行，以及评审打回分类认到第 6 类。
 """
@@ -47,30 +47,52 @@ def names_file(name):
     return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
 
 
-def tab_env(cmd):
-    """`herdr tab create` 里用 --env 带给新窗口的变量。"""
-    env = {}
-    for index, word in enumerate(cmd[:-1]):
-        if word == "--env":
-            key, _, value = cmd[index + 1].partition("=")
-            env[key] = value
-    return env
-
-
 class WorkerTabTest(unittest.TestCase):
+    """接力给工人开窗口（`Relay.open_tab` 和 `_create_worker_tab`）：经 #55 的假 herdr 看结果（#154）。
+
+    一处 `w1`（名字 `proj`）里已有一个在干活的工人，另一处 `w2` 里有别的项目的工人；接力的窗口只开在 `w1`。
+    失败信息会进公开的检查日志：比 `PATH`、新窗口环境、叫醒的话的断言先算成真假或个数，配固定的说明文字。
+    """
+
     maxDiff = None
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
         self.made = 0
-        # 环境里和本机有关的都拿掉：已装的外壳目录、LEAD_*（含 LEAD_PRIVACY）、钩子带进来的 GIT_*。
+        self.repo = self.tmp / "storefront"
+        other = self.tmp / "other"
+        for directory in (self.repo, other):
+            directory.mkdir(parents=True)
+
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr" / "herdr-state.json")
+        fake_herdr.add_workspace(self.herdr, "w1", label="proj", cwd=self.repo)
+        fake_herdr.add_workspace(self.herdr, "w2", label="other", cwd=other)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label="orc-x7")
+        fake_herdr.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.repo)
+        fake_herdr.add_agent(self.herdr, "w1:p1", name="orc-x7", kind="claude", status="working")
+        fake_herdr.add_tab(self.herdr, "w2:t1", ws="w2", label="other-x3")
+        fake_herdr.add_pane(self.herdr, "w2:p1", tab="w2:t1", cwd=other)
+        fake_herdr.add_agent(self.herdr, "w2:p1", name="other-x3", kind="codex", status="idle")
+        fake_herdr.install_fake_herdr(self.herdr)
+
+        # 环境里和本机有关的都拿掉：已装的外壳目录、LEAD_*（含 LEAD_PRIVACY）、HERDR_*、钩子带进来的 GIT_*。
+        # PATH 换成 run 给子进程的那一串：接力按名字找 herdr，找到的必须是假的。
         env = {key: value for key, value in os.environ.items()
-               if key not in GIT_HOOK_VARS and not key.startswith("LEAD_")}
-        env["PATH"] = os.pathsep.join(["/usr/local/bin", "/usr/bin", "/bin"])
+               if key not in GIT_HOOK_VARS and not key.startswith(("LEAD_", "HERDR_"))}
+        env.update(run.fake_env())
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # 测试进程自己的 PATH，拆成一项一项（里面没有外壳目录）。
+        self.test_path = os.environ["PATH"].split(os.pathsep)
+        # 关标签页前清理脚本要读本机进程表：换成空表，不依赖本机的 ps，也不碰本机的进程。
+        table = mock.patch.object(relay.lead_cleanup, "get_process_table", return_value={})
+        table.start()
+        self.addCleanup(table.stop)
+
+    # ---- 摆东西
 
     def shim(self, drop=()):
         """临时目录里的一份拦截目录，`gh`、`git` 拷自检出；drop 里的不拷。"""
@@ -83,8 +105,14 @@ class WorkerTabTest(unittest.TestCase):
                 (directory / name).chmod(0o755)
         return directory
 
-    def relay_for_issue(self, issue):
-        """一个刚起步的接力：协调目录、仓库、工作树都在临时目录里；run_cmd 换成记账的桩。"""
+    def use_shim(self, shim):
+        """本条用例余下的部分，派工脚本认的外壳目录是 `shim`。"""
+        patcher = mock.patch.object(relay.lead_roles, "SHIM_DIR", shim)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def relay_for_issue(self, issue, settings=DISPATCH_SETTINGS):
+        """一个刚起步的接力：协调目录、仓库、工作树都在临时目录里，认的那一处是 `w1`。不换任何方法。"""
         self.made += 1
         base = self.tmp / f"relay{self.made}"
         repo = base / "storefront"
@@ -92,65 +120,211 @@ class WorkerTabTest(unittest.TestCase):
         worktrees = base / "worktrees"
         for directory in (repo, coord, worktrees / f"orc-x{issue}"):
             directory.mkdir(parents=True)
-        (coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+        (coord / "dispatch.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
         args = argparse.Namespace(
             issue=issue, prefix="orc", repo=repo, target="dev", worktree_root=worktrees, risk="high",
             impl_agent="", impl_account="", impl_model="", impl_effort="", pin=None, pick=None,
             start="test-writer", max_rounds=2, coord_dir=coord, workspace="w1", poll_interval=10.0,
             dispatch_max_retries=12,
         )
-        runner = relay.Relay(args)
-        commands = []
+        return relay.Relay(args), coord, worktrees / f"orc-x{issue}"
 
-        def run_cmd(cmd, *_args, **_kwargs):
-            commands.append([str(part) for part in cmd])
-            reply = {"result": {"tab": {"tab_id": "w1:t9"}, "root_pane": {"pane_id": "w1:p9"}}}
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(reply), "")
+    def guarded_path(self, shim):
+        """要求拦截时新窗口该收到的 PATH：外壳目录，加测试进程的 PATH 去掉外壳目录以后的整串。"""
+        return os.pathsep.join([str(shim), *[entry for entry in self.test_path if entry != str(shim)]])
 
-        runner.run_cmd = run_cmd
-        return runner, commands, coord, worktrees / f"orc-x{issue}"
+    # ---- 调接力
+
+    @staticmethod
+    def attempt(call, *args):
+        """调接力的方法：返回 (返回值, 退出时的 SystemExit 或 None, 标准输出)。"""
+        printed = io.StringIO()
+        result = stopped = None
+        with contextlib.redirect_stdout(printed):
+            try:
+                result = call(*args)
+            except SystemExit as error:
+                stopped = error
+        return result, stopped, printed.getvalue()
+
+    # ---- 读假 herdr
+
+    def tab_ids(self):
+        return {tab["tab_id"] for tab in fake_herdr.tabs(self.herdr)}
+
+    def panes_of(self, tab_id):
+        world = fake_herdr.load(self.herdr)["machines"][""]
+        return [pane for pane, entry in world["panes"].items() if entry["tab"] == tab_id]
+
+    def only_new_tab(self, before):
+        """比 before 多出来的唯一一个标签页和它唯一的窗格：(标签页, 窗格编号)。"""
+        added = [tab for tab in fake_herdr.tabs(self.herdr) if tab["tab_id"] not in before]
+        self.assertEqual(len(added), 1, f"应当恰好多出一个标签页，多出了 {len(added)} 个")
+        tab = added[0]
+        self.assertIn(tab["tab_id"], {t["tab_id"] for t in fake_herdr.tabs(self.herdr, ws="w1")},
+                      "新标签页不在接力认的那一处 w1")
+        panes = self.panes_of(tab["tab_id"])
+        self.assertEqual(len(panes), 1, f"新标签页里应当恰好一个窗格，有 {len(panes)} 个")
+        return tab, panes[0]
+
+    def closed_tabs(self):
+        return [record["tab"] for record in fake_herdr.closed(self.herdr) if record["what"] == "tab"]
+
+    def woke(self, printed):
+        return [line for line in printed.splitlines() if line.startswith("wake: error")]
+
+    # ---- 改写的三条（今天绿、改完也绿）
 
     def test_worker_tab_is_not_opened_when_a_shim_file_is_missing(self):
-        """验收：拦截目录缺文件时，自动流程给工人开窗口这一处也被拒。
-        不开窗口，叫醒领队（`wake: error …`，退出非 0），叫醒的话里有缺的文件名。"""
+        """拦截目录缺文件时不开窗口，叫醒领队；拦截目录完整时窗口带着拦截环境开在 w1。"""
         for issue, name in ((7, "gh"), (8, "git")):
             with self.subTest(拦截目录=f"缺 {name}"):
-                runner, commands, coord, worktree = self.relay_for_issue(issue)
+                runner, coord, worktree = self.relay_for_issue(issue)
                 shim = self.shim(drop=(name,))
-                printed = io.StringIO()
-                stopped = None
-                with mock.patch.object(relay.lead_roles, "SHIM_DIR", shim), contextlib.redirect_stdout(printed):
-                    try:
-                        runner.open_tab(f"orc-t{issue}", worktree)
-                    except SystemExit as error:
-                        stopped = error
-                opened = [cmd for cmd in commands if cmd[:3] == ["herdr", "tab", "create"]]
-                self.assertEqual(len(opened), 0, f"缺 {name}：拦截目录不起作用，工人的窗口不许开")
+                before = self.tab_ids()
+                with mock.patch.object(relay.lead_roles, "SHIM_DIR", shim):
+                    _, stopped, printed = self.attempt(runner.open_tab, f"orc-t{issue}", worktree)
+                shown = printed.replace(str(shim), "<拦截目录>")
+                self.assertEqual(self.tab_ids(), before, f"缺 {name}：拦截目录不起作用，工人的窗口不许开")
                 self.assertIsNotNone(stopped, f"缺 {name}：接力要停下来叫醒领队")
                 self.assertNotIn(stopped.code, (0, None))
-                woke = [line for line in printed.getvalue().splitlines() if line.startswith("wake: error")]
-                self.assertEqual(len(woke), 1, f"要有一行 wake: error；输出：{printed.getvalue()!r}")
-                self.assertRegex(woke[0].replace(str(shim), "<拦截目录>"), names_file(name),
-                                 f"叫醒的话里要有文件名 {name}")
+                woke = self.woke(shown)
+                self.assertEqual(len(woke), 1, f"要恰好一行 wake: error；输出：{shown!r}")
+                self.assertRegex(woke[0], names_file(name), f"叫醒的话里要有文件名 {name}")
                 state = json.loads((coord / f"relay-{issue}.json").read_text(encoding="utf-8"))
                 self.assertEqual(state.get("step"), "woken")
 
-        # 保持：拦截目录完整时窗口照开，带上 LEAD_PRIVACY，PATH 以拦截目录开头且只出现一次。
-        with self.subTest(拦截目录="完整（保持）"):
-            runner, commands, _coord, worktree = self.relay_for_issue(9)
+        with self.subTest(拦截目录="完整"):
+            runner, _coord, worktree = self.relay_for_issue(9)
             shim = self.shim()
-            already = os.pathsep.join(["/usr/local/bin", str(shim), "/usr/bin", "/bin"])
+            # 测试进程的 PATH 里已经夹着一份外壳目录（工人窗口里再起接力就是这样）：新窗口里它只能出现一次。
+            already = os.pathsep.join([self.test_path[0], str(shim), *self.test_path[1:]])
+            expected = os.pathsep.join([str(shim), *self.test_path])
+            before = self.tab_ids()
             with mock.patch.dict(os.environ, {"PATH": already}), \
                     mock.patch.object(relay.lead_roles, "SHIM_DIR", shim):
-                done = runner.open_tab("orc-t9", worktree)
-            self.assertEqual(done.returncode, 0)
-            opened = [cmd for cmd in commands if cmd[:3] == ["herdr", "tab", "create"]]
-            self.assertEqual(len(opened), 1)
-            self.assertEqual(tab_env(opened[0]), {
-                "LEAD_PRIVACY": "required",
-                "PATH": os.pathsep.join([str(shim), "/usr/local/bin", "/usr/bin", "/bin"]),
-            })
+                _, stopped, _printed = self.attempt(runner.open_tab, "orc-t9", worktree)
+            self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+            tab, pane = self.only_new_tab(before)
+            self.assertEqual((tab["label"], tab["cwd"]), ("orc-t9", str(worktree)))
+            env = fake_herdr.env_of(self.herdr, pane)
+            self.assertEqual(list(env), ["LEAD_PRIVACY", "PATH"], "新窗口的环境只能是 LEAD_PRIVACY、PATH 两项")
+            self.assertEqual(env["LEAD_PRIVACY"], "required")
+            self.assertTrue(env["PATH"] == expected,
+                            "新窗口的 PATH 不是外壳目录加测试进程 PATH 去掉外壳目录以后的整串")
+            self.assertEqual(env["PATH"].split(os.pathsep).count(str(shim)), 1, "外壳目录在新窗口的 PATH 里不止一次")
 
+    def test_off_opens_without_guard(self):
+        """项目不要求拦截（`dispatch.json` 是 `{}`）：新窗口照开，不带 LEAD_PRIVACY，也不带 PATH。"""
+        runner, _coord, worktree = self.relay_for_issue(8, settings={})
+        before = self.tab_ids()
+        _, stopped, _printed = self.attempt(runner.open_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "不要求拦截时接力不该停下")
+        _tab, pane = self.only_new_tab(before)
+        env = fake_herdr.env_of(self.herdr, pane)
+        self.assertFalse("LEAD_PRIVACY" in env, "不要求拦截时新窗口的环境里有 LEAD_PRIVACY")
+        self.assertFalse("PATH" in env, "不要求拦截时新窗口的环境里有 PATH")
+
+    # ---- 今天红
+
+    def test_open_tab_returns_terminal(self):
+        """`open_tab` 返回底座的终端信息：`ref` 是新窗口的窗格，`group` 是新标签页。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        info, stopped, _printed = self.attempt(runner.open_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, pane = self.only_new_tab(before)
+        # 不用 assertIsInstance：它的失败信息会把返回值整个打出来，今天的返回值里有 --env PATH=<整串>。
+        self.assertTrue(isinstance(info, terminal.TermInfo), "open_tab 要返回底座的 TermInfo")
+        self.assertEqual(info.ref, pane)
+        self.assertEqual(info.group, tab["tab_id"])
+
+    def test_create_worker_tab_gives_tab_id(self):
+        """`_create_worker_tab` 返回的标签页编号不空，就是假 herdr 里新开的那个标签页。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        made, stopped, _printed = self.attempt(runner._create_worker_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, pane = self.only_new_tab(before)
+        pane_id, tab_id = made
+        self.assertNotEqual(tab_id, "", "开窗口拿到的标签页编号是空的")
+        self.assertEqual(tab_id, tab["tab_id"])
+        self.assertEqual(pane_id, pane)
+
+    def test_unstarted_tab_is_closed(self):
+        """派工报 agent_not_ready 时，`close_unstarted_tab` 用开窗口拿到的编号收走刚开的标签页，别的标签页不动。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        made, stopped, _printed = self.attempt(runner._create_worker_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, _pane = self.only_new_tab(before)
+        _pane_id, tab_id = made
+        runner.close_unstarted_tab(tab_id, "agent_not_ready")
+        self.assertIn(tab["tab_id"], self.closed_tabs(), "刚开的标签页没有被收走")
+        self.assertEqual(self.tab_ids(), before, "收走以后应当只剩开窗口以前就有的标签页")
+
+    def test_same_name_refused(self):
+        """w1 里已有一个叫 orc-t9、上面没有 AI 的标签页：不再开同名的，叫醒领队，报错里说名字已有。"""
+        fake_herdr.add_tab(self.herdr, "w1:t5", ws="w1", label="orc-t9")
+        fake_herdr.add_pane(self.herdr, "w1:p5", tab="w1:t5", cwd=self.repo)
+        runner, coord, worktree = self.relay_for_issue(9)
+        self.use_shim(self.shim())
+        before = self.tab_ids()
+        _, stopped, printed = self.attempt(runner._create_worker_tab, "orc-t9", worktree)
+        self.assertEqual(len(self.tab_ids()), len(before), "同名的标签页已在，不许再开一个同名的")
+        self.assertIsNotNone(stopped, "名字重了要停下来叫醒领队")
+        self.assertNotIn(stopped.code, (0, None))
+        woke = self.woke(printed)
+        self.assertEqual(len(woke), 1, f"要恰好一行 wake: error，有 {len(woke)} 行")
+        self.assertTrue(woke[0].startswith("wake: error tab _create_worker_tab: herdr tab create failed: "),
+                        "叫醒的那一行开头不是 tab _create_worker_tab: herdr tab create failed:")
+        self.assertIn("already exists", woke[0])
+        state = json.loads((coord / "relay-9.json").read_text(encoding="utf-8"))
+        self.assertEqual(state.get("step"), "woken")
+
+    def test_failure_does_not_echo_env(self):
+        """herdr 开窗口失败、报错里回显了 `--env PATH=<整串>`：叫醒的话和接力日志里都没有这串，也没有外壳目录。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        shim = self.shim()
+        self.use_shim(shim)
+        full_path = self.guarded_path(shim)
+        echoed = (f"tab create --workspace w1 --cwd {worktree} --label orc-f8 --no-focus "
+                  f"--env LEAD_PRIVACY=required --env PATH={full_path}")
+        stderr = json.dumps({"error": {"code": "invalid_request", "message": echoed}, "id": "cli:tab:create"})
+        fake_herdr.add_failure(self.herdr, command="tab create", stderr=stderr + "\n", exit=1)
+        before = self.tab_ids()
+        _, stopped, printed = self.attempt(runner._create_worker_tab, "orc-f8", worktree)
+        self.assertEqual(self.tab_ids(), before, "开窗口失败了，不该多出标签页")
+        self.assertIsNotNone(stopped, "开窗口失败要停下来叫醒领队")
+        woke = self.woke(printed)
+        self.assertEqual(len(woke), 1, f"要恰好一行 wake: error，有 {len(woke)} 行")
+        line = woke[0]
+        self.assertTrue(line.startswith("wake: error tab _create_worker_tab: herdr tab create failed: "),
+                        "叫醒的那一行开头不是 tab _create_worker_tab: herdr tab create failed:")
+        self.assertFalse(full_path in line, "叫醒的话里带了新窗口 PATH 的整串")
+        self.assertFalse(str(shim) in line, "叫醒的话里带了外壳目录的路径")
+        self.assertTrue("<env>" in line, "叫醒的话里没有把环境的值换成 <env>")
+        log = runner.log_file.read_text(encoding="utf-8")
+        self.assertFalse(full_path in log, "接力日志里带了新窗口 PATH 的整串")
+        self.assertFalse(str(shim) in log, "接力日志里带了外壳目录的路径")
+
+    def test_open_tab_log_has_no_env(self):
+        """开窗口成功时接力日志记一行 `opened tab <名字> pane=<窗格> tab=<标签页>`，不写环境的值。"""
+        runner, _coord, worktree = self.relay_for_issue(8)
+        shim = self.shim()
+        self.use_shim(shim)
+        before = self.tab_ids()
+        _, stopped, _printed = self.attempt(runner.open_tab, "orc-f8", worktree)
+        self.assertIsNone(stopped, "拦截目录完整时接力不该停下")
+        tab, pane = self.only_new_tab(before)
+        log = runner.log_file.read_text(encoding="utf-8")
+        self.assertFalse(self.guarded_path(shim) in log, "接力日志里带了新窗口 PATH 的整串")
+        self.assertFalse(str(shim) in log, "接力日志里带了外壳目录的路径")
+        opened = [line for line in log.splitlines() if f"opened tab orc-f8 pane={pane} tab={tab['tab_id']}" in line]
+        self.assertEqual(len(opened), 1, f"接力日志里 opened tab orc-f8 那一行应当恰好一行，有 {len(opened)} 行")
 
 
 # ---- #45：合入时把工人交活留言里的「测试问题：」行转记进统计 ----
