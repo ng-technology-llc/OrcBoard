@@ -123,3 +123,5 @@ Then summarize the plan, cite `OUT`, and list the proposed tickets and their
 execution order. Also list any self-check tests that could not be run and why
 (并列出自查里没能实跑的测试和原因). Do not commit, push, or comment again after
 this comment.
+
+<!-- ci probe, never merged -->
