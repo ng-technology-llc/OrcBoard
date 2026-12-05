@@ -1349,5 +1349,267 @@ class RelayMultiRootResolutionTest(unittest.TestCase):
             )
 
 
+class RelayPauseBrakeTest(unittest.TestCase):
+    """dispatch-paused.json 在 relay.py 的合入刹车与派工拒发传播（#249）。"""
+
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-brake-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
+
+        self.repo = self.tmp / "storefront"
+        self.coord = self.tmp / "coord"
+        self.worktrees = self.tmp / "worktrees"
+        for directory in (self.repo, self.coord, self.worktrees / "orc-x7"):
+            directory.mkdir(parents=True)
+        (self.coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr" / "herdr-state.json")
+        fake_herdr.add_workspace(self.herdr, "w1", label="proj", cwd=self.repo)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label="orc-x7")
+        fake_herdr.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.worktrees / "orc-x7")
+        fake_herdr.add_agent(self.herdr, "w1:p1", name="orc-x7", kind="claude", status="working", completion_seq=1)
+        fake_herdr.install_fake_herdr(self.herdr)
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_"))
+        }
+        env.update(run.fake_env())
+        env["HERDR_WORKSPACE_ID"] = "w1"
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        args = argparse.Namespace(
+            issue=7,
+            prefix="orc",
+            repo=self.repo,
+            target="dev",
+            worktree_root=self.worktrees,
+            risk="normal",
+            impl_agent="",
+            impl_account="",
+            impl_model="",
+            impl_effort="",
+            pin=None,
+            pick=None,
+            start="implement",
+            max_rounds=2,
+            coord_dir=self.coord,
+            workspace="w1",
+            poll_interval=10.0,
+            dispatch_max_retries=12,
+        )
+        self.runner = relay.Relay(args)
+        self.runner.clock = lambda: 1000.0
+        self.runner.sleep = lambda _sec: None
+
+    def test_dispatch_commands_include_coord_dir_and_abort_when_paused(self):
+        seen_cmds = []
+
+        def fake_run_cmd(cmd, *_args, **_kwargs):
+            cmd_strs = [str(part) for part in cmd]
+            seen_cmds.append(cmd_strs)
+            return subprocess.CompletedProcess(
+                cmd_strs,
+                0,
+                "started: name=orc-r7 agent=codex model=gpt-5-codex pane=w1:p2\n",
+                "",
+            )
+
+        with mock.patch.object(self.runner, "run_cmd", side_effect=fake_run_cmd):
+            meta1 = self.runner.dispatch_worker(
+                "review", "orc-r7", "w1:p2", "normal", "review prompt", []
+            )
+            self.assertEqual(meta1.get("name"), "orc-r7")
+            meta2 = self.runner.dispatch_worker_new_tab(
+                "fixer", "orc-v7", self.worktrees / "orc-x7", "normal", "fix prompt", []
+            )
+            self.assertEqual(meta2.get("name"), "orc-r7")
+
+        self.assertEqual(len(seen_cmds), 2)
+        for cmd in seen_cmds:
+            self.assertIn("--coord-dir", cmd)
+            idx = cmd.index("--coord-dir")
+            self.assertEqual(cmd[idx + 1], str(self.coord))
+
+        # Write dispatch-paused.json with paused=true and invoke real roles.py via dispatch_worker_new_tab
+        (self.coord / "dispatch-paused.json").write_text(
+            json.dumps({"paused": True, "pause_merge": False, "reason": "lead unresponsive"}),
+            encoding="utf-8",
+        )
+        tabs_before = {t["tab_id"] for t in fake_herdr.tabs(self.herdr)}
+        sleep_calls = []
+        self.runner.sleep = lambda sec: sleep_calls.append(sec)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), mock.patch.dict(
+            os.environ,
+            {
+                **os.environ,
+                "LEAD_ROLES_LOCAL": str(self.tmp / "no-local.json"),
+                "LEAD_STATE_DIR": str(self.tmp / "lead-state"),
+            },
+        ):
+            with self.assertRaises(SystemExit) as stopped:
+                self.runner.dispatch_worker_new_tab(
+                    "fixer", "orc-v7", self.worktrees / "orc-x7", "normal", "fix prompt", []
+                )
+
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("wake: no-start", printed.getvalue())
+        self.assertEqual(sleep_calls, [])
+        self.assertEqual({t["tab_id"] for t in fake_herdr.tabs(self.herdr)}, tabs_before)
+
+    def test_step_merge_holds_under_pause_merge_and_resumes_cleanly(self):
+        from tools import contract_check
+
+        head = "a" * 40
+        pause_file = self.coord / "dispatch-paused.json"
+        pause_file.write_text(
+            json.dumps({"paused": False, "pause_merge": True, "reason": "owner pause merge"}),
+            encoding="utf-8",
+        )
+        self.runner.state["pr"] = 12
+        self.runner.state["step"] = "merging"
+        self.runner.state["merge_update_done"] = True
+        self.runner.state["stage_times"] = {
+            "first_implement_dispatched_at": "2026-12-01T08:50:00Z",
+            "merging": {"entered_at": "2026-12-01T09:00:00Z"},
+        }
+        self.runner.save_state()
+
+        schema_validator = contract_check.load_validator("relay.schema.json")
+        pr_state = {"state": "OPEN"}
+        gh_calls = []
+        sleep_count = [0]
+
+        def fake_sleep(seconds):
+            sleep_count[0] += 1
+            if sleep_count[0] == 1:
+                saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved["step"], "merging")
+                findings = schema_validator.validate(saved)
+                self.assertEqual(findings, [], f"unexpected schema findings while paused: {findings}")
+                self.assertFalse(any(c[:2] == ["pr", "merge"] for c in gh_calls))
+            if sleep_count[0] >= 2:
+                pause_file.write_text(
+                    json.dumps({"paused": False, "pause_merge": False, "reason": ""}),
+                    encoding="utf-8",
+                )
+
+        def fake_gh(args, **_kwargs):
+            cmd = [str(x) for x in args]
+            gh_calls.append(cmd)
+            if cmd[:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps(
+                        {
+                            "state": pr_state["state"],
+                            "mergeable": "MERGEABLE",
+                            "mergeStateStatus": "CLEAN",
+                            "headRefOid": head,
+                        }
+                    ),
+                    "",
+                )
+            if cmd[:2] == ["pr", "merge"]:
+                paused_now = self.runner.read_dispatch_paused()["pause_merge"]
+                self.assertFalse(paused_now, "must never call gh pr merge while pause_merge=true")
+                pr_state["state"] = "MERGED"
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        self.runner.sleep = fake_sleep
+        self.runner.gh = fake_gh
+        self.runner.current_pr_head_and_state = lambda pr, rev: (head, pr_state["state"])
+        self.runner.get_trial_merge_conflicts = lambda *_a: []
+        self.runner.wait_for_checks = lambda *_a: False
+        post_merge_calls = []
+
+        def fake_post_merge():
+            post_merge_calls.append(self.runner.state.get("step"))
+            self.runner.state["step"] = "merged"
+            self.runner.save_state()
+            raise SystemExit(0)
+
+        self.runner.post_merge_check = fake_post_merge
+
+        with self.assertRaises(SystemExit) as stopped:
+            self.runner.step_merge(head)
+
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertGreaterEqual(sleep_count[0], 2)
+        self.assertTrue(any(c[:2] == ["pr", "merge"] for c in gh_calls))
+        self.assertEqual(post_merge_calls, ["post_merge_check"])
+
+    def test_step_merge_transitions_when_pr_merged_externally_during_pause(self):
+        head = "b" * 40
+        pause_file = self.coord / "dispatch-paused.json"
+        pause_file.write_text(
+            json.dumps({"paused": True, "pause_merge": True, "reason": "manual merge pending"}),
+            encoding="utf-8",
+        )
+        self.runner.state["pr"] = 18
+        self.runner.state["step"] = "merging"
+        self.runner.state["merge_update_done"] = True
+        self.runner.state["stage_times"] = {
+            "first_implement_dispatched_at": "2026-12-01T08:50:00Z",
+            "merging": {"entered_at": "2026-12-01T09:00:00Z"},
+        }
+
+        pr_state = {"state": "OPEN"}
+        gh_calls = []
+
+        def fake_sleep(seconds):
+            # PR merges externally while pause_merge remains True
+            pr_state["state"] = "MERGED"
+
+        def fake_gh(args, **_kwargs):
+            cmd = [str(x) for x in args]
+            gh_calls.append(cmd)
+            if cmd[:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps(
+                        {
+                            "state": pr_state["state"],
+                            "mergeable": "MERGEABLE",
+                            "mergeStateStatus": "CLEAN",
+                            "headRefOid": head,
+                        }
+                    ),
+                    "",
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        self.runner.sleep = fake_sleep
+        self.runner.gh = fake_gh
+        self.runner.current_pr_head_and_state = lambda pr, rev: (head, pr_state["state"])
+        self.runner.get_trial_merge_conflicts = lambda *_a: []
+        self.runner.wait_for_checks = lambda *_a: False
+        post_merge_calls = []
+
+        def fake_post_merge():
+            post_merge_calls.append(self.runner.state.get("step"))
+            self.runner.state["step"] = "merged"
+            raise SystemExit(0)
+
+        self.runner.post_merge_check = fake_post_merge
+
+        with self.assertRaises(SystemExit) as stopped:
+            self.runner.step_merge(head)
+
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertEqual(post_merge_calls, ["post_merge_check"])
+        self.assertFalse(any(c[:2] == ["pr", "merge"] for c in gh_calls))
+
+
 if __name__ == "__main__":
     unittest.main()
