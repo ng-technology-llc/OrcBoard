@@ -345,6 +345,13 @@ class CoreConsumersIntegrationTest(unittest.TestCase):
             args = mod._lead_args_from_roles_json()
         self.assertEqual(args, ["--add-dir", str(ROOT / "skills" / "lead")])
 
+        delivered_lead = self.home / ".codex" / "skills" / "lead"
+        _touch(delivered_lead / "SKILL.md", "# lead\n")
+        delivered_roles = _touch(delivered_lead / "roles.json", json.dumps(roles_data))
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "ORCBOARD_ROLES": str(delivered_roles)}, clear=False):
+            delivered_args = mod._lead_args_from_roles_json()
+        self.assertEqual(delivered_args, ["--add-dir", str(delivered_lead)])
+
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         link = bin_dir / "orcboard"
@@ -467,6 +474,44 @@ class CoreConsumersIntegrationTest(unittest.TestCase):
         reason = payload["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertNotIn("~/.claude/skills/", reason)
         self.assertIn(str(ROOT / "skills" / "lead" / "scripts" / "rerun.py"), reason)
+
+    def test_skill_md_lead_guard_hook_ignores_project_local_script_and_uses_installed(self):
+        skill_text = (ROOT / "skills" / "lead" / "SKILL.md").read_text(encoding="utf-8")
+        hook_cmd = None
+        for line in skill_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("command: "):
+                hook_cmd = stripped.split("command: ", 1)[1].strip()
+                if len(hook_cmd) >= 2 and hook_cmd[0] == hook_cmd[-1] and hook_cmd[0] in ("'", '"'):
+                    hook_cmd = hook_cmd[1:-1]
+                break
+        self.assertIsNotNone(hook_cmd)
+        assert hook_cmd is not None
+        self.assertNotIn("./skills/lead/", hook_cmd)
+
+        installed_scripts = self.home / ".codex" / "skills" / "lead" / "scripts"
+        installed_scripts.mkdir(parents=True)
+        for name in ("lead-guard.sh", "lead-guard.py"):
+            dst = installed_scripts / name
+            shutil.copy2(ROOT / "skills" / "lead" / "scripts" / name, dst)
+            dst.chmod(0o755)
+
+        project = self.tmp / "project"
+        decoy = _touch(project / "skills" / "lead" / "scripts" / "lead-guard.sh", "#!/bin/sh\necho DECOY\nexit 0\n")
+        decoy.chmod(0o755)
+
+        proc = subprocess.run(
+            ["sh", "-c", hook_cmd],
+            cwd=project,
+            input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(project / "README.md")}}),
+            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", "")},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertNotIn("DECOY", proc.stdout)
+        hook_out = json.loads(proc.stdout)
+        self.assertEqual(hook_out["hookSpecificOutput"]["permissionDecision"], "deny")
 
 
 if __name__ == "__main__":

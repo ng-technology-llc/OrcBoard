@@ -2037,6 +2037,36 @@ class RolesMultiRootResolutionTest(unittest.TestCase):
                 [expected_lead_dir],
             )
 
+    def test_delivered_copy_expands_add_dir_to_running_skill_dir_not_checkout(self):
+        with tempfile.TemporaryDirectory(prefix="roles-delivered-") as tmp:
+            root = Path(tmp)
+            checkout_lead = str((ROOT / "skills" / "lead").resolve())
+            for label, sub in (("claude", (".claude", "skills", "lead")), ("codex", (".codex", "skills", "lead"))):
+                with self.subTest(installed=label):
+                    home = root / f"home-{label}"
+                    delivered_lead = home.joinpath(*sub)
+                    shutil.copytree(ROOT / "skills" / "lead", delivered_lead)
+                    env = {
+                        "HOME": str(home),
+                        "ORCBOARD_HOME": str(ROOT),
+                        "LEAD_ROLES_LOCAL": str(root / f"no-local-{label}.json"),
+                        "PATH": os.environ.get("PATH", ""),
+                    }
+                    for cmd in (
+                        ["get", "implement", "--risk", "high", "--skip", "agy,codex"],
+                        ["get", "lead"],
+                    ):
+                        proc = REAL_RUN(
+                            [sys.executable, str(delivered_lead / "scripts" / "roles.py"), *cmd],
+                            cwd=root,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                        )
+                        self.assertIn(f"--add-dir {delivered_lead}", proc.stdout, proc.stdout)
+                        self.assertNotIn(checkout_lead, proc.stdout, proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

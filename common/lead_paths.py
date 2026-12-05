@@ -698,10 +698,27 @@ def herdr_skill_resolution(
     )
 
 
+def _matching_skill_dir(skill: str, skill_dir: Path | str | None) -> Path | None:
+    """Return *skill_dir* when it represents the running copy of *skill*."""
+    if skill_dir is None:
+        return None
+    sd = Path(skill_dir)
+    if sd.name == skill:
+        return sd
+    if skill == "lead" and (
+        (sd / "SKILL.md").is_file()
+        or (sd / "roles.json").is_file()
+        or (sd / "scripts" / "roles.py").is_file()
+    ):
+        return sd
+    return None
+
+
 def expand_skill_arg(
     argument: str,
     *,
     repo_dir: Path | str | None | object = _UNSET,
+    skill_dir: Path | str | None = None,
     home: Path | str | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str:
@@ -715,6 +732,11 @@ def expand_skill_arg(
                 skill = parts[0]
                 rel = parts[1] if len(parts) > 1 else ""
                 kind = "any" if rel else "dir"
+                matched_dir = _matching_skill_dir(skill, skill_dir)
+                if matched_dir is not None:
+                    local_cand = (matched_dir / rel) if rel else matched_dir
+                    if _matches_kind(local_cand, kind):
+                        return str(local_cand)
                 builtin_res = resolve_builtin_skill(
                     skill,
                     rel,

@@ -43,7 +43,8 @@ REQUIRED_ROLES = (
     "merge-main",
     "relay",
 )
-DEFAULT_TABLE = Path(__file__).resolve().parent.parent / "roles.json"
+SKILL_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_TABLE = SKILL_DIR / "roles.json"
 
 
 def get_default_table_path() -> Path:
@@ -1149,7 +1150,7 @@ def quote_argument(argument: str) -> str:
 
 
 def expand_home_argument(argument: str) -> str:
-    return _product.expand_skill_arg(argument, skill_dir=get_default_table_path().parent)
+    return _product.expand_skill_arg(argument, skill_dir=SKILL_DIR)
 
 
 def argument_value(arguments: list[str], *flags: str) -> str | None:

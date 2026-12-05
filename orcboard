@@ -1098,7 +1098,15 @@ def _lead_args_from_roles_json():
         agent = (data.get("agents") or {}).get(role.get("use")) or {}
         args = agent.get("args")
         if isinstance(args, list) and args and all(isinstance(arg, str) for arg in args):
-            return [lead_paths.expand_skill_arg(arg, repo_dir=HERE) for arg in args]
+            skill_dir = (
+                target.parent
+                if (
+                    (target.parent / "SKILL.md").is_file()
+                    or (target.parent / "scripts" / "roles.py").is_file()
+                )
+                else None
+            )
+            return [lead_paths.expand_skill_arg(arg, repo_dir=HERE, skill_dir=skill_dir) for arg in args]
     except (OSError, TypeError, ValueError, AttributeError):
         pass
     return None

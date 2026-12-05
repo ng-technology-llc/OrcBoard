@@ -8,7 +8,7 @@ hooks:
     - matcher: "Edit|Write|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: 'for g in "./skills/lead/scripts/lead-guard.sh" "$HOME/.claude/skills/lead/scripts/lead-guard.sh" "$HOME/.codex/skills/lead/scripts/lead-guard.sh" "$HOME/.agents/skills/lead/scripts/lead-guard.sh"; do [ -f "$g" ] && exec sh "$g"; done; exit 0'
+          command: 'for g in "$HOME/.claude/skills/lead/scripts/lead-guard.sh" "$HOME/.codex/skills/lead/scripts/lead-guard.sh" "$HOME/.agents/skills/lead/scripts/lead-guard.sh"; do [ -f "$g" ] && exec sh "$g"; done; exit 0'
 ---
 
 # Lead

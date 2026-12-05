@@ -330,6 +330,39 @@ class MultiRootHelperTest(unittest.TestCase):
             self.assertFalse(data["missing_found"])
             self.assertEqual(data["cands"], 3)
 
+    def test_expand_skill_arg_prefers_running_lead_skill_dir_over_checkout(self):
+        from unittest import mock
+
+        repo_root = Path(__file__).resolve().parents[2]
+        scripts_dir = str(repo_root / "skills" / "lead" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import _product
+
+        with tempfile.TemporaryDirectory(prefix="lead-prod-skilldir-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            delivered_lead = home / ".codex" / "skills" / "lead"
+            (delivered_lead / "scripts").mkdir(parents=True)
+            (delivered_lead / "SKILL.md").write_text("# lead\n", encoding="utf-8")
+            codex_catchup = home / ".codex" / "skills" / "catch-up" / "scripts" / "catchup.py"
+            codex_catchup.parent.mkdir(parents=True)
+            codex_catchup.write_text("# catchup\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"HOME": str(home), "ORCBOARD_HOME": str(repo_root)}, clear=False):
+                self.assertEqual(
+                    _product.expand_skill_arg("~/.claude/skills/lead", skill_dir=delivered_lead, home=home),
+                    str(delivered_lead),
+                )
+                self.assertEqual(
+                    _product.expand_skill_arg(
+                        "~/.claude/skills/catch-up/scripts/catchup.py",
+                        skill_dir=delivered_lead,
+                        home=home,
+                    ),
+                    str(repo_root / "skills" / "catch-up" / "scripts" / "catchup.py"),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
