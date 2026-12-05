@@ -3,7 +3,7 @@
 
 从标准输入读 `prompt`、`transcript_path`、`cwd`。
 Owner 隔 1 小时以上再说话、或这句在问进度时，往标准输出写一段附加上下文，
-提示模型回答前先跑 `python3 ~/.claude/skills/catch-up/scripts/catchup.py` 看全貌；
+提示模型回答前先跑对应的 `catchup.py` 看全貌；
 回复里不贴简报原文，直接答这句，有要 Owner 定或卡住要他出手的事一句带上。
 
 不是 Owner 在说话（链接工作树里的会话、机器发来的话）、catch-up 技能还没投递、
@@ -17,10 +17,43 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-CATCHUP_SCRIPT = Path("~/.claude/skills/catch-up/scripts/catchup.py")
-CATCHUP_CMD = "python3 ~/.claude/skills/catch-up/scripts/catchup.py"
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+try:
+    from common import lead_paths
+except ImportError:
+    lead_paths = None
+
 GAP_SECONDS = 3600
 CHUNK_SIZE = 65536  # 64 KB：从会话记录尾部按块倒着读
+
+
+def resolve_catchup_script() -> Path | None:
+    """Resolve catchup.py from env, product checkout, or installed skill directories."""
+    if lead_paths is not None:
+        res = lead_paths.resolve_builtin_skill(
+            lead_paths.SKILL_CATCHUP,
+            Path("scripts") / "catchup.py",
+            env_var=lead_paths.ENV_CATCHUP_PY,
+            repo_dir=_REPO_ROOT,
+        )
+        return res.path
+    env_override = os.environ.get("ORCBOARD_CATCHUP_PY", "").strip()
+    if env_override:
+        cand = Path(os.path.expanduser(env_override))
+        return cand if cand.is_file() else None
+    candidates = [
+        _REPO_ROOT / "skills" / "catch-up" / "scripts" / "catchup.py",
+        *(
+            Path.home().joinpath(*parts) / "catch-up" / "scripts" / "catchup.py"
+            for parts in ((".claude", "skills"), (".codex", "skills"), (".agents", "skills"))
+        ),
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
 
 # 机器发来的消息的开头，不算 Owner 说的话
 SKIP_RE = re.compile(
@@ -189,7 +222,8 @@ def run():
         return
     if is_machine_text(prompt):
         return
-    if not CATCHUP_SCRIPT.expanduser().is_file():
+    script = resolve_catchup_script()
+    if script is None:
         return
 
     asking_status = bool(STATUS_RE.search(prompt))
@@ -208,7 +242,7 @@ def run():
     else:
         prefix = "Owner 在问进度"
     sys.stdout.write(
-        f"{prefix}：回答前先跑 `{CATCHUP_CMD}` 看全貌；回复里不贴简报原文，直接答这句，有要他定或卡住要他出手的事一句带上\n"
+        f"{prefix}：回答前先跑 `python3 {script}` 看全貌；回复里不贴简报原文，直接答这句，有要他定或卡住要他出手的事一句带上\n"
     )
     sys.stdout.flush()
 

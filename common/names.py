@@ -1,15 +1,16 @@
 """Worker and lead role and naming conventions."""
 
 import json
-import os
 import re
+
+from common import lead_paths
 
 # Agent names are not branch names. watcher.BRANCH_NUM reads the suffix of
 # r149-2 as 2, so this deliberately uses its own pattern instead of reusing it.
 _WORKER_NAME = re.compile(r"^(?:[a-z]+-)?([a-z]+)(\d+)(?:-\d+|[b-z])?$")
 _OLD_LEAD_SUFFIX = re.compile(r"-old\d*$")
 
-DEFAULT_ROLES_PATH = "~/.claude/skills/lead/roles.json"
+DEFAULT_ROLES_PATH = str(lead_paths.roles_json_path())
 _ROLE_TAGS = {
     "implement": {"kind": "worker", "word": "实现"},
     "test-writer": {"kind": "worker", "word": "测试"},
@@ -41,9 +42,9 @@ def is_lead_name(name):
 
 def _role_letters(path=None):
     """Map configured worker letters to role keys, falling back in callers."""
-    path = path or os.environ.get("ORCBOARD_ROLES") or DEFAULT_ROLES_PATH
+    target = lead_paths.expand_user_path(path) if path is not None else lead_paths.roles_json_path()
     try:
-        with open(os.path.expanduser(path), encoding="utf-8") as f:
+        with open(target, encoding="utf-8") as f:
             roles = json.load(f).get("roles") or {}
         return {
             role["letter"]: key

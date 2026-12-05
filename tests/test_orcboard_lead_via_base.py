@@ -258,5 +258,27 @@ class HcLeadViaBaseTest(LeadViaBaseCase):
         self.assertEqual(len([line for line in text.splitlines() if line.strip()]), 1, text)
 
 
+class OrcboardCheckoutLeadFallbackTest(unittest.TestCase):
+    def test_lead_args_uses_checkout_defaults_and_expands_add_dir(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        loader = importlib.machinery.SourceFileLoader("orcboard_via_base_def", str(repo_root / "orcboard"))
+        spec = importlib.util.spec_from_loader("orcboard_via_base_def", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        clean_env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("ORCBOARD_ROLES", "ORCBOARD_ROLES_PY", "LEAD_ROLES_LOCAL")
+        }
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            args, err = mod._lead_args_from_roles_py()
+            json_args = mod._lead_args_from_roles_json()
+        self.assertIsNone(err, args)
+        self.assertIsNotNone(args)
+        self.assertIn(str(repo_root / "skills" / "lead"), args)
+        self.assertIsNotNone(json_args)
+        self.assertIn(str(repo_root / "skills" / "lead"), json_args)
+
+
 if __name__ == "__main__":
     unittest.main()

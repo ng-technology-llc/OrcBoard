@@ -44,13 +44,14 @@ import infer
 import readonly
 import resources_text
 import common.beats as beats
+from common import lead_paths
 
 from common.names import relay_letters
 from orc.base import github, terminal
 from orc.base.procs import SHELL_NAMES, process_info_dict
 
 LOG = logging.getLogger(__name__)
-AUDIT_SCRIPT = Path("~/.claude/skills/lead/scripts/audit.py").expanduser()
+AUDIT_SCRIPT = lead_paths.audit_script_path()
 AUDIT_TIMEOUT = 600
 # A full audit that takes longer than this is written to server.log, so a slow clean can be explained later.
 SLOW_AUDIT_SECONDS = 180
@@ -1382,10 +1383,10 @@ def _replay_judgement(item, changed, removed):
 
 
 class Resources:
-    def __init__(self, audit=AUDIT_SCRIPT, audit_cwd=None, run=None, kill=None, clock=None,
+    def __init__(self, audit=None, audit_cwd=None, run=None, kill=None, clock=None,
                  keep_path=BOARD_KEEP_PATH, local_keep=None, seen_path=None, wall=None,
                  clean_log_path=None):
-        self.audit = Path(audit)
+        self.audit = Path(audit) if audit is not None else lead_paths.audit_script_path()
         # The declaration reader of the audit.py this board runs (#1583); None declares nothing.
         self._reclaim = _load_reclaim(self.audit)
         # The board keep list (#685): the committed file, and the local one in the state directory.
@@ -1573,18 +1574,58 @@ class Resources:
             return GUARD_KEEP_UNREADABLE_ALL
         return self._lead_gate_reason()
 
+    def _is_checkout_audit(self, git):
+        """True when self.audit points at the checkout audit script in audit_cwd or its main checkout."""
+        rel_audit = lead_paths.CHECKOUT_AUDIT_REL
+        try:
+            audit_real = Path(os.path.realpath(self.audit))
+        except OSError:
+            return False
+        cwd_path = Path(self.audit_cwd)
+        candidate_roots = [cwd_path]
+        if audit_real != Path(os.path.realpath(cwd_path / rel_audit)):
+            ok_top, top_out = self._call([*git, "rev-parse", "--show-toplevel"])
+            if ok_top and top_out.strip():
+                candidate_roots.append(Path(top_out.strip()))
+            ok_common, common_out = self._call([*git, "rev-parse", "--git-common-dir"])
+            if ok_common and common_out.strip():
+                common_dir = Path(common_out.strip())
+                if not common_dir.is_absolute():
+                    common_dir = cwd_path / common_dir
+                try:
+                    resolved_common = common_dir.resolve()
+                except OSError:
+                    resolved_common = common_dir
+                if resolved_common.name == ".git":
+                    candidate_roots.append(resolved_common.parent)
+        for root in candidate_roots:
+            try:
+                if audit_real == Path(os.path.realpath(root / rel_audit)):
+                    return True
+            except OSError:
+                continue
+        return False
+
     def _lead_gate_reason(self):
         """"" when the delivered lead skill (the project_commit of its .ng-managed.json, beside the audit.py this board
-        runs) contains the three lead merges L1-L3; otherwise why not. Asked of the board's own repository; one
-        without any of the three is judged by _root_gate_reason."""
-        record = self.audit.parent.parent / LEAD_DELIVERY_NAME
-        try:
-            commit = json.loads(record.read_text(encoding="utf-8")).get("project_commit")
-        except (OSError, ValueError, AttributeError):
-            return AUTO_PAUSE_RECORD
-        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,64}", commit):
-            return AUTO_PAUSE_RECORD
+        runs) or the checkout's own skills/lead/scripts/audit.py against HEAD contains the three lead merges L1-L3;
+        otherwise why not. Asked of the board's own repository; one without any of the three is judged by _root_gate_reason."""
         git = ["git", "-C", str(self.audit_cwd)]
+        record = self.audit.parent.parent / LEAD_DELIVERY_NAME
+        if record.exists():
+            try:
+                commit = json.loads(record.read_text(encoding="utf-8")).get("project_commit")
+            except (OSError, ValueError, AttributeError):
+                return AUTO_PAUSE_RECORD
+            if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,64}", commit):
+                return AUTO_PAUSE_RECORD
+        elif self._is_checkout_audit(git):
+            ok_head, head_out = self._call([*git, "rev-parse", "HEAD"])
+            commit = head_out.strip() if ok_head else ""
+            if not re.fullmatch(r"[0-9a-f]{7,64}", commit):
+                return f"{AUTO_PAUSE_LEAD}（缺 {LEAD_SKILL_MERGES[0][0]}）"
+        else:
+            return AUTO_PAUSE_RECORD
         inside = [self._call([*git, "cat-file", "-e", f"{merge}^{{commit}}"])[0] for _label, merge in LEAD_SKILL_MERGES]
         if any(inside):
             # The old history (or some of it): each merge asked as before; one not in the checkout fails its question.

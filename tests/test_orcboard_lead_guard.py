@@ -1292,5 +1292,29 @@ class FakeHerdrServesTheBaseTest(LeadGuardCase):
         self.assertEqual(option_values(started[0], "--timeout"), ["90000"])
 
 
+class LeadGuardCheckoutDefaultTest(unittest.TestCase):
+    def test_lead_guard_env_args_uses_checkout_shim_without_env_override(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        loader = importlib.machinery.SourceFileLoader("orcboard_guard_default_test", str(repo_root / "orcboard"))
+        spec = importlib.util.spec_from_loader("orcboard_guard_default_test", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory(prefix="orc-guard-def-") as tmp:
+            proj = Path(tmp)
+            coord = proj / ".scratch" / "coord"
+            coord.mkdir(parents=True)
+            (coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
+            clean_env = {k: v for k, v in os.environ.items() if k != "ORCBOARD_ROLES_PY"}
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                args, err = mod.lead_guard_env_args(proj)
+
+        self.assertIsNone(err)
+        expected_shim = str(repo_root / "skills" / "lead" / "scripts" / "shim")
+        self.assertIn("LEAD_PRIVACY=required", args)
+        path_entry = next(v for v in args if v.startswith("PATH="))
+        self.assertEqual(path_entry.split("=", 1)[1].split(os.pathsep)[0], expected_shim)
+
+
 if __name__ == "__main__":
     unittest.main()

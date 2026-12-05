@@ -323,5 +323,91 @@ class DoctorHerdrTest(unittest.TestCase):
                 self.assertEqual(header or body.get("pane"), "t1b")
 
 
+class DoctorHcSkillGateTest(unittest.TestCase):
+    @staticmethod
+    def _load_doctor():
+        spec = importlib.util.spec_from_file_location(
+            "doctor_hc_skill_under_test",
+            Path(__file__).resolve().parents[1] / "tools" / "doctor.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_hc_base_skips_herdr_skill_gate_while_active_herdr_checks_multi_root(self):
+        doctor = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-hc-skill-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            home.mkdir()
+            repo.mkdir()
+            hc_state = root / "hc-state.json"
+            fake_hc.init_state(hc_state)
+            fake_hc.install_fake_hc(hc_state)
+            self.addCleanup(run.clear_fakes)
+            with mock.patch.object(readonly, "ENABLED", True):
+                hc_results = doctor.check_all(
+                    home=home,
+                    repo=repo,
+                    which_fn=lambda name: "/fake/bin/hc" if name == "hc" else None,
+                    runner=lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    python=sys.executable,
+                    version_info=(3, 12, 0),
+                    quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    http_get=lambda *a, **kw: None,
+                    platform="linux",
+                    env={"HOME": str(home)},
+                )
+            self.assertFalse(any(r.name == "skill herdr" for r in hc_results))
+
+            herdr_missing = doctor.check_skills(home, repo=repo, env={"HOME": str(home)}, herdr_active=True)
+            herdr_row = next(r for r in herdr_missing if r.name == "skill herdr")
+            self.assertEqual(herdr_row.status, "warn")
+
+            codex_herdr = home / ".codex" / "skills" / "herdr" / "SKILL.md"
+            codex_herdr.parent.mkdir(parents=True)
+            codex_herdr.write_text("# herdr\n", encoding="utf-8")
+            herdr_present = doctor.check_skills(home, repo=repo, env={"HOME": str(home)}, herdr_active=True)
+            self.assertEqual(next(r for r in herdr_present if r.name == "skill herdr").detail, str(codex_herdr))
+
+    def test_check_all_checks_herdr_skill_when_legacy_herdr_active(self):
+        doctor = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-legacy-herdr-skill-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            home.mkdir()
+            repo.mkdir()
+
+            def run_check_all():
+                return doctor.check_all(
+                    home=home,
+                    repo=repo,
+                    which_fn=lambda name: "/fake/bin/herdr" if name == "herdr" else None,
+                    runner=lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    python=sys.executable,
+                    version_info=(3, 12, 0),
+                    quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    http_get=lambda *a, **kw: None,
+                    platform="linux",
+                    env={"HOME": str(home)},
+                )
+
+            with mock.patch.object(readonly, "ENABLED", True):
+                missing_results = run_check_all()
+                herdr_warn = next((r for r in missing_results if r.name == "skill herdr"), None)
+                self.assertIsNotNone(herdr_warn)
+                self.assertEqual(herdr_warn.status, "warn")
+
+                codex_herdr = home / ".codex" / "skills" / "herdr" / "SKILL.md"
+                codex_herdr.parent.mkdir(parents=True)
+                codex_herdr.write_text("# herdr\n", encoding="utf-8")
+                present_results = run_check_all()
+                herdr_ok = next((r for r in present_results if r.name == "skill herdr"), None)
+                self.assertIsNotNone(herdr_ok)
+                self.assertEqual((herdr_ok.status, herdr_ok.detail), ("ok", str(codex_herdr)))
+
+
 if __name__ == "__main__":
     unittest.main()

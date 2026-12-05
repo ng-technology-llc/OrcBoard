@@ -80,7 +80,7 @@ Handle each printed line in order:
 
 `wake.py` runs, in order, owed replies (`owed:`), `ticket-gate.py`, `skill-version.sh`, the relay scan,
 the watchdog check (`watch: not running`),
-`~/.claude/skills/account-pool/scripts/pool.py refresh` when the ledger is over
+`pool.py refresh`（`account-pool` 技能按 `LEAD_POOL_SCRIPT`、本地配置、同级目录与已安装技能目录依次解析） when the ledger is over
 30 minutes old, the ledger stage (`ledger.py sync`, which prints the `confirm-due:`, `request-bad:`, `request-missing:`, and `question-unlinked:` lines), `cleanup.py --close-finished --yes`, the main-checkout
 fast-forward, and `ticket-gate.py --new`. Apart from fast-forwarding the main
 checkout when its conditions hold and registers confirmations in `confirms.json`, it does not change `skill-baseline`, relay
@@ -133,8 +133,7 @@ Before dispatching candidate tickets:
 When woken by a `merged:` signal (printed by `watch.py`, §7, as `merged: #<n> <sha>`):
 
 1. For tickets in this repository, verify that skill delivery has reached the
-   merged commit (checking `~/.claude/skills/<id>/.ng-managed.json` or
-   `tools/sync_sources.py --status`).
+   merged commit (checking `<id>/.ng-managed.json` under the active skill root `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`, or `tools/sync_sources.py --status`).
 2. Tell the Owner what was merged and any risk or decision that needs them,
    plainly and without the process.
 3. For each request in `requests.json` whose work is now merged and reported to the Owner, run `python3 <skill-dir>/scripts/requests.py done --id <R> --did "…" --result "…" --now "…"`; `did` and `result` are one or two 书面陈述句 each (rules in [REQUESTS.md](REQUESTS.md)). `--now` is a 书面陈述句 (rules in [REQUESTS.md](REQUESTS.md)) with the same meaning as the sentence you just told the Owner; do not copy that spoken sentence (不照抄), so the board shows what they heard.
@@ -452,7 +451,7 @@ When woken by a `wake:` signal from relay, branch on the reason. `watch.py` (§7
   Handle it following the merge rules in `DELIVERY.md`. When a merge error
   turned out to be a merge that had already happened, the relay does not wake;
   it logs `merge-error-but-merged` in `<coord-dir>/relay-<n>.log` instead.
-- **`~/.claude/skills/account-pool/scripts/pool.py` output with `owner:`:** Immediately report the notice to the Owner.
+- **`pool.py` output with `owner:`:** Immediately report the notice to the Owner.
 - **`contract-error`:** Relay refused to write a record that breaks the board
   contract (`contract/docs/contract/lead-board.md`), so the previous
   `relay-<n>.json` stays. Read the `contract-error` lines in
