@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import time
+import types
 import unittest
 from unittest import mock
 
@@ -364,6 +366,10 @@ class MergeBatchRemovedCase(BaseCase):
         self.write_relay(9001, {"issue": 9001, "step": "merged", "merged_sha": "0123456789abcdef"})
 
         sleeps = []
+
+        class _StopLoop(BaseException):
+            pass
+
         argv = [
             "watch.py",
             "--prefix",
@@ -376,6 +382,11 @@ class MergeBatchRemovedCase(BaseCase):
             "45",
         ]
         env = {**self.env(), **fake_env()}
+        fake_time_1 = types.SimpleNamespace(monotonic=time.monotonic, sleep=sleeps.append)
+        fake_time_2 = types.SimpleNamespace(
+            monotonic=time.monotonic,
+            sleep=mock.Mock(side_effect=_StopLoop),
+        )
         out1 = io.StringIO()
         prev_cwd = os.getcwd()
         os.chdir(self.project)
@@ -383,7 +394,7 @@ class MergeBatchRemovedCase(BaseCase):
             with mock.patch.dict(os.environ, env, clear=False), \
                     mock.patch.object(sys, "argv", argv), \
                     mock.patch.object(watch, "orphan_reason", return_value=""), \
-                    mock.patch.object(watch.time, "sleep", side_effect=sleeps.append), \
+                    mock.patch.object(watch, "time", fake_time_1), \
                     contextlib.redirect_stdout(out1):
                 code = watch.main()
 
@@ -391,14 +402,11 @@ class MergeBatchRemovedCase(BaseCase):
             self.assertEqual(sleeps, [])
             self.assertEqual(out1.getvalue().splitlines(), ["merged: #9001 012345678"])
 
-            class _StopLoop(BaseException):
-                pass
-
             out2 = io.StringIO()
             with mock.patch.dict(os.environ, env, clear=False), \
                     mock.patch.object(sys, "argv", argv), \
                     mock.patch.object(watch, "orphan_reason", return_value=""), \
-                    mock.patch.object(watch.time, "sleep", side_effect=_StopLoop), \
+                    mock.patch.object(watch, "time", fake_time_2), \
                     contextlib.redirect_stdout(out2):
                 with self.assertRaises(_StopLoop):
                     watch.main()
