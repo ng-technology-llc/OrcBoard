@@ -630,27 +630,63 @@ def check_codex_auth(home, runner, quiet_runner=run_quietly, which_fn=which, pla
     return [missing("codex auth command", f"auth.command 退出码 {result.returncode}；钥匙串里没有这个条目时按 docs/setup.md 第 4 步补")]
 
 
+SELF_MANAGED_SKILLS = (lead_paths.SKILL_LEAD, lead_paths.SKILL_CATCHUP)
+
+
+def _self_installed_skills(home):
+    """Return [(root_rel_str, skill, project_commit)] for valid orcboard self-installed skills under home."""
+    found = []
+    for root_rel, root_dir in zip(lead_paths.INSTALLED_SKILL_ROOT_RELS, lead_paths.installed_skill_roots(home=home)):
+        root_label = "/".join(root_rel)
+        for skill in SELF_MANAGED_SKILLS:
+            marker = root_dir / skill / ".ng-managed.json"
+            if not marker.is_file():
+                continue
+            try:
+                data = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("managed_by") != "orcboard":
+                continue
+            commit = data.get("project_commit")
+            if isinstance(commit, str) and commit.strip():
+                found.append((root_label, skill, commit.strip()))
+    return found
+
+
+def _format_self_installed(self_installed):
+    versions = sorted({commit[:7] for _root, _skill, commit in self_installed})
+    roots = list(dict.fromkeys(f"~/{root}" for root, _skill, _commit in self_installed))
+    return f"OrcBoard 自装托管（版本 {'、'.join(versions)}；位置：{'、'.join(roots)}）"
+
+
 def check_skill_sync(home, python, runner):
-    """Call the skills repository's own read-only check from its synced copy, which is never behind origin/main.
+    """Report self-installed orcboard skills and/or call the external skills repository's read-only check.
 
     `--repo` matters: run against a stale shared checkout, the same command reads an old
     catalog and reports skills as misplaced.
     """
+    self_installed = _self_installed_skills(home)
     found = sorted(path for path in (home / SYNC_SOURCE).glob("*/tools/sync_skills.py") if path.is_file())
     if not found:
+        if self_installed:
+            return [ok("skill sync", _format_self_installed(self_installed))]
         return [warn("skill sync", f"{home / SYNC_SOURCE} 下没有带 tools/sync_skills.py 的目录，它由技能仓库提供；"
                                    "clone 技能仓库并跑 tools/sync_sources.py --prepare 后再查")]
+    results = []
+    if self_installed:
+        results.append(ok("skill self-install", _format_self_installed(self_installed)))
     if len(found) > 1:
         names = "、".join(path.parent.parent.name for path in found)
-        return [warn("skill sync", f"{home / SYNC_SOURCE} 下带 tools/sync_skills.py 的目录有 {len(found)} 个（{names}），"
+        return results + [warn("skill sync", f"{home / SYNC_SOURCE} 下带 tools/sync_skills.py 的目录有 {len(found)} 个（{names}），"
                                    "不知道该用哪个；只留技能仓库那个后再查")]
     script = found[0]
     root = script.parent.parent
     out = _call(runner, [python, str(script), "--repo", str(root), "--home", str(home), "--check"])
     if out is not None and out.returncode == 0:
-        return [ok("skill sync", "sync_skills.py --check 通过")]
+        return results + [ok("skill sync", "sync_skills.py --check 通过")]
     code = "跑不起来" if out is None else f"退出码 {out.returncode}"
-    return [warn("skill sync", f"sync_skills.py --check {code}，由技能仓库负责；跑 python3 {script} --repo {root} --check 看详情")]
+    return results + [warn("skill sync", f"sync_skills.py --check {code}，由技能仓库负责；跑 python3 {script} --repo {root} --check 看详情")]
 
 
 def check_account_pool(home, *, env=None):

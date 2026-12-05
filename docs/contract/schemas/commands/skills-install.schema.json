@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/commands/skills-install.schema.json",
+  "title": "orcboard skills install|sync",
+  "description": "orcboard skills install、sync --json 成功时的标准输出格式。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "ok",
+    "action",
+    "project_commit",
+    "skills",
+    "roots",
+    "installed"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "命令执行成功"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "install",
+        "sync"
+      ],
+      "description": "执行的技能安装动作"
+    },
+    "project_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$",
+      "description": "本次安装来源的 OrcBoard 检出提交号"
+    },
+    "skills": {
+      "type": "array",
+      "description": "OrcBoard 自有技能名称列表",
+      "items": {
+        "type": "string"
+      }
+    },
+    "roots": {
+      "type": "array",
+      "description": "本次安装或同步的目标根目录列表",
+      "items": {
+        "type": "string"
+      }
+    },
+    "installed": {
+      "type": "array",
+      "description": "写入各目标技能目录的托管记录列表",
+      "items": {
+        "$ref": "#/$defs/installed_item"
+      }
+    }
+  },
+  "$defs": {
+    "installed_item": {
+      "type": "object",
+      "required": [
+        "root",
+        "skill",
+        "path",
+        "managed_by",
+        "project_commit",
+        "content_hash",
+        "installed_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "目标安装根目录"
+        },
+        "skill": {
+          "type": "string",
+          "description": "技能目录名"
+        },
+        "path": {
+          "type": "string",
+          "description": "安装后的技能目录绝对路径"
+        },
+        "managed_by": {
+          "type": "string",
+          "const": "orcboard",
+          "description": "托管标记所有权"
+        },
+        "project_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,64}$",
+          "description": "写入 .ng-managed.json 的检出提交号"
+        },
+        "content_hash": {
+          "type": "string",
+          "minLength": 1,
+          "description": "技能内容摘要"
+        },
+        "installed_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "安装时间（带时区的 ISO 8601 时间）"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "ok": true,
+      "action": "install",
+      "project_commit": "0123456789abcdef0123456789abcdef01234567",
+      "skills": [
+        "lead",
+        "catch-up"
+      ],
+      "roots": [
+        "/srv/demo/.claude/skills",
+        "/srv/demo/.codex/skills",
+        "/srv/demo/.agents/skills"
+      ],
+      "installed": [
+        {
+          "root": "/srv/demo/.claude/skills",
+          "skill": "lead",
+          "path": "/srv/demo/.claude/skills/lead",
+          "managed_by": "orcboard",
+          "project_commit": "0123456789abcdef0123456789abcdef01234567",
+          "content_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "installed_at": "2026-12-01T08:00:00Z"
+        },
+        {
+          "root": "/srv/demo/.claude/skills",
+          "skill": "catch-up",
+          "path": "/srv/demo/.claude/skills/catch-up",
+          "managed_by": "orcboard",
+          "project_commit": "0123456789abcdef0123456789abcdef01234567",
+          "content_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "installed_at": "2026-12-01T08:00:00Z"
+        }
+      ]
+    }
+  ]
+}

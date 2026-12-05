@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/commands/skills-status.schema.json",
+  "title": "orcboard skills status",
+  "description": "orcboard skills status --json 的标准输出格式。",
+  "x-contract-version": 1,
+  "type": "object",
+  "required": [
+    "ok",
+    "project_commit",
+    "skills",
+    "roots",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true,
+      "description": "状态检查命令执行成功"
+    },
+    "project_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$",
+      "description": "当前 OrcBoard 检出提交号"
+    },
+    "skills": {
+      "type": "array",
+      "description": "OrcBoard 自有技能名称列表",
+      "items": {
+        "type": "string"
+      }
+    },
+    "roots": {
+      "type": "array",
+      "description": "检查的目标根目录列表",
+      "items": {
+        "type": "string"
+      }
+    },
+    "entries": {
+      "type": "array",
+      "description": "每个目标根下自有技能的托管与同步状态",
+      "items": {
+        "$ref": "#/$defs/status_entry"
+      }
+    }
+  },
+  "$defs": {
+    "status_entry": {
+      "type": "object",
+      "required": [
+        "root",
+        "skill",
+        "path",
+        "state",
+        "managed_by",
+        "project_commit",
+        "content_hash",
+        "installed_at",
+        "in_sync",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "目标安装根目录"
+        },
+        "skill": {
+          "type": "string",
+          "description": "技能目录名"
+        },
+        "path": {
+          "type": "string",
+          "description": "技能目录路径"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "managed",
+            "unmanaged",
+            "missing"
+          ],
+          "description": "托管状态：managed（已托管）、unmanaged（存在未托管或受损目录）、missing（未安装）"
+        },
+        "managed_by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "托管标记中的 managed_by 值"
+        },
+        "project_commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "已安装目录记录的 project_commit"
+        },
+        "content_hash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "已安装目录记录的 content_hash"
+        },
+        "installed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "已安装目录记录的 installed_at"
+        },
+        "in_sync": {
+          "type": "boolean",
+          "description": "已安装目录是否与当前检出提交与内容摘要一致"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "未托管、受损或版本差异说明"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "ok": true,
+      "project_commit": "0123456789abcdef0123456789abcdef01234567",
+      "skills": [
+        "lead",
+        "catch-up"
+      ],
+      "roots": [
+        "/srv/demo/.claude/skills",
+        "/srv/demo/.codex/skills",
+        "/srv/demo/.agents/skills"
+      ],
+      "entries": [
+        {
+          "root": "/srv/demo/.claude/skills",
+          "skill": "lead",
+          "path": "/srv/demo/.claude/skills/lead",
+          "state": "managed",
+          "managed_by": "orcboard",
+          "project_commit": "0123456789abcdef0123456789abcdef01234567",
+          "content_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "installed_at": "2026-12-01T08:00:00Z",
+          "in_sync": true,
+          "detail": null
+        },
+        {
+          "root": "/srv/demo/.codex/skills",
+          "skill": "lead",
+          "path": "/srv/demo/.codex/skills/lead",
+          "state": "unmanaged",
+          "managed_by": null,
+          "project_commit": null,
+          "content_hash": null,
+          "installed_at": null,
+          "in_sync": false,
+          "detail": "检测到外部同步或未托管目录（缺少 managed_by == \"orcboard\"）"
+        }
+      ]
+    }
+  ]
+}

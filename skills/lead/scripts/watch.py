@@ -1027,6 +1027,18 @@ def this_repo_in_sources(home: Path, checkout: str) -> bool:
     return False
 
 
+def is_self_installed_lead(user_home: Path | None = None) -> bool:
+    """True when any installed skill root holds a lead marker with managed_by == 'orcboard'."""
+    for root in _product.installed_skill_roots(home=user_home):
+        marker = root / "lead" / ".ng-managed.json"
+        if not marker.is_file():
+            continue
+        data = read_json_object(marker)
+        if data.get("managed_by") == "orcboard":
+            return True
+    return False
+
+
 def background_pass(
     coord_dir: str, now: datetime, home: Path | None = None
 ) -> list[tuple[str, str, str]]:
@@ -1039,6 +1051,9 @@ def background_pass(
     it or on a newer commit. It reads ~/.ng-skill-sync only, never writes there, and never
     fetches. A missing or malformed file, or a commit this repository does not have, raises nothing.
     """
+    user_home = home.parent if (home is not None and home.name == SYNC_DIR_NAME) else None
+    if is_self_installed_lead(user_home=user_home):
+        return []
     home = home or sync_dir()
     checkout = main_checkout(coord_dir)
     if checkout is None or not this_repo_in_sources(home, checkout):
@@ -1139,6 +1154,9 @@ def project_gate_pass(coord_dir: str, home: Path | None = None) -> list[tuple[st
     there and never fetches. A missing or malformed file, a source that is not this checkout,
     or a commit this repository does not have raises nothing.
     """
+    user_home = home.parent if (home is not None and home.name == SYNC_DIR_NAME) else None
+    if is_self_installed_lead(user_home=user_home):
+        return []
     home = home or sync_dir()
     checkout = main_checkout(coord_dir)
     if checkout is None:

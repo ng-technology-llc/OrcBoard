@@ -9,6 +9,7 @@
 | 块 | 组 |
 |---|---|
 | 入口和安装 | 不带组，就是今天 `orcboard` 的老词：不带词、`start`、`stop`、`restart`、`status`、`open`、`logs`、`run`、`autostart`、`hooks`、`doctor`、`tunnel`、`ui-build`、`lead`、`lead-loop` |
+| 技能自装 | `skills` — 把 OrcBoard 仓库自有技能装到本机 AI 工具目录并查托管状态 |
 | 底座 | `term` / `ai` — 终端、各家 AI 的工具表 |
 | 防泄露 | `privacy` |
 | 派工 | `dispatch` |
@@ -160,3 +161,33 @@
 - `--json` 的 schema：无（交互式监督循环，不设 `--json`）。
 - 会用到的退出码：0（正常结束）、1（60 秒内连续正常退出 3 次触发熔断或启动失败）、127（找不到 `claude`）或沿用 `claude` 的非零退出码。
 - 会写哪些文件：无本地文件（仅经 `terminal.set_labels` 更新当前终端的 `orc.session_id` 标签）。
+
+### `orcboard skills install`
+
+- 命令：`orcboard skills install [--dir <目录>] [--json]`
+- 做什么（一句）：把 OrcBoard 自有技能（`skills/lead`、`skills/catch-up`）原子安装到本机各 AI 工具目录（或 `--dir` 指定的目录）并写入 `.ng-managed.json` 托管标记；遇到未受 OrcBoard 托管的既有同名目录时拒绝覆盖并给出迁移指引。
+- 参数：`--dir <目录>`（把目标根换成这一个目录，不写 `$HOME` 下三处根）、`--json`（输出 JSON 对象）。
+- 文字输出的行首词：`installed:`（每项 `installed: <路径> (<短提交>)`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/skills-install.schema.json`（失败时输出 `{"ok": false, "error": {"code": "<词>", "message": "<原因>"}}`；例外：用法错不出 JSON，只打标准错误，退出 2）。
+- 会用到的退出码：0（全部安装成功）、2（用法错或参数不合法）、3（目标位置存在未受 OrcBoard 托管的同名目录，未改动任何文件并给出备份/移出指引）、5（读取检出或写入技能目录失败并回滚）。
+- 会写哪些文件：默认写 `~/.claude/skills/{lead,catch-up}`、`~/.codex/skills/{lead,catch-up}`、`~/.agents/skills/{lead,catch-up}` 及各自目录下的 `.ng-managed.json`（含 `managed_by`、`project_commit`、`content_hash`、`installed_at`）；传 `--dir <目录>` 时仅写 `<目录>/{lead,catch-up}`；不碰外部技能目录。
+
+### `orcboard skills sync`
+
+- 命令：`orcboard skills sync [--dir <目录>] [--json]`
+- 做什么（一句）：按当前 OrcBoard 检出刷新已受 OrcBoard 托管的自有技能副本并清理源里已删除的旧文件；遇到未托管目录时同样拒绝覆盖并退出 3。
+- 参数：`--dir <目录>`（把目标根换成这一个目录）、`--json`（输出 JSON 对象）。
+- 文字输出的行首词：`synced:`（每项 `synced: <路径> (<短提交>)`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/skills-install.schema.json`（失败时输出 `{"ok": false, "error": {"code": "<词>", "message": "<原因>"}}`；用法错退出 2）。
+- 会用到的退出码：0（同步成功）、2（用法错或参数不合法）、3（存在未托管同名目录，全部目标一处不动）、5（读取检出或写入失败并回滚）。
+- 会写哪些文件：与 `orcboard skills install` 相同，采用临时 staging 目录准备与原子替换，失败回滚。
+
+### `orcboard skills status`
+
+- 命令：`orcboard skills status [--dir <目录>] [--json]`
+- 做什么（一句）：只读检查目标根下自有技能的托管标记、已装版本和与当前检出的同步状态。
+- 参数：`--dir <目录>`（只检查这一个目录）、`--json`（输出 JSON 对象）。
+- 文字输出的行首词：`skill:`（每项 `skill: <路径>\t<状态>\t<托管方>\t<短提交>\t<说明>`）。
+- `--json` 的 schema：`docs/contract/schemas/commands/skills-status.schema.json`（失败时输出 `{"ok": false, "error": {"code": "<词>", "message": "<原因>"}}`；用法错退出 2）。
+- 会用到的退出码：0（全部目标都已由 `orcboard` 合法托管）、1（查过了，存在缺失或未受 OrcBoard 托管的目录）、2（用法错或参数不合法）、5（无法读取当前检出）。
+- 会写哪些文件：无（只读）。

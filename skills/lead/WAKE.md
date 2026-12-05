@@ -133,7 +133,11 @@ Before dispatching candidate tickets:
 When woken by a `merged:` signal (printed by `watch.py`, §7, as `merged: #<n> <sha>`):
 
 1. For tickets in this repository, verify that skill delivery has reached the
-   merged commit (checking `<id>/.ng-managed.json` under the active skill root `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`, or `tools/sync_sources.py --status`).
+   merged commit: for OrcBoard self-installed skills, run `orcboard skills status`
+   (or check `managed_by == "orcboard"` and `project_commit` in `<id>/.ng-managed.json`
+   under `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`, refreshing via
+   `orcboard skills sync`); for externally synced skills, check `repository_commit`
+   in `<id>/.ng-managed.json` or `tools/sync_sources.py --status`.
 2. Tell the Owner what was merged and any risk or decision that needs them,
    plainly and without the process.
 3. For each request in `requests.json` whose work is now merged and reported to the Owner, run `python3 <skill-dir>/scripts/requests.py done --id <R> --did "…" --result "…" --now "…"`; `did` and `result` are one or two 书面陈述句 each (rules in [REQUESTS.md](REQUESTS.md)). `--now` is a 书面陈述句 (rules in [REQUESTS.md](REQUESTS.md)) with the same meaning as the sentence you just told the Owner; do not copy that spoken sentence (不照抄), so the board shows what they heard.
