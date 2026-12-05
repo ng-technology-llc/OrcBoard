@@ -3902,6 +3902,82 @@ def append_decision(coord_dir: Path, line: str) -> None:
         handle.write(f"{prefix}{line}\n")
 
 
+DISPATCH_PAUSED_FILE = "dispatch-paused.json"
+
+
+def resolve_dispatch_coord_dir(options: argparse.Namespace) -> Path:
+    """Resolve coordination directory for dispatch brake checks."""
+    raw_coord = getattr(options, "coord_dir", None)
+    if raw_coord is not None:
+        return Path(raw_coord)
+
+    raw_cwd = getattr(options, "cwd", None)
+    if raw_cwd and Path(raw_cwd).exists():
+        return coordfile.default_coord_dir(Path(raw_cwd).resolve())
+    return coordfile.default_coord_dir(Path.cwd())
+
+
+def read_dispatch_paused(coord_dir: Path) -> dict[str, Any]:
+    """Read <coord-dir>/dispatch-paused.json; malformed or unreadable files fail closed."""
+    path = Path(coord_dir) / DISPATCH_PAUSED_FILE
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if path.is_symlink():
+            return {
+                "paused": True,
+                "pause_merge": True,
+                "reason": "dispatch-paused.json broken symlink",
+                "error": "broken symlink",
+            }
+        return {
+            "paused": False,
+            "pause_merge": False,
+            "reason": "",
+            "error": None,
+        }
+    except (OSError, UnicodeDecodeError) as exc:
+        return {
+            "paused": True,
+            "pause_merge": True,
+            "reason": f"dispatch-paused.json unreadable: {exc}",
+            "error": str(exc),
+        }
+
+    try:
+        data = json.loads(raw_text)
+    except ValueError as exc:
+        return {
+            "paused": True,
+            "pause_merge": True,
+            "reason": f"dispatch-paused.json malformed: {exc}",
+            "error": str(exc),
+        }
+    if not isinstance(data, dict):
+        return {
+            "paused": True,
+            "pause_merge": True,
+            "reason": "dispatch-paused.json must be a JSON object",
+            "error": "not an object",
+        }
+
+    paused = data.get("paused", False)
+    pause_merge = data.get("pause_merge", False)
+    if not isinstance(paused, bool) or not isinstance(pause_merge, bool):
+        return {
+            "paused": True,
+            "pause_merge": True,
+            "reason": "dispatch-paused.json paused flags must be booleans",
+            "error": "invalid boolean",
+        }
+    return {
+        "paused": paused,
+        "pause_merge": pause_merge,
+        "reason": str(data.get("reason") or "").strip(),
+        "error": None,
+    }
+
+
 def dispatch_worker(
     options: argparse.Namespace,
     table: dict[str, Any],
@@ -3948,6 +4024,12 @@ def _dispatch_worker_impl(
         print(f"failed: role {role!r} is a process")
         return 4
     definition = risk_definition(definition, options.risk)
+
+    pause_state = read_dispatch_paused(resolve_dispatch_coord_dir(options))
+    if pause_state["paused"]:
+        detail = f": {pause_state['reason']}" if pause_state["reason"] else ""
+        print(f"refused: dispatch paused (dispatch_paused){detail}")
+        return 4
 
     pinned_role = ""
     pinned_agent = ""
