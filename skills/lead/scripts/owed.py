@@ -129,7 +129,7 @@ def extract_session_value(agent_data: dict[str, Any] | None) -> str | None:
 
 def herdr_agent_session(pane: str | None = None) -> str | None:
     """Look up the lead's current Claude session id from Herdr, or None if unavailable."""
-    target = (pane if pane is not None else os.environ.get("HERDR_PANE_ID", "")).strip()
+    target = (pane if pane is not None else (terminal.current_ref() or "")).strip()
     if not target:
         return None
     # 不用 terminal.get()：底座只认 agent_session.kind == "id"，而假 herdr 给 "session_id" 或省略 kind，改用 get 会让测试无法获取会话号。
