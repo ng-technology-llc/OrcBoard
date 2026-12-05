@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import fake_hc, fake_herdr, run
+from tests.support import fake_github, fake_hc, fake_herdr, run
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "skills" / "lead" / "scripts"
@@ -1717,6 +1717,585 @@ class RelayPauseBrakeTest(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 0)
         self.assertEqual(post_merge_calls, ["post_merge_check"])
         self.assertFalse(any(c[:2] == ["pr", "merge"] for c in gh_calls))
+
+
+class FinishMergedTargetCiTest(unittest.TestCase):
+    """非 main 合入后立刻写 step="merged" 并异步盯目标分支 CI，main 保持同步等待（#265）。"""
+
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-target-ci-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
+
+        self.repo = self.tmp / "storefront"
+        self.coord = self.tmp / "coord"
+        self.worktrees = self.tmp / "worktrees"
+        self.home = self.tmp / "home"
+        self.lead_state = self.tmp / "lead-state"
+        for directory in (self.repo, self.coord, self.worktrees / "orc-x7", self.home, self.lead_state):
+            directory.mkdir(parents=True)
+
+        self.sha_a, self.sha_b, self.sha_c = self._init_git_repo()
+
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr" / "herdr-state.json")
+        fake_herdr.add_workspace(self.herdr, "w1", label="proj", cwd=self.repo)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label="orc-x7")
+        fake_herdr.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.worktrees / "orc-x7")
+        fake_herdr.add_agent(self.herdr, "w1:p1", name="orc-x7", kind="claude", status="done")
+        fake_herdr.install_fake_herdr(self.herdr)
+
+        self.github = fake_github.new_world(self.tmp / "github" / "state.json", repo="example-org/demo")
+        fake_github.add_issue(self.github, 7, title="编的修复单")
+        fake_github.add_pr(self.github, 12, title="编的合并请求", head_ref="issue-7", head_sha=self.sha_b, closes=[7])
+        fake_github.install_fake_gh(self.github)
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_", "HC_"))
+        }
+        env.update(run.fake_env())
+        env["HOME"] = str(self.home)
+        env["HERDR_WORKSPACE_ID"] = "w1"
+        env["LEAD_STATE_DIR"] = str(self.lead_state)
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        table = mock.patch.object(relay.lead_cleanup, "get_process_table", return_value={})
+        table.start()
+        self.addCleanup(table.stop)
+
+    def _init_git_repo(self):
+        for args in (
+            ["git", "init", "-q", "-b", "main"],
+            ["git", "config", "user.name", "Relay Test"],
+            ["git", "config", "user.email", "relay-test@example.invalid"],
+            ["git", "config", "commit.gpgsign", "false"],
+        ):
+            done = run.run(args, cwd=self.repo)
+            self.assertEqual(done.code, 0, done.err)
+        shas = []
+        for idx in ("a", "b", "c"):
+            (self.repo / "file.txt").write_text(f"step {idx}\n", encoding="utf-8")
+            run.run(["git", "add", "file.txt"], cwd=self.repo)
+            done = run.run(["git", "commit", "-q", "-m", f"commit {idx}"], cwd=self.repo)
+            self.assertEqual(done.code, 0, done.err)
+            shas.append(run.run(["git", "rev-parse", "HEAD"], cwd=self.repo).out.strip())
+        return tuple(shas)
+
+    def _start_fake_parent_relay(self, issue=7):
+        """起一个仍在跑且命令行含 relay.py --issue <issue> 的假父进程，并在测试结束时回收。"""
+        fake_script = self.tmp / f"fake-parent-{issue}" / "relay.py"
+        fake_script.parent.mkdir(parents=True, exist_ok=True)
+        fake_script.write_text(
+            "import sys\nsys.stdout.write('ready\\n')\nsys.stdout.flush()\nsys.stdin.read()\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen(
+            [sys.executable, str(fake_script), "--issue", str(issue)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+
+        def cleanup():
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            else:
+                proc.wait(timeout=5)
+
+        self.addCleanup(cleanup)
+        self.assertEqual(proc.stdout.readline(), "ready\n")
+        self.assertIsNone(proc.poll())
+        return proc
+
+    def _make_runner(self, target="dev", required_checks=("test",), *, watch_target_ci=False, waiting_sha=""):
+        (self.coord / "dispatch.json").write_text(
+            json.dumps({"privacy": "off", "required_checks": list(required_checks), "skippable_checks": []}),
+            encoding="utf-8",
+        )
+        args = argparse.Namespace(
+            issue=7,
+            prefix="orc",
+            repo=self.repo,
+            target=target,
+            worktree_root=self.worktrees,
+            risk="normal",
+            impl_agent="",
+            impl_account="",
+            impl_model="",
+            impl_effort="",
+            pin=None,
+            pick=None,
+            start="implement",
+            max_rounds=2,
+            coord_dir=self.coord,
+            workspace="w1",
+            poll_interval=10.0,
+            dispatch_max_retries=12,
+            watch_target_ci=watch_target_ci,
+            waiting_main_sha=waiting_sha,
+        )
+        runner = relay.Relay(args)
+        runner.clock = lambda: 1000.0
+        runner.sleep = lambda _sec: None
+        return runner
+
+    def test_non_main_finish_merged_saves_merged_immediately_and_spawns_watcher(self):
+        runner = self._make_runner(target="dev", required_checks=("test",))
+        runner.state["step"] = "post_merge_check"
+        runner.state["waiting_main_sha"] = self.sha_b
+        runner.save_state("post_merge_check")
+
+        popen_calls = []
+        step_at_popen = []
+
+        def fake_popen(cmd, **kwargs):
+            saved = json.loads(runner.state_file.read_text(encoding="utf-8"))
+            step_at_popen.append(saved.get("step"))
+            popen_calls.append((list(cmd), dict(kwargs)))
+            return mock.MagicMock()
+
+        runner.popen = fake_popen
+        runner.wait_main_ci = lambda *_a, **_kw: self.fail("非 main 合入不应同步阻塞在 wait_main_ci")
+
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            with self.assertRaises(SystemExit) as stopped:
+                runner.finish_merged(12, self.sha_b, target_sha=self.sha_b)
+
+        self.assertEqual(stopped.exception.code, 0, printed.getvalue())
+        self.assertIn(f"merged: #7 PR #12 {self.sha_b}", printed.getvalue().splitlines())
+        self.assertEqual(step_at_popen, ["merged"], "拉起异步盯 CI 前必须先落盘 step='merged'")
+        saved_final = json.loads(runner.state_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved_final.get("step"), "merged")
+
+        self.assertEqual(len(popen_calls), 1)
+        cmd, kwargs = popen_calls[0]
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertNotIn("-I", cmd)
+        self.assertEqual(Path(cmd[1]).resolve(), Path(relay.__file__).resolve())
+        self.assertIn("--watch-target-ci", cmd)
+        self.assertEqual(cmd[cmd.index("--waiting-main-sha") + 1], self.sha_b)
+        for flag, expected in (
+            ("--issue", "7"),
+            ("--prefix", "orc"),
+            ("--repo", str(self.repo.resolve())),
+            ("--target", "dev"),
+            ("--worktree-root", str(self.worktrees.resolve())),
+            ("--risk", "normal"),
+            ("--coord-dir", str(self.coord.resolve())),
+            ("--workspace", "w1"),
+            ("--poll-interval", "10.0"),
+            ("--main-ci-poll-interval", "15.0"),
+            ("--main-ci-max-wait", "3600.0"),
+        ):
+            self.assertIn(flag, cmd, cmd)
+            self.assertEqual(cmd[cmd.index(flag) + 1], expected, flag)
+
+        self.assertEqual(Path(kwargs["cwd"]).resolve(), self.repo.resolve())
+        self.assertIs(kwargs["start_new_session"], True)
+        self.assertIs(kwargs["close_fds"], True)
+        self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+        self.assertIs(kwargs["stdout"], subprocess.DEVNULL)
+        self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_non_main_finish_merged_logs_spawn_oserror_without_blocking_exit(self):
+        runner = self._make_runner(target="dev", required_checks=("test",))
+        runner.state["step"] = "post_merge_check"
+        runner.save_state("post_merge_check")
+
+        def failing_popen(*_a, **_kw):
+            raise OSError("spawn unavailable")
+
+        runner.popen = failing_popen
+        runner.wait_main_ci = lambda *_a, **_kw: self.fail("非 main 合入不应同步调 wait_main_ci")
+
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            with self.assertRaises(SystemExit) as stopped:
+                runner.finish_merged(12, self.sha_b, target_sha=self.sha_b)
+
+        self.assertEqual(stopped.exception.code, 0, printed.getvalue())
+        self.assertIn(f"merged: #7 PR #12 {self.sha_b}", printed.getvalue().splitlines())
+        self.assertEqual(json.loads(runner.state_file.read_text(encoding="utf-8")).get("step"), "merged")
+        self.assertIn("spawn unavailable", runner.log_file.read_text(encoding="utf-8"))
+
+    def test_main_finish_merged_waits_main_ci_before_saving_merged(self):
+        runner = self._make_runner(target="main", required_checks=("test",))
+        runner.state["step"] = "post_merge_check"
+        runner.save_state("post_merge_check")
+
+        runner.popen = lambda *_a, **_kw: self.fail("main 目标不得改为异步 spawn")
+        observed_steps = []
+
+        def fake_wait_main_ci(sha, req, skip):
+            observed_steps.append(json.loads(runner.state_file.read_text(encoding="utf-8")).get("step"))
+            self.assertEqual(sha, self.sha_b)
+            self.assertEqual(req, ["test"])
+            self.assertEqual(skip, [])
+            return "passed", None
+
+        runner.wait_main_ci = fake_wait_main_ci
+
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            with self.assertRaises(SystemExit) as stopped:
+                runner.finish_merged(12, self.sha_b, target_sha=self.sha_b)
+
+        self.assertEqual(stopped.exception.code, 0, printed.getvalue())
+        self.assertEqual(observed_steps, ["post_merge_check"])
+        self.assertEqual(json.loads(runner.state_file.read_text(encoding="utf-8")).get("step"), "merged")
+        self.assertIn(f"merged: #7 PR #12 {self.sha_b}", printed.getvalue().splitlines())
+
+    def test_watch_target_ci_writes_and_clears_red_marker_without_creating_state_file(self):
+        runner = self._make_runner(target="dev", required_checks=("test",), watch_target_ci=True, waiting_sha=self.sha_b)
+        self.assertFalse(runner.state_file.exists(), "--watch-target-ci 初始化不应写 relay-7.json")
+
+        fake_github.add_run(
+            self.github,
+            101,
+            name="ci",
+            head_sha=self.sha_b,
+            branch="dev",
+            event="push",
+            status="completed",
+            conclusion="failure",
+            jobs=[("test", "failure")],
+        )
+        runner.watch_target_ci(self.sha_b)
+        red_file = self.coord / "dev-ci-red"
+        self.assertTrue(red_file.is_file(), "dev CI 失败应写出 dev-ci-red")
+        red_data = json.loads(red_file.read_text(encoding="utf-8"))
+        self.assertEqual(red_data.get("sha"), self.sha_b)
+        self.assertIn("test failed", red_data.get("failure", ""))
+        self.assertFalse(runner.state_file.exists(), "watch_target_ci 失败后不应创建 relay-7.json")
+
+        fake_github.add_run(
+            self.github,
+            102,
+            name="ci",
+            head_sha=self.sha_c,
+            branch="dev",
+            event="push",
+            status="completed",
+            conclusion="success",
+            jobs=[("test", "success")],
+        )
+        runner.watch_target_ci(self.sha_c)
+        self.assertFalse(red_file.exists(), "后继提交 CI 通过后应清除 dev-ci-red")
+        self.assertFalse(runner.state_file.exists(), "watch_target_ci 通过后不应创建 relay-7.json")
+
+        # 已有未清理的 relay-7.json（如仍在跑、命令行含 relay.py --issue 7 的父接力）时，
+        # --watch-target-ci 初始化不得误判 relay-running，也不得改写状态文件。
+        parent_proc = self._start_fake_parent_relay(issue=7)
+        original_state = json.dumps({"pid": parent_proc.pid, "step": "merged"})
+        runner.state_file.write_text(original_state, encoding="utf-8")
+        runner2 = self._make_runner(target="dev", required_checks=("test",), watch_target_ci=True, waiting_sha=self.sha_c)
+        runner2.watch_target_ci(self.sha_c)
+        self.assertEqual(runner.state_file.read_text(encoding="utf-8"), original_state)
+
+        # cancelled / timeout 仅记日志退出，不写红灯也不建 relay-7.json。
+        runner.state_file.unlink()
+        runner.wait_main_ci = lambda *_a, **_kw: ("cancelled", None)
+        runner.watch_target_ci(self.sha_b)
+        self.assertFalse(red_file.exists())
+        self.assertFalse(runner.state_file.exists())
+        runner.wait_main_ci = lambda *_a, **_kw: ("timeout", None)
+        runner.watch_target_ci(self.sha_b)
+        self.assertFalse(red_file.exists())
+        self.assertFalse(runner.state_file.exists())
+        log_text = runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("cancelled", log_text)
+        self.assertIn("timed out", log_text)
+
+    def _run_watch_target_ci_cli(self, waiting_sha):
+        return run.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "relay.py"),
+                "--watch-target-ci",
+                "--waiting-main-sha",
+                waiting_sha,
+                "--issue",
+                "7",
+                "--prefix",
+                "orc",
+                "--repo",
+                str(self.repo),
+                "--target",
+                "dev",
+                "--worktree-root",
+                str(self.worktrees),
+                "--risk",
+                "normal",
+                "--coord-dir",
+                str(self.coord),
+                "--workspace",
+                "w1",
+            ],
+            cwd=self.repo,
+        )
+
+    def test_cli_watch_target_ci_with_empty_checks_exits_zero_without_state_file(self):
+        (self.coord / "dispatch.json").write_text(
+            json.dumps({"privacy": "off", "required_checks": [], "skippable_checks": []}),
+            encoding="utf-8",
+        )
+        self.assertFalse((self.coord / "relay-7.json").exists())
+        done = self._run_watch_target_ci_cli(self.sha_b)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertFalse((self.coord / "relay-7.json").exists(), "CLI --watch-target-ci 不得创建 relay-7.json")
+
+        # 配非空 required_checks 且假 GitHub 上该提交已失败时，CLI 跑完退出 0、写出 dev-ci-red 且仍不建 relay-7.json。
+        (self.coord / "dispatch.json").write_text(
+            json.dumps({"privacy": "off", "required_checks": ["test"], "skippable_checks": []}),
+            encoding="utf-8",
+        )
+        fake_github.add_run(
+            self.github,
+            201,
+            name="ci",
+            head_sha=self.sha_b,
+            branch="dev",
+            event="push",
+            status="completed",
+            conclusion="failure",
+            jobs=[("test", "failure")],
+        )
+        done_fail = self._run_watch_target_ci_cli(self.sha_b)
+        self.assertEqual(done_fail.code, 0, done_fail.out + done_fail.err)
+        self.assertTrue((self.coord / "dev-ci-red").is_file())
+        self.assertFalse((self.coord / "relay-7.json").exists(), "CLI --watch-target-ci 写红灯后也不得建 relay-7.json")
+
+    def test_cli_watch_target_ci_ignores_live_parent_relay_state_file(self):
+        """relay-7.json 记着仍在跑的父接力进程（命令行含 relay.py --issue 7）时，CLI --watch-target-ci 仍退出 0、写出 dev-ci-red 且不改写状态文件。"""
+        parent_proc = self._start_fake_parent_relay(issue=7)
+        state_file = self.coord / "relay-7.json"
+        original_state = json.dumps({"pid": parent_proc.pid, "step": "merged"}, indent=2) + "\n"
+        state_file.write_text(original_state, encoding="utf-8")
+
+        (self.coord / "dispatch.json").write_text(
+            json.dumps({"privacy": "off", "required_checks": ["test"], "skippable_checks": []}),
+            encoding="utf-8",
+        )
+        fake_github.add_run(
+            self.github,
+            301,
+            name="ci",
+            head_sha=self.sha_b,
+            branch="dev",
+            event="push",
+            status="completed",
+            conclusion="failure",
+            jobs=[("test", "failure")],
+        )
+
+        done = self._run_watch_target_ci_cli(self.sha_b)
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertNotIn("relay-running", done.out)
+        red_file = self.coord / "dev-ci-red"
+        self.assertTrue(red_file.is_file(), "存在存活父接力状态文件时，CLI --watch-target-ci 仍应写出 dev-ci-red")
+        red_data = json.loads(red_file.read_text(encoding="utf-8"))
+        self.assertEqual(red_data.get("sha"), self.sha_b)
+        self.assertIn("test failed", red_data.get("failure", ""))
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original_state)
+
+
+class DoneStallTimeoutTest(unittest.TestCase):
+    """done 态无结论工人 90 秒触发 stalled，idle 保持 600 秒，working 与后台任务豁免不触发（#265）。"""
+
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-done-stall-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
+
+        self.repo = self.tmp / "storefront"
+        self.coord = self.tmp / "coord"
+        self.worktrees = self.tmp / "worktrees"
+        for directory in (self.repo, self.coord, self.worktrees / "orc-x7"):
+            directory.mkdir(parents=True)
+        (self.coord / "dispatch.json").write_text(json.dumps({"privacy": "off"}), encoding="utf-8")
+
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr" / "herdr-state.json")
+        fake_herdr.add_workspace(self.herdr, "w1", label="proj", cwd=self.repo)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label="orc-x7")
+        fake_herdr.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.worktrees / "orc-x7", screen="done screen\n")
+        fake_herdr.add_agent(self.herdr, "w1:p1", name="orc-x7", kind="claude", status="done")
+        fake_herdr.install_fake_herdr(self.herdr)
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_", "HC_"))
+        }
+        env.update(run.fake_env())
+        env["HERDR_WORKSPACE_ID"] = "w1"
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _make_runner(self, *, poll_interval=10.0, done_stall_timeout=None, worker_stall_timeout=None):
+        args = argparse.Namespace(
+            issue=7,
+            prefix="orc",
+            repo=self.repo,
+            target="dev",
+            worktree_root=self.worktrees,
+            risk="normal",
+            impl_agent="",
+            impl_account="",
+            impl_model="",
+            impl_effort="",
+            pin=None,
+            pick=None,
+            start="implement",
+            max_rounds=2,
+            coord_dir=self.coord,
+            workspace="w1",
+            poll_interval=poll_interval,
+            dispatch_max_retries=12,
+            done_stall_timeout=done_stall_timeout,
+            worker_stall_timeout=worker_stall_timeout,
+        )
+        return relay.Relay(args)
+
+    def _attach_fake_clock(self, runner, on_sleep=None):
+        state = {"now": 1000.0, "sleeps": []}
+
+        def fake_clock():
+            return state["now"]
+
+        def fake_sleep(seconds):
+            state["sleeps"].append(seconds)
+            state["now"] += seconds
+            if len(state["sleeps"]) > 100:
+                raise AssertionError(f"wait_for_conclusion slept too many times: {state['sleeps']}")
+            if on_sleep is not None:
+                on_sleep(state["now"] - 1000.0, len(state["sleeps"]))
+
+        runner.clock = fake_clock
+        runner.sleep = fake_sleep
+        return state
+
+    def test_done_stall_timeout_initialization_rules(self):
+        self.assertEqual(relay.DONE_STALL_TIMEOUT, 90.0)
+        self.assertEqual(relay.WORKER_STALL_TIMEOUT, 600.0)
+
+        r_default = self._make_runner(poll_interval=10.0)
+        self.assertEqual(r_default.done_stall_timeout, 90.0)
+        self.assertEqual(r_default.worker_stall_timeout, 600.0)
+
+        r_fast = self._make_runner(poll_interval=0.05)
+        self.assertAlmostEqual(r_fast.done_stall_timeout, 0.45)
+        self.assertAlmostEqual(r_fast.worker_stall_timeout, 3.0)
+
+        r_tiny = self._make_runner(poll_interval=0.001)
+        self.assertEqual(r_tiny.done_stall_timeout, 0.05)
+
+        r_worker_small = self._make_runner(poll_interval=10.0, worker_stall_timeout=30.0)
+        self.assertEqual(r_worker_small.done_stall_timeout, 30.0)
+
+        r_worker_large = self._make_runner(poll_interval=10.0, worker_stall_timeout=300.0)
+        self.assertEqual(r_worker_large.done_stall_timeout, 90.0)
+
+        r_explicit_done = self._make_runner(poll_interval=0.05, done_stall_timeout=15.0, worker_stall_timeout=5.0)
+        self.assertEqual(r_explicit_done.done_stall_timeout, 15.0)
+
+    def test_done_stalls_at_90s_while_idle_waits_until_600s(self):
+        runner_done = self._make_runner(poll_interval=10.0)
+        clock_done = self._attach_fake_clock(runner_done)
+        fake_herdr.set_status(self.herdr, "orc-x7", "done")
+        res_done = runner_done.wait_for_conclusion("orc-x7", "w1:p1", lambda: None, "implement")
+        self.assertEqual(res_done.kind, "stalled")
+        self.assertEqual(clock_done["sleeps"], [60.0, 30.0])
+        self.assertEqual(sum(clock_done["sleeps"]), 90.0)
+        self.assertIn("stalled in done for 90.0s", runner_done.log_file.read_text(encoding="utf-8"))
+
+        runner_idle = self._make_runner(poll_interval=10.0)
+        clock_idle = self._attach_fake_clock(runner_idle)
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+        res_idle = runner_idle.wait_for_conclusion("orc-x7", "w1:p1", lambda: None, "implement")
+        self.assertEqual(res_idle.kind, "stalled")
+        self.assertGreater(sum(clock_idle["sleeps"]), 90.0)
+        self.assertEqual(sum(clock_idle["sleeps"]), 600.0)
+        self.assertIn("stalled in idle for 600.0s", runner_idle.log_file.read_text(encoding="utf-8"))
+
+    def test_status_change_between_idle_and_done_resets_stall_timer(self):
+        runner = self._make_runner(poll_interval=10.0)
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+
+        def flip_to_done(elapsed, _count):
+            if elapsed >= 120.0:
+                fake_herdr.set_status(self.herdr, "orc-x7", "done")
+
+        clock_state = self._attach_fake_clock(runner, on_sleep=flip_to_done)
+        res = runner.wait_for_conclusion("orc-x7", "w1:p1", lambda: None, "implement")
+        self.assertEqual(res.kind, "stalled")
+        # 120s idle + fresh 90s done = 210s total
+        self.assertEqual(clock_state["sleeps"], [60.0, 60.0, 60.0, 30.0])
+        self.assertEqual(sum(clock_state["sleeps"]), 210.0)
+
+        # done 态下屏幕文本变化也重置 90s 计时（60s + 新屏幕 90s = 150s）。
+        runner_change = self._make_runner(poll_interval=10.0)
+        fake_herdr.set_status(self.herdr, "orc-x7", "done")
+        fake_herdr.set_screen(self.herdr, "w1:p1", "initial done screen\n")
+
+        def update_screen(elapsed, _count):
+            if elapsed >= 60.0:
+                fake_herdr.set_screen(self.herdr, "w1:p1", "updated done screen\n")
+
+        clock_change = self._attach_fake_clock(runner_change, on_sleep=update_screen)
+        res_change = runner_change.wait_for_conclusion("orc-x7", "w1:p1", lambda: None, "implement")
+        self.assertEqual(res_change.kind, "stalled")
+        self.assertEqual(clock_change["sleeps"], [60.0, 60.0, 30.0])
+        self.assertEqual(sum(clock_change["sleeps"]), 150.0)
+
+    def test_working_and_done_with_background_tasks_do_not_trigger_stall(self):
+        # working 不触发 stall（走过 650s 仍等，直到交出结论）
+        runner_work = self._make_runner(poll_interval=10.0)
+        clock_work = self._attach_fake_clock(runner_work)
+        fake_herdr.set_status(self.herdr, "orc-x7", "working")
+        res_work = runner_work.wait_for_conclusion(
+            "orc-x7",
+            "w1:p1",
+            lambda: "DONE abc" if (clock_work["now"] - 1000.0) >= 650.0 else None,
+            "implement",
+        )
+        self.assertEqual(res_work.kind, "conclusion")
+        self.assertEqual(res_work.payload, "DONE abc")
+
+        # done 但带 Claude 后台任务豁免，在 90s 和 600s 均不触发 stall
+        runner_bg = self._make_runner(poll_interval=10.0)
+        clock_bg = self._attach_fake_clock(runner_bg)
+        fake_herdr.set_status(self.herdr, "orc-x7", "done")
+        fake_herdr.set_screen(self.herdr, "w1:p1", "working\n───\n⏵⏵ 1 shell\n")
+        res_bg = runner_bg.wait_for_conclusion(
+            "orc-x7",
+            "w1:p1",
+            lambda: "DONE def" if (clock_bg["now"] - 1000.0) >= 660.0 else None,
+            "implement",
+        )
+        self.assertEqual(res_bg.kind, "conclusion")
+        self.assertEqual(res_bg.payload, "DONE def")
 
 
 if __name__ == "__main__":
