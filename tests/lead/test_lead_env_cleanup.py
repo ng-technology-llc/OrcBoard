@@ -25,6 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.lead import test_base_audit_cleanup as world_kit
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support.run import CHECKOUT, clear_fakes, lead, run
 
@@ -186,6 +187,109 @@ class LeadPaneIdsTest(unittest.TestCase):
         repos = [self.repo_with_seat("storefront", "w1:p1"), self.repo_with_seat("billing", "w2:p4")]
         self.base_says("w3:p2")
         self.assertEqual(reclaim.lead_pane_ids(repos), {"w1:p1", "w2:p4", "w3:p2"})
+
+    def test_hc_terminal_id_joins_lead_panes(self):
+        """仅设 HC_TERMINAL_ID 时也经底座进入 lead_pane_ids 并裁空白。"""
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "  t9  "}):
+            self.assertEqual(reclaim.lead_pane_ids([]), {"t9"})
+
+
+class HcWorkspaceEnvCleanupTest(unittest.TestCase):
+    """仅设 HC_TERMINAL_ID 时 cleanup.py --close-finished 的工作区读取与空白拒停边界（#245）。"""
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-hc-env-cleanup-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.runs = 0
+
+        self.project = self.tmp / "ws" / "demo"
+        self.project.mkdir(parents=True)
+        for argv in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "init"]):
+            done = run(["git", *argv], cwd=self.project)
+            self.assertEqual(done.code, 0, done.err)
+
+        self.coord = self.project / ".scratch" / "coord"
+        self.coord.mkdir(parents=True)
+        (self.coord / "lead.md").write_text("# 领队章程\n\nWorker prefix: orc\n", encoding="utf-8")
+        (self.coord / "seat.json").write_text(json.dumps({"pane_id": "t1"}), encoding="utf-8")
+        (self.coord / "relay-7.json").write_text(
+            json.dumps({"issue": 7, "step": "done", "merged_sha": world_kit.MERGED_SHA, "head": world_kit.HEAD_SHA}),
+            encoding="utf-8",
+        )
+
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        self.gh = world_kit.fg.new_world(self.tmp / "gh" / "state.json")
+        world_kit.fg.install_fake_gh(self.gh)
+
+        self.stand_ins = self.tmp / "stand-ins"
+        self.stand_ins.mkdir()
+        (self.stand_ins / "table.json").write_text(
+            json.dumps([
+                world_kit._ps_row(4194501, 4194500, 4194501, "claude"),
+                world_kit._ps_row(4194502, 4194500, 4194502, "claude"),
+                world_kit._ps_row(4194503, 4194500, 4194503, "claude"),
+            ]),
+            encoding="utf-8",
+        )
+        (self.stand_ins / "ps.py").write_text(world_kit.PS_STAND_IN, encoding="utf-8")
+        world_kit._sh(self.stand_ins / "ps", f'exec "{sys.executable}" -I "{self.stand_ins / "ps.py"}" "$@"\n')
+        world_kit._sh(self.stand_ins / "lsof", f'printf "p4194501\\ncclaude\\nn{self.project}\\n"\nexit 0\n')
+        world_kit._sh(self.stand_ins / "docker", "exit 1\n")
+        self.session_temps = self.tmp / "session-temps"
+        self.session_temps.mkdir()
+
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t1", name="lead-demo", argv=["claude"], template="claude",
+            status="idle", pid=4194501, labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "lead"},
+        )
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t2", name="orc-x7", argv=["claude"], template="claude",
+            status="done", pid=4194502, labels={"orc.managed": "1", "orc.project": "demo", "orc.tab_label": "orc-x7"},
+        )
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t3", name="orc-x7b", argv=["claude"], template="claude",
+            status="done", pid=4194503, labels={"orc.project": "demo"},
+        )
+
+    def _run_cleanup(self, **extra_env):
+        self.runs += 1
+        log = self.tmp / f"fake-bin-{self.runs}.log"
+        log.write_text("", encoding="utf-8")
+        env = {
+            "AUDIT_SESSION_TEMP_DIR": str(self.session_temps),
+            "ORCBOARD_FAKE_BIN_LOG": str(log),
+        }
+        env.update(extra_env)
+        done = lead(
+            "cleanup.py", "--prefix", "orc", "--repo", str(self.project), "--close-finished", "--yes",
+            "--coord-dir", str(self.coord),
+            cwd=self.project,
+            env=env,
+            path_first=[self.stand_ins],
+        )
+        self.assertEqual(log.read_text(encoding="utf-8"), "", "起了 tools/fake-bin 里不许起的程序")
+        return done
+
+    def test_only_hc_terminal_id_closes_managed_and_keeps_unmanaged(self):
+        """仅设 HC_TERMINAL_ID（无 HERDR_WORKSPACE_ID）时正常收敛，只关受管完结 t2，保留未受管 t3。"""
+        done = self._run_cleanup(HC_TERMINAL_ID="t1")
+        self.assertEqual(done.code, 0, shown(done))
+        lines = done.out.splitlines()
+        self.assertEqual([r["tid"] for r in fhc.killed(self.hc)], ["t2"])
+        self.assertTrue(any(line.startswith("closed: ") and "orc-x7" in line for line in lines), lines)
+        self.assertTrue(any(line.startswith("kept: t3 ") and "owner-session" in line for line in lines), lines)
+
+    def test_missing_or_blank_hc_workspace_reports_missing_herdr_workspace_id(self):
+        """底座查不到工作区或 HC_TERMINAL_ID 全空白时仍打印 missing: HERDR_WORKSPACE_ID 并退出 1。"""
+        for env_val in ("t999", "   "):
+            with self.subTest(HC_TERMINAL_ID=env_val):
+                done = self._run_cleanup(HC_TERMINAL_ID=env_val)
+                self.assertEqual(done.code, 1, shown(done))
+                self.assertIn(MISSING_WORKSPACE, done.out.splitlines(), shown(done))
+                self.assertEqual(fhc.killed(self.hc), [], shown(done))
 
 
 if __name__ == "__main__":

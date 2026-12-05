@@ -1483,6 +1483,70 @@ def _pid(value: Any) -> int | None:
 # ---------------------------------------------------------------------------
 
 PANE_OWNER_EVIDENCE = "owner-session"
+_HC_LOCAL_RE = re.compile(r"^t[a-z]*[0-9][0-9a-z]*\Z")
+_HC_REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/t[a-z]*[0-9][0-9a-z]*\Z")
+
+
+def _is_hc_pane_id(pane_id: str) -> bool:
+    text = str(pane_id or "").strip()
+    if not text or ":" in text:
+        return False
+    return bool(_HC_LOCAL_RE.match(text) or _HC_REMOTE_RE.match(text))
+
+
+def _has_non_true_managed(mapping: Mapping[str, Any] | None) -> bool:
+    return isinstance(mapping, Mapping) and "managed" in mapping and mapping.get("managed") is not True
+
+
+def effective_pane_managed(
+    *,
+    pane: Mapping[str, Any] | None = None,
+    agent: Mapping[str, Any] | None = None,
+    managed: bool | None = None,
+) -> bool | None:
+    """Resolve effective managed flag from explicit arg, pane['managed'], else agent['managed']."""
+    if managed is not None:
+        return managed
+    if isinstance(pane, Mapping) and "managed" in pane:
+        return pane.get("managed")
+    if isinstance(agent, Mapping) and "managed" in agent:
+        return agent.get("managed")
+    return None
+
+
+def resolve_pane_managed(
+    pane: Mapping[str, Any] | None = None,
+    agent: Mapping[str, Any] | None = None,
+) -> bool | None:
+    """Resolve caller managed argument from pane/agent dicts (any non-True 'managed' key yields False)."""
+    if _has_non_true_managed(pane) or _has_non_true_managed(agent):
+        return False
+    if isinstance(pane, Mapping) and "managed" in pane:
+        return True
+    if isinstance(agent, Mapping) and "managed" in agent:
+        return True
+    return None
+
+
+def _is_unmanaged_pane(
+    pane_id: str,
+    *,
+    pane: Mapping[str, Any] | None = None,
+    agent: Mapping[str, Any] | None = None,
+    managed: bool | None = None,
+) -> bool:
+    """True when pane is unmanaged (explicitly non-True, dict has non-True 'managed', or non-true hc pane)."""
+    eff_managed = effective_pane_managed(pane=pane, agent=agent, managed=managed)
+    if eff_managed is False or (eff_managed is not None and eff_managed is not True):
+        return True
+    if _has_non_true_managed(pane) or _has_non_true_managed(agent):
+        return True
+    eff_pane_id = str(pane_id or "").strip()
+    if not eff_pane_id:
+        eff_pane_id = str((pane or {}).get("pane_id") or (agent or {}).get("pane_id") or "").strip()
+    if _is_hc_pane_id(eff_pane_id) and eff_managed is not True:
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -1519,6 +1583,8 @@ def pane_verdict(
     alive: Callable[[int], bool] | None = None,
     cwd: str | Path | None = None,
     started_at: Callable[[str], datetime | None] | None = None,
+    pane: dict | None = None,
+    managed: bool | None = None,
 ) -> PaneVerdict:
     """The one judgment on whether a pane may be closed. See the rule list above.
 
@@ -1535,7 +1601,7 @@ def pane_verdict(
     """
     registered_set = set(registered)
     label = str(tab_label or "").strip()
-    pane = str(pane_id or "").strip()
+    norm_pane_id = str(pane_id or "").strip()
 
     agent_name = str((agent or {}).get("name") or (agent or {}).get("label") or "").strip()
     # 0 (#859): a worker, terminal or tab the Owner asked to keep
@@ -1544,7 +1610,7 @@ def pane_verdict(
         return PaneVerdict(*kept)
 
     # 1 and 2
-    if pane and pane in set(lead_panes):
+    if norm_pane_id and norm_pane_id in set(lead_panes):
         return PaneVerdict("in-use", "lead-pane")
     if FAST_LANE_TAB_RE.fullmatch(label) or FAST_LANE_TAB_RE.fullmatch(agent_name):
         return PaneVerdict("in-use", "fast-lane")
@@ -1561,9 +1627,11 @@ def pane_verdict(
             stalled=stalled,
             gh=gh,
             alive=alive,
-            pane_id=pane,
+            pane_id=norm_pane_id,
             started_at=started_at or pane_started_at,
             paths=pane_paths(agent, cwd),
+            pane=pane,
+            managed=managed,
         )
     return _empty_pane_verdict(
         label=label,
@@ -1576,6 +1644,9 @@ def pane_verdict(
         coord_dir=coord_dir,
         gh=gh,
         alive=alive,
+        pane_id=norm_pane_id,
+        pane=pane,
+        managed=managed,
     )
 
 
@@ -1594,8 +1665,12 @@ def _agent_pane_verdict(
     pane_id: str = "",
     started_at: Callable[[str], datetime | None] | None = None,
     paths: Iterable[Path] = (),
+    pane: dict | None = None,
+    managed: bool | None = None,
 ) -> PaneVerdict:
     status = str(agent.get("agent_status") or agent.get("status") or "unknown").strip().lower() or "unknown"
+    if _is_unmanaged_pane(pane_id, pane=pane, agent=agent, managed=managed):
+        return PaneVerdict("in-use", PANE_OWNER_EVIDENCE, status=status)
     allowed = allowed_prefixes(prefix, registered)
 
     issue: str | None = None
@@ -1692,7 +1767,12 @@ def _empty_pane_verdict(
     coord_dir: Path | None = None,
     gh: Gh | None = None,
     alive: Callable[[int], bool] | None = None,
+    pane_id: str = "",
+    pane: dict | None = None,
+    managed: bool | None = None,
 ) -> PaneVerdict:
+    if _is_unmanaged_pane(pane_id, pane=pane, managed=managed):
+        return PaneVerdict("in-use", PANE_OWNER_EVIDENCE)
     # 8 to 14, with 9a between 9 and 10
     if pinfo is None:
         return PaneVerdict("unsure", "process-info-unreadable")
@@ -2668,8 +2748,43 @@ def pane_round_memo(key: tuple, compute: Callable[[], Any]) -> Any:
         return memo[key]
 
 
+def _read_herdr_pane_root_sets() -> tuple[set[int], set[int]] | None:
+    """Return (shell_roots, one_shot_roots) from live panes, or None when unreadable."""
+    from cleanup import get_herdr_panes, get_pane_process_info  # local: cleanup imports this module
+
+    panes = get_herdr_panes()
+    if not panes:
+        return None
+    shell_roots: set[int] = set()
+    one_shot_roots: set[int] = set()
+    for pane in panes:
+        if pane.get("state") not in (None, "live"):
+            continue
+        pane_id = str(pane.get("pane_id") or "").strip()
+        info = get_pane_process_info(pane_id) if pane_id else None
+        if info is None:
+            return None
+        shell = _pid(info.get("shell_pid"))
+        if shell is not None and shell > 0:
+            shell_roots.add(shell)
+        elif info.get("shell_pid") is None:
+            fg_procs = info.get("foreground_processes")
+            if isinstance(fg_procs, (list, tuple)):
+                for proc in fg_procs:
+                    if not isinstance(proc, dict):
+                        continue
+                    fg_pid = _pid(proc.get("pid"))
+                    if fg_pid is not None and fg_pid > 0:
+                        one_shot_roots.add(fg_pid)
+    return shell_roots, one_shot_roots
+
+
+def _pane_root_sets() -> tuple[set[int], set[int]] | None:
+    return pane_round_memo(("root_sets",), _read_herdr_pane_root_sets)
+
+
 def herdr_pane_roots() -> set[int] | None:
-    """The shell pids of herdr's panes, or None when herdr could not be read.
+    """The shell pids (and one-shot foreground pids) of live panes, or None when unreadable.
 
     herdr answers [] when it is down, and a live run always has at least the
     Lead's own pane, so an empty answer counts as unreadable. Inside a
@@ -2679,22 +2794,17 @@ def herdr_pane_roots() -> set[int] | None:
     return None if roots is None else set(roots)
 
 
-def _read_herdr_pane_roots() -> set[int] | None:
-    from cleanup import get_herdr_panes, get_pane_process_info  # local: cleanup imports this module
+def herdr_one_shot_pane_roots() -> set[int] | None:
+    """Foreground pids of live one-shot panes (shell_pid is None), or None when unreadable."""
+    sets = _pane_root_sets()
+    return None if sets is None else set(sets[1])
 
-    panes = get_herdr_panes()
-    if not panes:
+
+def _read_herdr_pane_roots() -> set[int] | None:
+    sets = _pane_root_sets()
+    if sets is None:
         return None
-    roots: set[int] = set()
-    for pane in panes:
-        pane_id = str(pane.get("pane_id") or "").strip()
-        info = get_pane_process_info(pane_id) if pane_id else None
-        if info is None:
-            return None
-        shell = info.get("shell_pid")
-        if isinstance(shell, int) and not isinstance(shell, bool) and shell > 0:
-            roots.add(shell)
-    return roots
+    return sets[0] | sets[1]
 
 
 WORKER_ROOT_MISSING_EVIDENCE = "worker-root-missing"
@@ -2874,7 +2984,10 @@ def process_verdict(
         return Decision("unsure", "cwd-not-readable")
 
     # 3: a pane's own shell is never reclaimed; without herdr, a shell is unknown
-    if pane_roots is not None and pid in pane_roots:
+    if pane_roots is not None and (
+        pid in pane_roots
+        or (group_pids is not None and any(p in pane_roots for p in group_pids))
+    ):
         return Decision("in-use", "pane-root")
     if pane_roots is None and is_pane_shell(command):
         return Decision("unsure", "herdr-unavailable")
