@@ -978,6 +978,7 @@ class HcAndDualWorldTest(ModuleCase):
             history="hist 0\n",
         )
         self.assertEqual(self.terminal.read("t1s", source="visible"), "line 1\nline 2\nline 3\n")
+        self.assertEqual(self.terminal.read("t1s", source="visible", lines=99), "line 1\nline 2\nline 3\n")
         self.assertEqual(self.terminal.read("t1s", source="visible", lines=1), "line 3\n")
         self.assertEqual(self.terminal.read("t1s", source="visible", lines=0), "")
         self.error("unsupported", self.terminal.read, "t1s", source="visible", fmt="ansi")
