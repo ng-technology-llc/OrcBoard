@@ -313,6 +313,18 @@ PYEOF
       PYTHONPATH="$PY_HOOK_DIR${PYTHONPATH:+:$PYTHONPATH}" \
       "$PYTHON" -m unittest "$@"
   }
+  run_py_shards() {
+    $CHECKQ env \
+      HOME="$TEST_HOME" \
+      ORCBOARD_TEST_HOME="$TEST_HOME" \
+      ORCBOARD_STATE="$TEST_HOME/.local/state/orcboard/state.json" \
+      PY_RESULTS_FILE="$PWD/$PY_RESULTS" \
+      "$PYTHON" tools/run_py_shards.py "$@"
+  }
+  count_py_tests() {
+    [ -d "$1" ] || { echo 0; return; }
+    find "$1" \( -name __pycache__ -o -path "${2:-}" \) -prune -o -name 'test*.py' ! -type d -print | wc -l | tr -d ' '
+  }
   case "$PY_SCOPE" in
     lead)
       # 只改了领队技能（#1359）：领队那组（tests/lead）加上根下的领队与合约测试。
@@ -320,22 +332,33 @@ PYEOF
       if lead_group_skipped; then
         :
       elif has_py_tests tests/lead; then
-        run_py_tests discover -s tests/lead -t . -q
+        if [ -f "tools/run_py_shards.py" ] && [ "$(count_py_tests tests/lead)" -gt 1 ]; then
+          run_py_shards discover -s tests/lead -t . -q
+        else
+          run_py_tests discover -s tests/lead -t . -q
+        fi
       else
         echo "check.sh: tests/lead 没有测试，跳过"
       fi
       LEAD_MODULES=""
+      LEAD_COUNT=0
       for f in tests/test_lead_import.py tests/test_contract_*.py tests/test_cleanup_sandbox*.py; do
         [ -f "$f" ] || continue
         LEAD_MODULES="$LEAD_MODULES tests.$(basename "$f" .py)"
+        LEAD_COUNT=$((LEAD_COUNT + 1))
       done
       # 整组交给 lead-slow、而它这次又不跑时（只改了名单里的流程说明），扫全仓 .md 的这一份在这里跑。
       if lead_group_skipped && [ "$PY_LEAD_SLOW" = "false" ] && [ -f tests/lead/test_lead_test_rules.py ]; then
         LEAD_MODULES="$LEAD_MODULES tests.lead.test_lead_test_rules"
+        LEAD_COUNT=$((LEAD_COUNT + 1))
       fi
       # 清单为空时不能跑：不带模块的 python -m unittest 会自己去发现测试（#2825）。
       if [ -n "$LEAD_MODULES" ]; then
-        run_py_tests $LEAD_MODULES -q
+        if [ -f "tools/run_py_shards.py" ] && [ "$LEAD_COUNT" -gt 1 ]; then
+          run_py_shards -t . $LEAD_MODULES -q
+        else
+          run_py_tests $LEAD_MODULES -q
+        fi
       else
         echo "check.sh: tests/ 根下的领队与合约组没有测试，跳过"
       fi
@@ -344,12 +367,18 @@ PYEOF
       # 不带 tests/lead（#1359）：它只在改了领队的文件、改了合约、dev／main 的整套时才跑。
       # 根下的测试是 tests/ 下 test*.py 这几个模块（tests/lead 是子包，discover 才会进去）。
       NO_LEAD_MODULES=""
+      NO_LEAD_COUNT=0
       for f in tests/test*.py; do
         [ -f "$f" ] || continue
         NO_LEAD_MODULES="$NO_LEAD_MODULES tests.$(basename "$f" .py)"
+        NO_LEAD_COUNT=$((NO_LEAD_COUNT + 1))
       done
       if [ -n "$NO_LEAD_MODULES" ]; then
-        run_py_tests $NO_LEAD_MODULES -q
+        if [ -f "tools/run_py_shards.py" ] && [ "$NO_LEAD_COUNT" -gt 1 ]; then
+          run_py_shards -t . $NO_LEAD_MODULES -q
+        else
+          run_py_tests $NO_LEAD_MODULES -q
+        fi
       else
         echo "check.sh: tests/ 根下没有测试，跳过"
       fi
@@ -362,13 +391,11 @@ PYEOF
         NOT_COLLECTED="tests/lead"
       fi
       if has_py_tests tests "$NOT_COLLECTED"; then
-        $CHECKQ env \
-          HOME="$TEST_HOME" \
-          ORCBOARD_TEST_HOME="$TEST_HOME" \
-          ORCBOARD_STATE="$TEST_HOME/.local/state/orcboard/state.json" \
-          PY_RESULTS_FILE="$PWD/$PY_RESULTS" \
-          PYTHONPATH="$PY_HOOK_DIR${PYTHONPATH:+:$PYTHONPATH}" \
-          "$PYTHON" -m unittest discover -s tests -t . -q
+        if [ -f "tools/run_py_shards.py" ] && [ "$(count_py_tests tests "$NOT_COLLECTED")" -gt 1 ]; then
+          run_py_shards discover -s tests -t . -q
+        else
+          run_py_tests discover -s tests -t . -q
+        fi
       else
         echo "check.sh: tests/ 没有测试，跳过"
       fi
