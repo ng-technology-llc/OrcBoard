@@ -19,12 +19,15 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE_REL = Path("tools") / "test_timing_baseline.json"
+BASE_REFS = ("origin/main", "main")
 Number = int | float
 ScopeEnv = dict[str, Number | None]
 
@@ -408,18 +411,14 @@ def scan_tests(root: Path) -> tuple[int, dict[str, list[Hit]]]:
     return len(files), hits_by_file
 
 
-def load_baseline(baseline_path: Path) -> dict[str, int]:
-    """读取基线 JSON 为 {rel_path: max_hits}；文件不存在时视为空基线。"""
-    if baseline_path.is_dir():
-        raise CheckError(f"check_test_timing: 基线路径是目录而非文件：{baseline_path}")
-    if not baseline_path.exists():
-        return {}
+def parse_baseline(raw_text: str, source: object) -> dict[str, int]:
+    """解析基线 JSON 文本为 {rel_path: max_hits}。"""
     try:
-        data = json.loads(baseline_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CheckError(f"check_test_timing: 读取基线失败 {baseline_path}：{exc}") from exc
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise CheckError(f"check_test_timing: 读取基线失败 {source}：{exc}") from exc
     if not isinstance(data, dict):
-        raise CheckError(f"check_test_timing: 基线格式必须是 JSON 对象：{baseline_path}")
+        raise CheckError(f"check_test_timing: 基线格式必须是 JSON 对象：{source}")
     baseline: dict[str, int] = {}
     for key, val in data.items():
         if not isinstance(key, str) or not key:
@@ -428,6 +427,107 @@ def load_baseline(baseline_path: Path) -> dict[str, int]:
             raise CheckError(f"check_test_timing: {key} 的基线次数必须是非负整数：{val!r}")
         baseline[key] = val
     return baseline
+
+
+def load_baseline(baseline_path: Path) -> dict[str, int]:
+    """读取基线 JSON 为 {rel_path: max_hits}；文件不存在时视为空基线。"""
+    if baseline_path.is_dir():
+        raise CheckError(f"check_test_timing: 基线路径是目录而非文件：{baseline_path}")
+    if not baseline_path.exists():
+        return {}
+    try:
+        raw_text = baseline_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CheckError(f"check_test_timing: 读取基线失败 {baseline_path}：{exc}") from exc
+    return parse_baseline(raw_text, baseline_path)
+
+
+def _git_env() -> dict[str, str]:
+    """剥离钩子导出的 GIT_* 变量，确保 git -C 读取目标仓库。"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["LANG"] = "C"
+    env["LC_ALL"] = "C"
+    return env
+
+
+def _run_git(root: Path, args: list[str]) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_git_env(),
+        )
+    except OSError:
+        return None
+
+
+def _resolve_merge_base(root: Path, ref: str) -> str | None:
+    head_res = _run_git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    ref_res = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])
+    if not head_res or head_res.returncode != 0 or not head_res.stdout.strip():
+        return None
+    if not ref_res or ref_res.returncode != 0 or not ref_res.stdout.strip():
+        return None
+
+    parents_res = _run_git(root, ["rev-list", "--parents", "-n", "1", "HEAD"])
+    parents = parents_res.stdout.split()[1:] if parents_res and parents_res.returncode == 0 else []
+    subject = "HEAD"
+    if len(parents) == 2:
+        def _is_ancestor(anc: str, desc: str) -> bool:
+            res = _run_git(root, ["merge-base", "--is-ancestor", anc, desc])
+            return res is not None and res.returncode == 0
+
+        if _is_ancestor(parents[0], ref) and not _is_ancestor(parents[1], ref) and not _is_ancestor("HEAD", ref):
+            subject = parents[1]
+
+    merged = _run_git(root, ["merge-base", subject, ref])
+    if merged is None or merged.returncode != 0 or not merged.stdout.strip():
+        return None
+    return merged.stdout.strip().splitlines()[0]
+
+
+def _read_baseline_at_commit(root: Path, commit: str, baseline_rel: str, ref: str) -> dict[str, int] | None:
+    exists_res = _run_git(root, ["cat-file", "-e", f"{commit}:{baseline_rel}"])
+    if exists_res is None or exists_res.returncode != 0:
+        return None
+    shown = _run_git(root, ["show", f"{commit}:{baseline_rel}"])
+    if shown is None or shown.returncode != 0:
+        detail = shown.stderr.strip() if shown else "git show 无法启动"
+        raise CheckError(f"check_test_timing: 读取基准 {ref}:{baseline_rel} 失败：{detail}")
+    return parse_baseline(shown.stdout, f"{ref}:{baseline_rel}")
+
+
+def read_base_baseline(
+    root: Path, baseline_rel: str, explicit_base: str | None = None,
+) -> dict[str, int] | None:
+    """读取合并基点上的基线字典；仓库无基准分支或基点尚无该文件时返回 None。"""
+    if explicit_base is not None:
+        commit = _resolve_merge_base(root, explicit_base)
+        if commit is None:
+            raise CheckError(f"check_test_timing: 无法解析基准 {explicit_base} 的合并基点")
+        return _read_baseline_at_commit(root, commit, baseline_rel, explicit_base)
+
+    for ref in BASE_REFS:
+        commit = _resolve_merge_base(root, ref)
+        if commit is None:
+            continue
+        return _read_baseline_at_commit(root, commit, baseline_rel, ref)
+    return None
+
+
+def ratchet_problems(base_baseline: dict[str, int], baseline: dict[str, int]) -> list[str]:
+    """本分支基线不允许超过合并基点上的基线（只减不增）。"""
+    problems: list[str] = []
+    for rel_path, count in sorted(baseline.items()):
+        base_count = base_baseline.get(rel_path, 0)
+        if count > base_count:
+            problems.append(
+                f"{rel_path}：当前基线 {count}，合并基点上是 {base_count}，基线只能减不能加"
+            )
+    return problems
 
 
 def judge(
@@ -452,39 +552,69 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="基线 JSON 路径，默认是 <root>/tools/test_timing_baseline.json",
     )
+    parser.add_argument(
+        "--base",
+        type=str,
+        default=None,
+        help="显式指定只减不增棘轮的基准分支或提交（默认优先 origin/main，次选 main）",
+    )
     args = parser.parse_args(argv)
 
     root = (args.root or ROOT).resolve()
-    baseline_path = (args.baseline or (root / DEFAULT_BASELINE_REL)).resolve()
+    default_baseline_path = (root / DEFAULT_BASELINE_REL).resolve()
+    baseline_path = (args.baseline or default_baseline_path).resolve()
+    check_ratchet = args.baseline is None or args.base is not None
+    try:
+        baseline_rel = baseline_path.relative_to(root).as_posix()
+    except ValueError:
+        baseline_rel = DEFAULT_BASELINE_REL.as_posix()
 
     try:
         baseline = load_baseline(baseline_path)
+        base_baseline = (
+            read_base_baseline(root, baseline_rel, args.base)
+            if check_ratchet
+            else None
+        )
         file_count, hits_by_file = scan_tests(root)
     except CheckError as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
     failing = judge(hits_by_file, baseline)
+    ratchet_errs = (
+        ratchet_problems(base_baseline, baseline)
+        if base_baseline is not None
+        else []
+    )
     total_hits = sum(len(v) for v in hits_by_file.values())
     baseline_total = sum(baseline.values())
 
-    if failing:
-        print(
-            f"check_test_timing: 发现 {len(failing)} 个文件超出 <1s 真实等待基线：",
-            file=sys.stderr,
-        )
-        for rel_path, actual, limit, file_hits in failing:
-            for hit in file_hits:
-                snippet = f" — {hit.snippet}" if hit.snippet else ""
-                print(
-                    f"{rel_path}:{hit.lineno}: {hit.kind} <1s 等待"
-                    f"（本文件实测 {actual}，基线 {limit}）{snippet}",
-                    file=sys.stderr,
-                )
-        print(
-            "check_test_timing: 请改用 >= 1s、伪时钟 clock.sleep(...) 或按次数驱动桩。",
-            file=sys.stderr,
-        )
+    if failing or ratchet_errs:
+        if failing:
+            print(
+                f"check_test_timing: 发现 {len(failing)} 个文件超出 <1s 真实等待基线：",
+                file=sys.stderr,
+            )
+            for rel_path, actual, limit, file_hits in failing:
+                for hit in file_hits:
+                    snippet = f" — {hit.snippet}" if hit.snippet else ""
+                    print(
+                        f"{rel_path}:{hit.lineno}: {hit.kind} <1s 等待"
+                        f"（本文件实测 {actual}，基线 {limit}）{snippet}",
+                        file=sys.stderr,
+                    )
+            print(
+                "check_test_timing: 请改用 >= 1s、伪时钟 clock.sleep(...) 或按次数驱动桩。",
+                file=sys.stderr,
+            )
+        if ratchet_errs:
+            print(
+                f"check_test_timing: 基线只减不增棘轮未通过（共 {len(ratchet_errs)} 项）：",
+                file=sys.stderr,
+            )
+            for err in ratchet_errs:
+                print(f"  {err}", file=sys.stderr)
         return 1
 
     print(

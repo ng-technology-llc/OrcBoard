@@ -42,6 +42,7 @@ import roles as lead_roles
 import reruns as lead_reruns
 import stats as lead_stats
 import _product
+from common.dispatch_pause import read_dispatch_paused
 from orc.base import github, screen, terminal
 
 SETTLE_RETRY_INTERVAL = 60.0
@@ -67,7 +68,6 @@ SELF_HEAL_REDISPATCH_REASONS = ("no-conclusion", "loop")
 # #1004: roles.py could not get the worker to its prompt, so its tab is closed
 # before the wake. The worker never received the brief, so this is not a retirement.
 UNSTARTED_DISPATCH_CODES = ("agent_not_ready", "agent_name_taken", "dispatch_paused")
-DISPATCH_PAUSED_FILE = "dispatch-paused.json"
 RE_COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 DISPATCH_RETRY_INTERVAL = 300.0  # 5 minutes between dispatch retries (busy or no agent)
 DISPATCH_RETRY_ATTEMPTS = 12
@@ -2039,59 +2039,7 @@ class Relay:
 
     def read_dispatch_paused(self) -> dict[str, Any]:
         """Read <coord-dir>/dispatch-paused.json; malformed files fail closed."""
-        coord_dir = getattr(self, "coord_dir", None)
-        if coord_dir is None:
-            return {"paused": False, "pause_merge": False, "reason": "", "error": None}
-        path = Path(coord_dir) / DISPATCH_PAUSED_FILE
-        try:
-            raw_text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            if path.is_symlink():
-                return {
-                    "paused": True,
-                    "pause_merge": True,
-                    "reason": "dispatch-paused.json broken symlink",
-                    "error": "broken symlink",
-                }
-            return {"paused": False, "pause_merge": False, "reason": "", "error": None}
-        except (OSError, UnicodeDecodeError) as exc:
-            return {
-                "paused": True,
-                "pause_merge": True,
-                "reason": f"dispatch-paused.json unreadable: {exc}",
-                "error": str(exc),
-            }
-        try:
-            data = json.loads(raw_text)
-        except ValueError as exc:
-            return {
-                "paused": True,
-                "pause_merge": True,
-                "reason": f"dispatch-paused.json malformed: {exc}",
-                "error": str(exc),
-            }
-        if not isinstance(data, dict):
-            return {
-                "paused": True,
-                "pause_merge": True,
-                "reason": "dispatch-paused.json must be a JSON object",
-                "error": "not an object",
-            }
-        paused = data.get("paused", False)
-        pause_merge = data.get("pause_merge", False)
-        if not isinstance(paused, bool) or not isinstance(pause_merge, bool):
-            return {
-                "paused": True,
-                "pause_merge": True,
-                "reason": "dispatch-paused.json paused flags must be booleans",
-                "error": "invalid boolean",
-            }
-        return {
-            "paused": paused,
-            "pause_merge": pause_merge,
-            "reason": str(data.get("reason") or "").strip(),
-            "error": None,
-        }
+        return read_dispatch_paused(getattr(self, "coord_dir", None))
 
     def wait_if_merge_paused(self, pr: int) -> bool:
         """Hold before gh pr merge while pause_merge is true, keeping step='merging'."""
