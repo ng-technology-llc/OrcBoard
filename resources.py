@@ -1622,10 +1622,7 @@ class Resources:
             commit = data.get("project_commit")
             if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,64}", commit):
                 return AUTO_PAUSE_RECORD
-            managed_by = data.get("managed_by")
-            if managed_by is not None and managed_by != "orcboard":
-                return AUTO_PAUSE_RECORD
-            if managed_by == "orcboard":
+            if data.get("managed_by") == "orcboard":
                 ok_commit, _out = self._call([*git, "cat-file", "-e", f"{commit}^{{commit}}"])
                 if not ok_commit:
                     return AUTO_PAUSE_RECORD

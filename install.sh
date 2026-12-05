@@ -484,7 +484,14 @@ step "3. 安装自有 skills 并检查外部技能（docs/setup.md 第 3 步）"
 if [ "$DRY_RUN" = 1 ]; then
   act "orcboard skills install（安装 OrcBoard 自有技能 lead、catch-up 到 ~/.claude/skills、~/.codex/skills、~/.agents/skills）" "$REPO/orcboard" skills install
 else
-  act "orcboard skills install（安装 OrcBoard 自有技能 lead、catch-up）" "$REPO/orcboard" skills install
+  say "  → orcboard skills install（安装 OrcBoard 自有技能 lead、catch-up）"
+  skills_rc=0
+  "$REPO/orcboard" skills install || skills_rc=$?
+  if [ "$skills_rc" -eq 3 ]; then
+    say "  注意：目标位置存在外部同步或未托管目录（退出 3），已按迁移指引保留原目录；继续完成后续安装步骤"
+  elif [ "$skills_rc" -ne 0 ]; then
+    die "orcboard skills install 失败（退出码 ${skills_rc}）"
+  fi
 fi
 
 lead_skill=$(_resolve_builtin_skill lead SKILL.md)
