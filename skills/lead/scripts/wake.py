@@ -144,7 +144,7 @@ def has_open_relay(coord_dir: Path) -> bool:
 def prefixed_workers(prefix: str) -> tuple[list[str], list[str]]:
     """Names of this workspace's workers whose name starts with the prefix.
 
-    Mirrors the filter in watch.py: with HERDR_WORKSPACE_ID set, only that
+    Mirrors the filter in watch.py: inside a workspace, only that
     workspace's agents count.
     """
     try:
@@ -155,7 +155,7 @@ def prefixed_workers(prefix: str) -> tuple[list[str], list[str]]:
     data = snap.get("agents", []) if isinstance(snap, dict) else None
     if not isinstance(data, list):
         return [], ["error: watch herdr agent list did not print JSON"]
-    workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+    workspace_id = (terminal.current_place() or "").strip()
     names: list[str] = []
     for agent in data:
         if not isinstance(agent, dict):
