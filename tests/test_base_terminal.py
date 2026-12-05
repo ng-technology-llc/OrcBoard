@@ -941,10 +941,16 @@ class HcAndDualWorldTest(ModuleCase):
         self.assertIn("t1b", panes)
         self.assertTrue(panes["t1b"]["managed"])
 
+        ro_connect = run.run([sys.executable, "-I", str(REPO / "readonly.py"), "hc", "connect"], cwd=self.tmp)
+        self.assertNotEqual(ro_connect.code, 0)
+        ro_ls = run.run([sys.executable, "-I", str(REPO / "readonly.py"), "hc", "ls", "--json"], cwd=self.tmp)
+        self.assertEqual(ro_ls.code, 0, ro_ls.err)
+
     def test_hc_read_sources_lines_and_processes_non_shell(self):
         self.assertEqual(self.terminal.read("t1b", source="visible"), "hc screen\n")
         self.assertEqual(self.terminal.read("t1b", source="recent", lines=1), "hist 2\nhc screen\n")
         self.assertEqual(self.terminal.read("t1b", source="recent-unwrapped", lines=2), "hist 1\nhist 2\nhc screen\n")
+        self.assertEqual(self.terminal.read("t1b", source="detection"), "hist 1\nhist 2\nhc screen\n")
         self.assertEqual(self.terminal.read("orc-c1", source="detection", lines=1), "hist 2\nhc screen\n")
         self.assertEqual(self.terminal.read("box1/t9", source="visible"), "remote hc\n")
 

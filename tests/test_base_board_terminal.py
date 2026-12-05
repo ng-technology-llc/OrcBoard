@@ -627,6 +627,10 @@ class HcBoardAndClaudeFallbackTest(unittest.TestCase):
             self.assertEqual(locator.find(own_agent), own_jsonl)
             self.assertEqual(locator.find(own_agent, occupied_sessions={"own-sess"}), live_other_jsonl)
 
+            # 有 sid 但 .jsonl 未落盘时返回 None，绝不误兜底到别的会话文件。
+            with_missing_sid = dict(agent_base, agent_session={"value": "not-on-disk-sid"})
+            self.assertIsNone(locator.find(with_missing_sid))
+
             # 非正 created_ms 或空 cwd 不兜底。
             self.assertIsNone(locator.find({"agent": "claude", "cwd": cwd, "created_ms": 0}))
             self.assertIsNone(locator.find({"agent": "claude", "cwd": "", "created_ms": base_ms}))

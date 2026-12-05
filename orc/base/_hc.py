@@ -32,7 +32,7 @@ _READ_DEFAULT_LINES = {
     "visible": 0,
     "recent": 200,
     "recent-unwrapped": 200,
-    "detection": 80,
+    "detection": 200,
 }
 _KIND_ALIASES = {
     "claude": "claude",
