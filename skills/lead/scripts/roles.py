@@ -43,7 +43,8 @@ REQUIRED_ROLES = (
     "merge-main",
     "relay",
 )
-DEFAULT_TABLE = Path(__file__).resolve().parent.parent / "roles.json"
+SKILL_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_TABLE = SKILL_DIR / "roles.json"
 
 
 def get_default_table_path() -> Path:
@@ -1149,7 +1150,7 @@ def quote_argument(argument: str) -> str:
 
 
 def expand_home_argument(argument: str) -> str:
-    return os.path.expanduser(argument) if argument.startswith("~/") else argument
+    return _product.expand_skill_arg(argument, skill_dir=SKILL_DIR)
 
 
 def argument_value(arguments: list[str], *flags: str) -> str | None:
@@ -1531,19 +1532,17 @@ def skipped_agents(values: list[str] | None) -> set[str]:
     return skipped
 
 
+def find_pool_script_resolution(skill_dir: Path) -> _product.SkillResolution:
+    return _product.find_pool_script_resolution(skill_dir=skill_dir)
+
+
 def find_pool_script(skill_dir: Path) -> Path:
-    env_override = os.environ.get("LEAD_POOL_SCRIPT")
-    if env_override:
-        return Path(env_override)
-    delivery_sibling = (skill_dir.parent / "account-pool" / "scripts" / "pool.py").resolve()
-    if delivery_sibling.is_file():
-        return delivery_sibling
-    repo_sibling = (
-        skill_dir.parent.parent / "personal" / "account-pool" / "scripts" / "pool.py"
-    ).resolve()
-    if repo_sibling.is_file():
-        return repo_sibling
-    return delivery_sibling
+    res = find_pool_script_resolution(skill_dir)
+    if res.path is not None:
+        return res.path
+    if res.candidates:
+        return res.candidates[0]
+    return (skill_dir.parent / "account-pool" / "scripts" / "pool.py").resolve()
 
 
 class PoolPickResult:
@@ -1613,7 +1612,8 @@ def query_pool_pick(
 ) -> PoolPickResult:
     pool_script = find_pool_script(table_path.parent)
     if not pool_script.is_file():
-        err = f"pool script not found: {pool_script}"
+        pool_res = find_pool_script_resolution(table_path.parent)
+        err = f"pool script not found: {pool_script}（{pool_res.format_missing()}）"
         return PoolPickResult(
             status="unavailable",
             error_detail=err,
@@ -2551,7 +2551,7 @@ def check_tab_availability(name: str) -> tuple[int, str, str]:
         if place is None:
             return 4, "", "missing HERDR_WORKSPACE_ID"
         for term in terminal.list_terms(here=True):
-            if term.group_name == name:
+            if term.group_name == name or term.name == name:
                 return 4, "", f"tab exists {term.group}"
     except terminal.TerminalError as error:
         return 4, "", str(error)
@@ -2703,14 +2703,29 @@ def run_relay_in_new_tab(
         str(Path(__file__).resolve().with_name("relay.py")),
         *launch_args,
     ]
+    tab_name = relay_tab_name(prefix, issue)
+    coord_dir = coordfile.default_coord_dir(Path(cwd))
     try:
         # The relay finds its settings from its checkout, so its tab does too.
-        info = open_tab(
-            relay_tab_name(prefix, issue),
-            cwd,
-            coordfile.default_coord_dir(Path(cwd)),
-            argv=command,
-        )
+        if terminal.backend(terminal.Place()) == "hc":
+            guard_env = privacy_guard_env(coord_dir)
+            info = terminal.launch(
+                terminal.LaunchSpec(
+                    name=tab_name,
+                    place=terminal.Place(),
+                    cwd=Path(cwd),
+                    argv=command,
+                    env=guard_env,
+                    labels={"orc.managed": "1"},
+                )
+            )
+        else:
+            info = open_tab(
+                tab_name,
+                cwd,
+                coord_dir,
+                argv=command,
+            )
     except (PrivacyGuardError, terminal.TerminalError) as error:
         return 4, {}, str(error)
     return 0, {"tab_id": info.group, "pane_id": info.ref}, ""
@@ -2752,7 +2767,7 @@ def add_dir_arguments(args: list[str]) -> list[str]:
         elif argument.startswith("--add-dir="):
             value = argument[len("--add-dir=") :]
         if value:
-            targets.append(os.path.expanduser(value))
+            targets.append(expand_home_argument(value))
     return targets
 
 
@@ -2930,17 +2945,45 @@ def prepare_agy_swap_pane(pane: str, worker_name: str) -> str | None:
     return None
 
 
-def _wait_for_idle(name: str) -> tuple[str | None, terminal.TerminalError | None]:
+def _wait_for_idle(
+    name: str,
+    *,
+    until: tuple[str, ...] = ("idle", "blocked"),
+    timeout: float = 60.0,
+) -> tuple[str | None, terminal.TerminalError | None]:
     try:
-        return terminal.wait_status(name, until=("idle",), timeout=60), None
+        return terminal.wait_status(name, until=until, timeout=timeout), None
     except terminal.TerminalError as error:
         return None, error
+
+
+def _wait_for_idle_or_restart(
+    name: str,
+    pane: str,
+    kind: str,
+    launch_args: list[str],
+    *,
+    until: tuple[str, ...] | None = None,
+    timeout: float = 60.0,
+) -> tuple[str | None, terminal.TerminalError | None, bool]:
+    wait_kwargs = {"until": until} if until is not None else {}
+    status, wait_error = _wait_for_idle(name, timeout=timeout, **wait_kwargs)
+    if wait_error is not None and wait_error.code == "agent_not_found":
+        # A Herdr that drops the name: start once more, then wait.
+        try:
+            terminal.start_agent(pane, name=name, kind=kind, argv=launch_args)
+        except terminal.TerminalError as error:
+            return None, error, True
+        status, wait_error = _wait_for_idle(name, timeout=timeout, **wait_kwargs)
+    return status, wait_error, False
 
 
 def _wait_status_is(name: str, expected: str, *, timeout: float) -> bool:
     try:
         return terminal.wait_status(name, until=(expected,), timeout=timeout) == expected
-    except terminal.TerminalError:
+    except terminal.TerminalError as error:
+        if expected == "done" and error.kind == "gone":
+            return True
         return False
 
 
@@ -3034,14 +3077,33 @@ def answer_startup_dialogs(
         if not answered:
             return False, text or "", detail
 
-        status, wait_error = _wait_for_idle(name)
-        if wait_error is not None and wait_error.code == "agent_not_found":
-            # A Herdr that drops the name: start once more, then wait.
-            try:
-                terminal.start_agent(pane, name=name, kind=kind, argv=launch_args)
-            except terminal.TerminalError as error:
-                return False, text or "", _format_terminal_error(error)
-            status, wait_error = _wait_for_idle(name)
+        deadline = time.monotonic() + 60.0
+        status, wait_error, restart_failed = _wait_for_idle_or_restart(
+            name, pane, kind, launch_args
+        )
+        if restart_failed:
+            assert wait_error is not None
+            return False, text or "", _format_terminal_error(wait_error)
+        switched_to_new_dialog = False
+        while wait_error is None and status == "blocked":
+            blocked_text = read_pane_text(pane)
+            next_key = dialog_key(blocked_text)
+            if next_key and next_key not in answered:
+                text = blocked_text
+                switched_to_new_dialog = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                status = None
+                break
+            status, wait_error, restart_failed = _wait_for_idle_or_restart(
+                name, pane, kind, launch_args, until=("idle",), timeout=remaining
+            )
+            if restart_failed:
+                assert wait_error is not None
+                return False, text or "", _format_terminal_error(wait_error)
+        if switched_to_new_dialog:
+            continue
         if wait_error is None and status == "idle":
             return True, text or "", ""
         detail = _format_terminal_error(wait_error) if wait_error is not None else "timeout"
@@ -4420,8 +4482,12 @@ def _dispatch_worker_impl(
             return 4
 
     prompt = options.prompt
+    use_hc_one_step = (
+        getattr(options, "new_tab", False)
+        and terminal.backend(terminal.Place()) == "hc"
+    )
     created_tab_info: dict[str, str] | None = None
-    if getattr(options, "new_tab", False):
+    if getattr(options, "new_tab", False) and not use_hc_one_step:
         try:
             info = open_tab(name, options.cwd, getattr(options, "coord_dir", None))
         except (PrivacyGuardError, terminal.TerminalError) as error:
@@ -4437,13 +4503,211 @@ def _dispatch_worker_impl(
     # and replaced by the next candidate in the same pane under the same name.
     switched_from: set[str] = set()
     resume_id = str(getattr(options, "resume", None) or "").strip()
+
+    def _next_after_quota(
+        quota_screen: str | None, quota_line: str
+    ) -> tuple[str, dict[str, Any], list[str], str, Optional[str]] | None:
+        record_agent_quota(
+            pool_script, agent_id, model, quota_line,
+            agy_resets_in_until(quota_screen),
+        )
+        if use_hc_one_step:
+            if pane:
+                _close_terminal(pane, whole_group=True)
+        else:
+            stop_stuck_agent(name)
+        switched_from.add(agent_id)
+        choice = resolve_fallback_agent(
+            role, definition, agents, skipped | switched_from,
+            threshold=threshold, avoid_model=avoid_model,
+            allow_same_model=allow_same_model,
+        )
+        if choice is not None:
+            print(
+                f"startup quota: {agent_id} ({quota_line}) "
+                f"→ fallback {choice[0]}",
+                file=sys.stderr,
+            )
+        return choice
+
+    def _reject_unavailable_agy_fallback(
+        next_args: list[str], next_agent: str, next_kind: str, next_model_val: str
+    ) -> bool:
+        next_model = argument_value(next_args, "--model") if next_kind == "agy" else None
+        if not next_model:
+            return False
+        allowed, listed_models, warn_reason = check_agy_model_available(next_model)
+        if warn_reason:
+            print(f"warn: 没法核对 agy 模型名（{warn_reason}）", file=sys.stderr)
+            return False
+        if not allowed:
+            if created_tab_info and pane:
+                _close_terminal(pane, whole_group=True)
+            detail = (
+                f"agy 没有模型 {next_model}；agy models 列出："
+                f"{', '.join(listed_models)}"
+            )
+            print(
+                f"failed: model error {detail} "
+                f"agent={next_agent} account={account} model={next_model_val}"
+            )
+            return True
+        return False
+
     while True:
         selected_agent = agents.get(agent_id)
-        if (
+        use_agy_swap = (
             kind == "agy"
             and isinstance(selected_agent, dict)
             and selected_agent.get("launcher") == AGY_SWAP_LAUNCHER
-        ):
+        )
+        # #2390: a closed Claude worker comes back in its recorded session.
+        launch_args = list(args)
+        if resume_id and kind == "claude":
+            launch_args.extend(["--resume", resume_id])
+
+        if use_hc_one_step:
+            hc_argv = list(launch_args)
+            if use_agy_swap:
+                agy_swap = shutil.which("agy-swap")
+                if not agy_swap:
+                    print(
+                        f"warn: 没找到 agy-swap，{name} 按普通 agy 启动（中途用完不会换号）",
+                        file=sys.stderr,
+                    )
+                else:
+                    inner = launch_args[1:] if launch_args[:1] == ["agy"] else launch_args
+                    hc_argv = [os.path.abspath(agy_swap), "run", "--", *inner]
+            try:
+                guard_env = privacy_guard_env(getattr(options, "coord_dir", None))
+                info = terminal.launch(
+                    terminal.LaunchSpec(
+                        name=name,
+                        place=terminal.Place(),
+                        cwd=Path(options.cwd),
+                        argv=hc_argv,
+                        kind=kind,
+                        env=guard_env,
+                        labels={"orc.managed": "1"},
+                        session_id=resume_id if (resume_id and kind == "claude") else None,
+                    )
+                )
+            except (PrivacyGuardError, terminal.TerminalError) as error:
+                if lock:
+                    release_pool_lock(pool_script, lock)
+                    lock = None
+                detail = (
+                    _format_terminal_error(error)
+                    if isinstance(error, terminal.TerminalError)
+                    else str(error)
+                )
+                print(f"failed: {detail}")
+                return 4
+            pane = info.ref
+            created_tab_info = {"tab_id": info.group, "pane_id": info.ref}
+
+            try:
+                status = terminal.wait_status(
+                    pane,
+                    until=("idle", "blocked", "done"),
+                    timeout=codex_hooks_seconds("LEAD_HC_START_WAIT_SECONDS", 30.0),
+                )
+                wait_error = None
+            except terminal.TerminalError as error:
+                status = None
+                wait_error = error
+            pane_text = read_pane_text(pane)
+
+            if status == "idle":
+                break
+            if (
+                kind == "agy"
+                and not pinned_agent
+                and account == "none"
+                and lock is None
+                and pane_text is not None
+            ):
+                quota_line = find_agy_startup_quota_line(pane_text)
+                if quota_line is not None:
+                    next_choice = _next_after_quota(pane_text, quota_line)
+                    created_tab_info = None
+                    pane = ""
+                    if next_choice is not None:
+                        agent_id, agent_info, args, model, effort_used = next_choice
+                        kind = agent_info["kind"]
+                        if _reject_unavailable_agy_fallback(args, agent_id, kind, model):
+                            return 4
+                        continue
+            model_error_line = (
+                find_model_error_line(pane_text)
+                if pane_text and (status in ("done", None) or (wait_error is not None and wait_error.kind == "gone"))
+                else None
+            )
+            if model_error_line:
+                if lock:
+                    release_pool_lock(pool_script, lock)
+                    lock = None
+                if created_tab_info and pane:
+                    _close_terminal(pane, whole_group=True)
+                record_model_rejection(pool_script, kind, account, model, model_error_line)
+                print(
+                    f"failed: model error {model_error_line} "
+                    f"agent={agent_id} account={account} model={model}"
+                )
+                return 4
+            if status == "blocked":
+                settings_detail = (
+                    find_settings_warning(pane_text) if pane_text is not None else None
+                )
+                if settings_detail is not None:
+                    if lock:
+                        release_pool_lock(pool_script, lock)
+                        lock = None
+                    _close_terminal(pane, whole_group=True)
+                    print(f"failed: settings-warning {settings_detail}")
+                    return 4
+                if kind == "codex" and pane_text and find_codex_hooks_review(pane_text) is not None:
+                    break
+                ready, dialog_text, wait_detail = answer_startup_dialogs(
+                    name,
+                    pane,
+                    pane_text,
+                    getattr(options, "cwd", None),
+                    args,
+                    kind,
+                    launch_args,
+                )
+                if ready:
+                    break
+                start_detail = "agent_not_ready"
+                if wait_detail:
+                    start_detail = f"{start_detail} {wait_detail}"
+                if dialog_text:
+                    dialog_line = re.sub(r"\s+", " ", dialog_text).strip()
+                    start_detail = f"{start_detail} {dialog_line}".rstrip()
+            else:
+                if kind == "codex" and pane_text and find_codex_hooks_review(pane_text) is not None:
+                    break
+                if wait_error is not None:
+                    start_detail = _format_terminal_error(wait_error)
+                elif status == "done":
+                    start_detail = "done"
+                else:
+                    start_detail = "timeout"
+                if pane_text:
+                    pane_line = re.sub(r"\s+", " ", pane_text).strip()
+                    if pane_line:
+                        start_detail = f"{start_detail} {pane_line}".rstrip()
+
+            if lock:
+                release_pool_lock(pool_script, lock)
+                lock = None
+            if created_tab_info and pane:
+                _close_terminal(pane, whole_group=True)
+            print(f"failed: {start_detail}")
+            return 4
+
+        if use_agy_swap:
             launcher_error = prepare_agy_swap_pane(pane, name)
             if launcher_error is not None:
                 if lock:
@@ -4454,10 +4718,6 @@ def _dispatch_worker_impl(
                 print(f"failed: {launcher_error}")
                 return 4
 
-        # #2390: a closed Claude worker comes back in its recorded session.
-        launch_args = list(args)
-        if resume_id and kind == "claude":
-            launch_args.extend(["--resume", resume_id])
         start_error = _start_agent_with_busy_retry(
             pane, name=name, kind=kind, argv=launch_args
         )
@@ -4475,44 +4735,12 @@ def _dispatch_worker_impl(
                 quota_screen = read_pane_text(pane)
                 quota_line = find_agy_startup_quota_line(quota_screen)
                 if quota_line is not None:
-                    record_agent_quota(
-                        pool_script, agent_id, model, quota_line,
-                        agy_resets_in_until(quota_screen),
-                    )
-                    stop_stuck_agent(name)
-                    switched_from.add(agent_id)
-                    next_choice = resolve_fallback_agent(
-                        role, definition, agents, skipped | switched_from,
-                        threshold=threshold, avoid_model=avoid_model,
-                        allow_same_model=allow_same_model,
-                    )
+                    next_choice = _next_after_quota(quota_screen, quota_line)
                     if next_choice is not None:
-                        print(
-                            f"startup quota: {agent_id} ({quota_line}) "
-                            f"→ fallback {next_choice[0]}",
-                            file=sys.stderr,
-                        )
                         agent_id, agent_info, args, model, effort_used = next_choice
                         kind = agent_info["kind"]
-                        next_model = argument_value(args, "--model") if kind == "agy" else None
-                        if next_model:
-                            allowed, listed_models, warn_reason = check_agy_model_available(
-                                next_model
-                            )
-                            if warn_reason:
-                                print(f"warn: 没法核对 agy 模型名（{warn_reason}）", file=sys.stderr)
-                            elif not allowed:
-                                if created_tab_info:
-                                    _close_terminal(pane, whole_group=True)
-                                detail = (
-                                    f"agy 没有模型 {next_model}；agy models 列出："
-                                    f"{', '.join(listed_models)}"
-                                )
-                                print(
-                                    f"failed: model error {detail} "
-                                    f"agent={agent_id} account={account} model={model}"
-                                )
-                                return 4
+                        if _reject_unavailable_agy_fallback(args, agent_id, kind, model):
+                            return 4
                         continue
             if start_error.code == "agent_not_ready":
                 pane_text = read_pane_text(pane)
@@ -4577,7 +4805,8 @@ def _dispatch_worker_impl(
         print(f"failed: {error}")
         return 4
 
-    working = _wait_status_is(name, "working", timeout=60)
+    working_wait = codex_hooks_seconds("LEAD_WORKING_WAIT_SECONDS", 60.0)
+    working = _wait_status_is(name, "working", timeout=working_wait)
 
     codex_resent = False
     if not working and kind == "codex":
@@ -4593,14 +4822,22 @@ def _dispatch_worker_impl(
                 return fail_codex_hooks(pane, created_tab_info, reason)
             working = True
 
+    rejected_tag = f" agent={agent_id} account={account} model={model}"
     if not working:
+        early_text = read_pane_text(pane)
+        early_model_error = find_model_error_line(early_text) if early_text else None
+        if early_model_error:
+            _close_terminal(pane, whole_group=bool(created_tab_info))
+            record_model_rejection(pool_script, kind, account, model, early_model_error)
+            print(f"failed: model error {early_model_error}{rejected_tag}")
+            return 4
         try:
             terminal.send(name, prompt)
         except terminal.TerminalError as error:
             print(f"failed: {error}")
             return 4
 
-        if not _wait_status_is(name, "working", timeout=60):
+        if not _wait_status_is(name, "working", timeout=working_wait):
             print("failed: not working")
             return 4
 
@@ -4624,11 +4861,10 @@ def _dispatch_worker_impl(
             return fail_codex_hooks(pane, created_tab_info, reason)
 
     # The tail tells #914's relay which agent and account refused the model.
-    rejected_tag = f" agent={agent_id} account={account} model={model}"
     if worker_ended_early and pane_text:
         model_error_line = find_model_error_line(pane_text)
         if model_error_line:
-            close_worker_pane(pane)
+            _close_terminal(pane, whole_group=bool(created_tab_info))
             record_model_rejection(pool_script, kind, account, model, model_error_line)
             print(f"failed: model error {model_error_line}{rejected_tag}")
             return 4
@@ -4637,7 +4873,7 @@ def _dispatch_worker_impl(
         shown_model = extract_agy_status_model(pane_text)
         if shown_model and model and model != "none":
             if is_model_mismatch(model, shown_model):
-                close_worker_pane(pane)
+                _close_terminal(pane, whole_group=bool(created_tab_info))
                 mismatch_line = f"model mismatch requested={model} shown={shown_model}"
                 record_model_rejection(pool_script, kind, account, model, mismatch_line)
                 print(f"failed: {mismatch_line}{rejected_tag}")
@@ -6007,7 +6243,7 @@ def command_relay_restart(options: argparse.Namespace) -> int:
     name = relay_tab_name(options.prefix, options.issue)
     try:
         existing = next(
-            (term for term in terminal.list_terms(here=True) if term.group_name == name),
+            (term for term in terminal.list_terms(here=True) if term.group_name == name or term.name == name),
             None,
         )
         if existing is not None:

@@ -5,7 +5,7 @@ built, split and recognised the same way everywhere, e.g. `host-a/w1:p2` or `hos
 
 import re
 
-REMOTE_PANE_ID = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9]+:[A-Za-z0-9]+)$")
+REMOTE_PANE_ID = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9]+:[A-Za-z0-9]+|t[a-z]*[0-9][0-9a-z]*)$")
 _REMOTE_ID = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9:]+)$")
 
 

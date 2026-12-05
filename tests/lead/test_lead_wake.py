@@ -172,5 +172,43 @@ class WakeBlankWorkspaceTest(kit.OwedCase):
         self.assertNotIn("watch: not running", self.wake(T0), "夹具自查：这个工人在别的工作区")
 
 
+class WakePoolResolutionTest(unittest.TestCase):
+    def test_wake_pool_script_uses_multi_root_priority(self):
+        import os
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        scripts_dir = str(ROOT / "skills" / "lead" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import wake
+
+        tmp = Path(tempfile.mkdtemp(prefix="wake-pool-root-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        home = tmp / "home"
+        codex_pool = home / ".codex" / "skills" / "account-pool" / "scripts" / "pool.py"
+        codex_pool.parent.mkdir(parents=True)
+        codex_pool.write_text("# codex\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+            os.environ.pop("LEAD_POOL_SCRIPT", None)
+            os.environ.pop("ORCBOARD_SKILLS_CONFIG", None)
+            self.assertEqual(wake.pool_script(), codex_pool)
+
+        cfg_pool = tmp / "cfg-pool.py"
+        cfg_pool.write_text("# cfg\n", encoding="utf-8")
+        cfg = home / ".config" / "orcboard" / "skills.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"account-pool": str(cfg_pool)}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+            os.environ.pop("LEAD_POOL_SCRIPT", None)
+            self.assertEqual(wake.pool_script(), cfg_pool)
+
+        env_pool = tmp / "env-pool.py"
+        env_pool.write_text("# env\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "LEAD_POOL_SCRIPT": str(env_pool)}, clear=False):
+            self.assertEqual(wake.pool_script(), env_pool)
+
+
 if __name__ == "__main__":
     unittest.main()

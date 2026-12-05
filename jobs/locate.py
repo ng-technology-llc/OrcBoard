@@ -20,14 +20,14 @@ class CachedLocator(Locator):
         self.clock = clock
         self._cache: dict[str, tuple[Path, float]] = {}
 
-    def find(self, agent: dict) -> Path | None:
+    def find(self, agent: dict, *, occupied_sessions=None) -> Path | None:
         kind = agent.get("agent")
         if kind != "claude":
-            return super().find(agent)
+            return super().find(agent, occupied_sessions=occupied_sessions)
 
         sid = (agent.get("agent_session") or {}).get("value")
         if not sid:
-            return None
+            return super().find(agent, occupied_sessions=occupied_sessions)
 
         now = self.clock()
         if sid in self._cache:

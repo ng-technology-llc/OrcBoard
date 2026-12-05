@@ -17,6 +17,7 @@
 """
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -24,11 +25,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.lead.test_base_dispatch import (
     BRIEF,
     EMPTY_INPUT,
     ISSUE,
+    MODEL_ARGS,
     TRUST_DIALOG,
     WORKER,
     base_env,
@@ -38,6 +41,7 @@ from tests.lead.test_base_dispatch import (
     make_world,
 )
 from tests.support import clock
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 
@@ -402,6 +406,286 @@ class RelayRestartPromptsBlockedWorkerCase(_PathsBase):
 
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(fh.received(self.herdr, WORKER), [])
+
+
+class HcDispatchPathsCase(unittest.TestCase):
+    """hc 端派工分支路径（#244）：agy-swap 入 argv、agy 配额先关窗再重建、早期模型错关窗、未识别弹窗关窗。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-hc-paths-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.coord = self.project / ".scratch" / "coord"
+        self.table = make_roles(self.tmp)
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1",
+            name="lead-orc",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "orc", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "lead"},
+        )
+        fhc.install_fake_hc(self.hc)
+        self.github = make_github(self.tmp)
+        wait_limit = str(max(2.0, 2.0 * clock.SCALE))
+        self.env = {
+            "HC_TERMINAL_ID": "t1",
+            "LEAD_ROLES_DEFAULT_TABLE": str(self.table),
+            "LEAD_STATE_DIR": str(self.tmp / "state"),
+            "LEAD_ROLES_LOCAL": str(self.tmp / "roles" / "local.json"),
+            "LEAD_STARTUP_DIALOG_POLL_SECONDS": "0",
+            "LEAD_WORKING_WAIT_SECONDS": wait_limit,
+            "LEAD_HC_START_WAIT_SECONDS": wait_limit,
+        }
+
+    def update_roles_table(self, *, agents=None, implement=None, claude_usage_threshold=None):
+        table = json.loads(self.table.read_text(encoding="utf-8"))
+        if agents is not None:
+            table["agents"].update(agents)
+        if implement is not None:
+            table["roles"]["implement"].update(implement)
+        if claude_usage_threshold is not None:
+            table["claude_usage_threshold"] = claude_usage_threshold
+        self.table.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def dispatch_new_tab(self, path_first=()):
+        return run.lead(
+            "roles.py",
+            "dispatch",
+            "implement",
+            "--new-tab",
+            "--prefix",
+            "orc",
+            "--cwd",
+            str(self.worktree),
+            "--issue",
+            ISSUE,
+            "--prompt",
+            BRIEF,
+            "--coord-dir",
+            str(self.coord),
+            "--gate-passed",
+            cwd=self.project,
+            env=self.env,
+            path_first=path_first,
+        )
+
+    def test_hc_agy_swap_enters_argv_and_warns_when_missing(self):
+        self.update_roles_table(
+            agents={"v": {"kind": "agy", "args": ["--flag"], "family": "google", "launcher": "agy-swap-run"}},
+            implement={"use": "v"},
+        )
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "agy-swap"
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        done = self.dispatch_new_tab(path_first=[bin_dir])
+        self.assertEqual(done.code, 0, done.out + done.err)
+        rec = [r for r in fhc.launched(self.hc) if r.get("name") == WORKER][-1]
+        self.assertEqual(rec["argv"], [os.path.abspath(stub), "run", "--", "--flag"])
+        self.assertEqual(rec["labels"].get("orc.kind"), "agy")
+        self.assertEqual(rec["labels"].get("orc.managed"), "1")
+        self.assertEqual(fhc.received(self.hc, WORKER), [BRIEF])
+
+        # 删掉 agy-swap 桩：打告警并退回普通 agy 启动。
+        stub.unlink()
+        fhc.set_labels(self.hc, WORKER, {"orc.tab_label": "old"})
+        run.run(["hc", "kill", rec["tid"]], cwd=self.project, env=self.env)
+        run.run(["hc", "rm", rec["tid"]], cwd=self.project, env=self.env)
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        missing = self.dispatch_new_tab()
+        self.assertEqual(missing.code, 0, missing.out + missing.err)
+        self.assertIn("warn: 没找到 agy-swap", missing.err)
+        rec2 = [r for r in fhc.launched(self.hc) if r.get("name") == WORKER][-1]
+        self.assertEqual(rec2["argv"], ["agy", "--flag"])
+
+    def test_hc_agy_startup_quota_closes_terminal_before_relaunching_fallback(self):
+        self.update_roles_table(
+            agents={
+                "a_agy": {"kind": "agy", "args": [], "family": "google"},
+                "w": {"kind": "claude", "args": list(MODEL_ARGS), "family": "anthropic"},
+            },
+            implement={"use": "a_agy", "fallback": ["w"]},
+            claude_usage_threshold="off",
+        )
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=WORKER,
+            then=[
+                {"status": "working", "screen": "Individual quota reached\nResets in 1h.\n"},
+                {"status": "idle", "screen": EMPTY_INPUT},
+            ],
+        )
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        done = self.dispatch_new_tab()
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertIn("startup quota: a_agy", done.err)
+        launches = [r for r in fhc.launched(self.hc) if r.get("name") == WORKER]
+        self.assertEqual(len(launches), 2)
+        first_tid = launches[0]["tid"]
+        self.assertEqual([k["tid"] for k in fhc.killed(self.hc)], [first_tid])
+        self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [first_tid])
+        self.assertEqual(launches[1]["labels"].get("orc.kind"), "claude")
+        self.assertEqual(fhc.received(self.hc, WORKER), [BRIEF])
+
+    def test_hc_model_error_and_unrecognized_blocked_close_launched_terminal(self):
+        # 1) launch 后立刻以 model error 结束 -> 关闭终端并报 model error。
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=WORKER,
+            then=[
+                {"status": "done", "screen": "There's an issue with the selected model (m-test).\n"},
+            ],
+        )
+        model_fail = self.dispatch_new_tab()
+        self.assertEqual(model_fail.code, 4, model_fail.out + model_fail.err)
+        self.assertIn("failed: model error There's an issue with the selected model (m-test).", model_fail.out)
+        self.assertEqual(len(fhc.killed(self.hc)), 1)
+        self.assertEqual(len(fhc.removed(self.hc)), 1)
+
+        # 2) launch 后停在未识别的 blocked 弹窗 -> 关闭终端并报 agent_not_ready。
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=WORKER,
+            then=[
+                {"status": "blocked", "screen": "Unknown prompt dialog\n"},
+            ],
+        )
+        blocked_fail = self.dispatch_new_tab()
+        self.assertEqual(blocked_fail.code, 4, blocked_fail.out + blocked_fail.err)
+        self.assertIn("failed: agent_not_ready", blocked_fail.out)
+        self.assertEqual(len(fhc.killed(self.hc)), 2)
+        self.assertEqual(len(fhc.removed(self.hc)), 2)
+
+    def test_hc_slow_clearing_dialog_waits_for_idle_without_double_answering(self):
+        fhc.add_reaction(self.hc, on="run", who=WORKER, then=[{"status": "blocked", "screen": TRUST_DIALOG}])
+        fhc.add_reaction(self.hc, on="keys", who=WORKER, key="enter", then=[{}])
+        fhc.add_reaction(
+            self.hc,
+            on="wait",
+            who=WORKER,
+            then=[
+                {"status": "blocked", "screen": TRUST_DIALOG},
+                {"status": "blocked", "screen": TRUST_DIALOG},
+                {"status": "idle", "screen": EMPTY_INPUT},
+            ],
+        )
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        done = self.dispatch_new_tab()
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(fhc.keys(self.hc, WORKER), ["enter"])
+        self.assertEqual(fhc.received(self.hc, WORKER), [BRIEF])
+
+
+class StartupDialogWaitCase(unittest.TestCase):
+    """答完启动弹窗后：弹窗消退慢必须接着等 idle，串联新弹窗则在 blocked 时立即处理。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-dialog-wait-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.added = self.tmp / "added-dir"
+        self.added.mkdir()
+
+    def test_slow_clearing_dialog_waits_for_idle_without_answering_twice(self):
+        state = {"screen": TRUST_DIALOG, "status": "blocked"}
+        pressed = []
+
+        def fake_press(target, *keys):
+            pressed.append(keys)
+
+        def fake_read(target, *, source="visible", lines=None, fmt=None):
+            return state["screen"]
+
+        def fake_wait_status(target, *, until=("idle", "done", "blocked"), timeout=60):
+            if "blocked" in until and state["status"] == "blocked":
+                return "blocked"
+            state["screen"] = EMPTY_INPUT
+            state["status"] = "idle"
+            return "idle"
+
+        with mock.patch.dict(os.environ, {"LEAD_STARTUP_DIALOG_POLL_SECONDS": "0"}), \
+                mock.patch.object(roles.terminal, "press", side_effect=fake_press), \
+                mock.patch.object(roles.terminal, "read", side_effect=fake_read), \
+                mock.patch.object(roles.terminal, "wait_status", side_effect=fake_wait_status):
+            ready, pane_text, detail = roles.answer_startup_dialogs(
+                WORKER,
+                "t2",
+                TRUST_DIALOG,
+                str(self.project),
+                [],
+                "claude",
+                [],
+            )
+
+        self.assertTrue(ready, (pane_text, detail))
+        self.assertEqual(detail, "")
+        self.assertEqual(pressed, [("enter",)])
+
+    def test_chained_dialog_wakes_on_blocked_without_hitting_idle_timeout(self):
+        second_dialog = add_dir_dialog(self.added)
+        state = {"screen": TRUST_DIALOG, "status": "blocked", "now": 100.0}
+        pressed = []
+
+        def fake_monotonic():
+            return state["now"]
+
+        def fake_press(target, *keys):
+            pressed.append(keys)
+            if keys == ("enter",):
+                state["screen"] = "Loading...\n"
+                state["status"] = "working"
+            elif keys == ("down", "enter"):
+                state["screen"] = EMPTY_INPUT
+                state["status"] = "idle"
+
+        def fake_read(target, *, source="visible", lines=None, fmt=None):
+            return state["screen"]
+
+        def fake_wait_status(target, *, until=("idle", "done", "blocked"), timeout=60):
+            if state["screen"] == "Loading...\n":
+                state["screen"] = second_dialog
+                state["status"] = "blocked"
+            if state["status"] in until:
+                state["now"] += 0.1
+                return state["status"]
+            state["now"] += timeout
+            return None
+
+        with mock.patch.dict(os.environ, {"LEAD_STARTUP_DIALOG_POLL_SECONDS": "0"}), \
+                mock.patch.object(roles.time, "monotonic", side_effect=fake_monotonic), \
+                mock.patch.object(roles.terminal, "press", side_effect=fake_press), \
+                mock.patch.object(roles.terminal, "read", side_effect=fake_read), \
+                mock.patch.object(roles.terminal, "wait_status", side_effect=fake_wait_status):
+            ready, pane_text, detail = roles.answer_startup_dialogs(
+                WORKER,
+                "t2",
+                TRUST_DIALOG,
+                str(self.project),
+                ["--add-dir", str(self.added)],
+                "claude",
+                [],
+            )
+
+        self.assertTrue(ready, (pane_text, detail))
+        self.assertEqual(detail, "")
+        self.assertEqual(pressed, [("enter",), ("down", "enter")])
+        self.assertLess(state["now"] - 100.0, 60.0)
 
 
 if __name__ == "__main__":

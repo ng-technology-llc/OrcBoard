@@ -47,6 +47,7 @@ from tests.lead.test_base_dispatch import (  # noqa: E402
     BRIEF, EMPTY_INPUT, MODEL_ARGS, TRUST_DIALOG, base_env, dispatch_args, make_github, make_project,
     make_roles, make_world)
 from tests.support import clock  # noqa: E402
+from tests.support import fake_hc as fhc  # noqa: E402
 from tests.support import fake_herdr as fh  # noqa: E402
 from tests.support import run as run_support  # noqa: E402
 from tests.support.run import clear_fakes, install_fake, lead, run  # noqa: E402
@@ -1919,6 +1920,152 @@ class DispatchWaitAndResendViaBaseTest(unittest.TestCase):
 
                 self.assertEqual(done.code, expected_code, done.out + done.err)
                 self.assertEqual(fh.keys(self.herdr, LAUNCH_WORKER), expected_keys)
+
+
+class HcRolesLaunchTest(unittest.TestCase):
+    """hc 下保 `roles.open_tab` 两步不受管，而 `run_relay_in_new_tab` / `relay-restart` 一步带 `orc.managed=1` 且遮罩 env（#244）。"""
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="roles-hc-launch-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.worktree_root = self.tmp / "worktrees"
+        self.worktree_root.mkdir()
+        self.coord = self.project / ".scratch" / "coord"
+        make_roles(self.tmp)
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1",
+            name="lead-orc",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "orc", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "lead"},
+        )
+        fhc.install_fake_hc(self.hc)
+        self.github = make_github(self.tmp)
+        self.env = {
+            "HC_TERMINAL_ID": "t1",
+            "LEAD_ROLES_DEFAULT_TABLE": str(self.tmp / "roles" / "roles.json"),
+            "LEAD_STATE_DIR": str(self.tmp / "state"),
+        }
+
+    def test_open_tab_keeps_unmanaged_while_run_relay_in_new_tab_sets_orc_managed(self):
+        (self.coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
+        patch_env = {**run_support.fake_env(), **self.env}
+        with mock.patch.dict(os.environ, patch_env):
+            open_info = roles.open_tab("orc-x3", self.worktree, self.coord)
+            code, relay_info, err = roles.run_relay_in_new_tab(
+                prefix="orc",
+                issue=7,
+                cwd=self.project,
+                launch_args=["--issue", "7", "--prefix", "orc", "--repo", str(self.project),
+                             "--target", "dev", "--worktree-root", str(self.worktree_root), "--risk", "normal"],
+            )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("orc.managed", fhc.labels_of(self.hc, open_info.ref))
+        self.assertEqual(fhc.labels_of(self.hc, relay_info["pane_id"]).get("orc.managed"), "1")
+        env = fhc.env_of(self.hc, relay_info["pane_id"])
+        self.assertEqual(env.get("LEAD_PRIVACY"), "required")
+        self.assertTrue(env.get("PATH", "").split(os.pathsep)[0] == str(CHECKOUT_SHIM),
+                        "hc 接力窗格的 PATH 第一项不是检出外壳目录")
+
+    def test_hc_launch_echo_redacts_guard_env(self):
+        (self.coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
+        full_path = str(CHECKOUT_SHIM) + os.pathsep + run_support.fake_env()["PATH"]
+        fhc.add_failure(
+            self.hc,
+            command="rpc:terminal.run",
+            who=LAUNCH_WORKER,
+            stderr=f"hc run failed --env PATH={full_path}\n",
+        )
+        done = run_support.lead(
+            "roles.py",
+            *dispatch_args(self.project, self.worktree),
+            cwd=self.project,
+            env=self.env,
+        )
+        self.assertEqual(done.code, 4, done.out + done.err)
+        both = done.out + done.err
+        self.assertFalse(str(CHECKOUT_SHIM) in both, "失败输出里不应带检出外壳目录")
+        self.assertTrue("<env>" in both, "失败输出里应把环境值遮罩为 <env>")
+
+
+class RolesMultiRootResolutionTest(unittest.TestCase):
+    def test_find_pool_script_and_add_dir_expansion(self):
+        with tempfile.TemporaryDirectory(prefix="roles-multi-root-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            skill_dir = root / "lead"
+            skill_dir.mkdir(parents=True)
+
+            codex_pool = home / ".codex" / "skills" / "account-pool" / "scripts" / "pool.py"
+            codex_pool.parent.mkdir(parents=True)
+            codex_pool.write_text("# codex pool\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+                os.environ.pop("LEAD_POOL_SCRIPT", None)
+                os.environ.pop("ORCBOARD_SKILLS_CONFIG", None)
+                self.assertEqual(roles.find_pool_script(skill_dir), codex_pool)
+
+            cfg_pool = root / "cfg-pool.py"
+            cfg_pool.write_text("# cfg pool\n", encoding="utf-8")
+            cfg_file = home / ".config" / "orcboard" / "skills.json"
+            cfg_file.parent.mkdir(parents=True)
+            cfg_file.write_text(json.dumps({"account-pool": str(cfg_pool)}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+                os.environ.pop("LEAD_POOL_SCRIPT", None)
+                self.assertEqual(roles.find_pool_script(skill_dir), cfg_pool)
+
+            env_pool = root / "env-pool.py"
+            env_pool.write_text("# env pool\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(home), "LEAD_POOL_SCRIPT": str(env_pool)}, clear=False):
+                self.assertEqual(roles.find_pool_script(skill_dir), env_pool)
+
+            with mock.patch.dict(os.environ, {"HOME": str(home), "LEAD_POOL_SCRIPT": str(root / "missing.py")}, clear=False):
+                picked = roles.query_pool_pick("flash", skill_dir / "roles.json")
+            self.assertEqual(picked.status, "unavailable")
+            self.assertIn("LEAD_POOL_SCRIPT", picked.error_detail)
+
+            expected_lead_dir = str(Path(roles.__file__).resolve().parents[1])
+            self.assertEqual(
+                roles.add_dir_arguments(["--add-dir", "~/.claude/skills/lead"]),
+                [expected_lead_dir],
+            )
+
+    def test_delivered_copy_expands_add_dir_to_running_skill_dir_not_checkout(self):
+        with tempfile.TemporaryDirectory(prefix="roles-delivered-") as tmp:
+            root = Path(tmp)
+            checkout_lead = str((ROOT / "skills" / "lead").resolve())
+            for label, sub in (("claude", (".claude", "skills", "lead")), ("codex", (".codex", "skills", "lead"))):
+                with self.subTest(installed=label):
+                    home = root / f"home-{label}"
+                    delivered_lead = home.joinpath(*sub)
+                    shutil.copytree(ROOT / "skills" / "lead", delivered_lead)
+                    env = {
+                        "HOME": str(home),
+                        "ORCBOARD_HOME": str(ROOT),
+                        "LEAD_ROLES_LOCAL": str(root / f"no-local-{label}.json"),
+                        "PATH": os.environ.get("PATH", ""),
+                    }
+                    for cmd in (
+                        ["get", "implement", "--risk", "high", "--skip", "agy,codex"],
+                        ["get", "lead"],
+                    ):
+                        proc = REAL_RUN(
+                            [sys.executable, str(delivered_lead / "scripts" / "roles.py"), *cmd],
+                            cwd=root,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                        )
+                        self.assertIn(f"--add-dir {delivered_lead}", proc.stdout, proc.stdout)
+                        self.assertNotIn(checkout_lead, proc.stdout, proc.stdout)
 
 
 if __name__ == "__main__":

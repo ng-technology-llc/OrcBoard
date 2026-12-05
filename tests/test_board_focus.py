@@ -1,12 +1,16 @@
 """`/api/focus` 对本机校验与错误映射的 HTTP 安全网（#141）。"""
 
+import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from tests.support import clock, fake_herdr, run
+import act.window
+from tests.support import clock, fake_hc, fake_herdr, run
 from tests.support.board import start_board
 
 WORKER = "orc-x7"
@@ -20,6 +24,11 @@ class BoardFocusTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.herdr = fake_herdr.new_world(self.tmp / "herdr")
         fake_herdr.install_fake_herdr(self.herdr)
+        self.hc = self.tmp / "hc" / "state.json"
+        fake_hc.init_state(self.hc)
+        fake_hc.install_fake_hc(self.hc)
+        fake_hc.add_terminal(self.hc, str(self.tmp / "ws" / "demo"), tid="t7", name="orc-hc1", template="claude", status="idle")
+        fake_hc.add_terminal(self.hc, str(self.tmp / "ws" / "demo"), tid="t1b", name="orc-hc2", template="claude", status="idle")
         self.project = self.tmp / "ws" / "demo"
         self.project.mkdir(parents=True)
         fake_herdr.add_workspace(self.herdr, "w1", label="demo", cwd=self.project)
@@ -103,6 +112,74 @@ class BoardFocusTest(unittest.TestCase):
         self.assertEqual(code, 200, payload)
         self.assertEqual(payload, {"ok": True})
         self.assertEqual(fake_herdr.focused(self.herdr), PANE)
+
+    def test_focus_and_reply_summary_accept_hc_pane_shape_and_reject_words(self):
+        """`t7`/`t1b`/`t1v`/`t1q` 过正则校验到 hc 不支持聚焦，词类串与尾部换行被拒。"""
+        board = self._start()
+        for tid in ("t7", "t1b", "t1v", "t1q"):
+            with self.subTest(focus_tid=tid):
+                code, payload = board.post("/api/focus", {"pane": tid})
+                self.assertEqual(code, 400, payload)
+                self.assertEqual(payload.get("error"), "hc does not support focus")
+            with self.subTest(reply_tid=tid):
+                code, payload = board.get(f"/api/reply-summary?pane={tid}")
+                self.assertEqual(code, 200, payload)
+
+        for bad in ("tab", "tea", "tee", "test"):
+            with self.subTest(focus_bad=bad):
+                code, payload = board.post("/api/focus", {"pane": bad})
+                self.assertEqual(code, 400, payload)
+                self.assertEqual(payload.get("error"), f"not a pane id: {bad!r}")
+            with self.subTest(reply_bad=bad):
+                code, payload = board.get(f"/api/reply-summary?pane={bad}")
+                self.assertEqual(code, 400, payload)
+                self.assertEqual(payload, {"error": "not a pane id"})
+
+        code, payload = board.get("/api/reply-summary?pane=t7%0A")
+        self.assertEqual(code, 400, payload)
+        self.assertEqual(payload, {"error": "not a pane id"})
+
+    def test_raise_terminal_recognizes_hc_tui_and_ignores_non_tui_subcommands(self):
+        """`raise_terminal` 认出 `hc` / `hc attach` 所在终端应用，忽略 `hc connect` / `hc ls` 等子命令。"""
+        cases = (
+            (
+                "attach",
+                "\n".join([
+                    "  100     1 /Applications/Wrong.app/Contents/MacOS/wrong",
+                    "  101   100 /usr/local/bin/hc connect",
+                    "  102   100 hc ls --json",
+                    "  200     1 /Applications/Ghostty.app/Contents/MacOS/ghostty",
+                    "  201   200 /usr/local/bin/hc attach",
+                ]) + "\n",
+                ["/Applications/Ghostty.app"],
+            ),
+            (
+                "bare_hc",
+                "\n".join([
+                    "  300     1 /Applications/iTerm.app/Contents/MacOS/iTerm2",
+                    "  301   300 hc --theme=dark",
+                ]) + "\n",
+                ["/Applications/iTerm.app"],
+            ),
+        )
+        for label, ps_out, expected_apps in cases:
+            with self.subTest(case=label):
+                opened = []
+
+                def fake_run(argv, *, _ps_out=ps_out, _opened=opened, **kwargs):
+                    if argv[:2] == ["ps", "-axo"]:
+                        return subprocess.CompletedProcess(argv, 0, _ps_out, "")
+                    if argv[:2] == ["open", "-a"]:
+                        _opened.append(argv[2])
+                        return subprocess.CompletedProcess(argv, 0, "", "")
+                    raise AssertionError(f"unexpected subprocess.run: {argv}")
+
+                with mock.patch.dict(os.environ, {}, clear=False), \
+                     mock.patch.object(act.window.sys, "platform", "darwin"), \
+                     mock.patch.object(act.window.subprocess, "run", side_effect=fake_run):
+                    os.environ.pop("ORCBOARD_NO_RAISE", None)
+                    act.window.raise_terminal()
+                self.assertEqual(opened, expected_apps)
 
 
 if __name__ == "__main__":

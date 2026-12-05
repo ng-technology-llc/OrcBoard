@@ -55,7 +55,7 @@ _PROBLEM_BLOCKERS = frozenset({"卡住了，等领队处理", "主干检查未�
 
 # Same 3 regexes as skills/lead/scripts/requests.py text_problem (copied here to avoid cross-boundary import).
 _ISSUE_REF = re.compile(r"#\d")
-_PANE_REF = re.compile(r"(?<![0-9A-Za-z])w[0-9A-Za-z]+:p[0-9A-Za-z]+")
+_PANE_REF = re.compile(r"(?<![0-9A-Za-z])(?:w[0-9A-Za-z]+:p[0-9A-Za-z]+|t[a-z]*[0-9][0-9a-z]*)(?![0-9A-Za-z])")
 _PATH_REF = re.compile(r"[\w.~-]*/[\w.~-]+|\.md(?![0-9A-Za-z])")
 _STEP_FRAC_RE = re.compile(r"(?<!\S)[0-4]/4(?=\s|$)")
 _HELD_ANSWER_TITLE_RE = re.compile(r"^回答\s+\S+「([^」]+)」")

@@ -24,9 +24,12 @@ import owed  # noqa: E402
 SKILL_DIR = SCRIPT_DIR.parent
 ROLES_SCRIPT = SCRIPT_DIR / "roles.py"
 POOL_ACCOUNT = "account-pool"
-DEFAULT_POOL_SCRIPT = (
-    Path.home() / ".claude" / "skills" / "account-pool" / "scripts" / "pool.py"
-)
+def _default_pool_script() -> Path:
+    res = _product.find_pool_script_resolution(skill_dir=SKILL_DIR)
+    return res.path if res.path is not None else res.candidates[0]
+
+
+DEFAULT_POOL_SCRIPT = _default_pool_script()
 RELAY_STATE_PATTERN = re.compile(r"^relay-(\d+)\.json$")
 POOL_FRESH_SECONDS = 30 * 60
 STALE_BEHIND_MIN = 20
@@ -155,7 +158,11 @@ def prefixed_workers(prefix: str) -> tuple[list[str], list[str]]:
     data = snap.get("agents", []) if isinstance(snap, dict) else None
     if not isinstance(data, list):
         return [], ["error: watch herdr agent list did not print JSON"]
+    workspaces = snap.get("workspaces") if isinstance(snap, dict) and isinstance(snap.get("workspaces"), list) else []
     workspace_id = (terminal.current_place() or "").strip()
+    allowed_workspaces = (
+        terminal.matching_places(workspace_id, workspaces=workspaces) if workspace_id else set()
+    )
     names: list[str] = []
     for agent in data:
         if not isinstance(agent, dict):
@@ -168,7 +175,7 @@ def prefixed_workers(prefix: str) -> tuple[list[str], list[str]]:
             pane = str(agent.get("pane_id") or "").strip()
             tab = str(agent.get("tab_id") or "").strip()
             if (
-                agent_ws != workspace_id
+                agent_ws not in allowed_workspaces
                 and not pane.startswith(f"{workspace_id}:")
                 and not tab.startswith(f"{workspace_id}:")
             ):
@@ -222,9 +229,15 @@ def watch_lines(coord_dir: Path, prefix: str) -> tuple[list[str], list[str]]:
     return ["watch: not running"], errors
 
 
+def pool_script_resolution() -> _product.SkillResolution:
+    return _product.find_pool_script_resolution(skill_dir=SKILL_DIR)
+
+
 def pool_script() -> Path:
-    override = os.environ.get("LEAD_POOL_SCRIPT")
-    return Path(override) if override else DEFAULT_POOL_SCRIPT
+    res = pool_script_resolution()
+    if res.path is not None:
+        return res.path
+    return res.candidates[0]
 
 
 def pool_state_dir() -> Path:

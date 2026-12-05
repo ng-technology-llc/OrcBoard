@@ -145,5 +145,91 @@ class DoctorPathTest(unittest.TestCase):
         self.assertEqual(line, "warn: orcboard on PATH — 算不出主检出")
 
 
+class DoctorIsolationAndMultiRootTest(unittest.TestCase):
+    @staticmethod
+    def _load_doctor():
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("doctor_iso_under_test", repo_root / "tools" / "doctor.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod, repo_root
+
+    def test_empty_temp_repo_does_not_leak_real_checkout(self):
+        import subprocess
+        from unittest import mock
+        import readonly
+
+        doctor, real_root = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-iso-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            empty_repo = root / "empty-repo"
+            home.mkdir()
+            empty_repo.mkdir()
+            with mock.patch.object(readonly, "ENABLED", True):
+                results = doctor.check_all(
+                    home=home,
+                    repo=empty_repo,
+                    which_fn=lambda name: "/fake/bin/hc" if name == "hc" else None,
+                    runner=lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    python=sys.executable,
+                    version_info=(3, 12, 0),
+                    quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    http_get=lambda *args, **kwargs: None,
+                    platform="linux",
+                    env={"HOME": str(home), "ORCBOARD_READONLY": "1"},
+                )
+
+        by_name = {r.name: r for r in results}
+        self.assertEqual(by_name["skill lead"].status, "missing")
+        self.assertNotIn(str(real_root), by_name["skill lead"].detail)
+        self.assertIn(str(empty_repo), by_name["skill lead"].detail)
+        self.assertEqual(by_name["lead roles"].status, "missing")
+        self.assertNotIn(str(real_root), by_name["lead roles"].detail)
+        self.assertNotIn("skill herdr", by_name)
+
+    def test_multi_root_pool_and_vault_hint_without_claude_dir(self):
+        import subprocess
+
+        doctor, _ = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-roots-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            home.mkdir()
+            repo.mkdir()
+            (repo / "skills" / "lead" / "scripts").mkdir(parents=True)
+            (repo / "skills" / "lead" / "SKILL.md").write_text("# lead\n", encoding="utf-8")
+            (repo / "skills" / "lead" / "scripts" / "roles.py").write_text("# roles\n", encoding="utf-8")
+            pool = home / ".agents" / "skills" / "account-pool" / "scripts" / "pool.py"
+            pool.parent.mkdir(parents=True)
+            pool.write_text("# pool\n", encoding="utf-8")
+            vault = home / ".codex" / "skills" / "vault-project-secrets" / "scripts" / "vault_project_secrets.py"
+            vault.parent.mkdir(parents=True)
+            vault.write_text("# vault\n", encoding="utf-8")
+            (home / ".codex").mkdir(exist_ok=True)
+            (home / ".codex" / "config.toml").write_text(
+                'model_provider = "p"\n[model_providers.p.auth]\ncommand = "/bin/true"\n',
+                encoding="utf-8",
+            )
+
+            skill_res = doctor.check_skills(home, repo=repo, env={"HOME": str(home)}, herdr_active=False)
+            pool_line = next(r for r in skill_res if r.name == "skill account-pool")
+            self.assertEqual((pool_line.status, pool_line.detail), ("ok", str(pool)))
+            self.assertEqual(doctor.check_account_pool(home, env={"HOME": str(home)})[0].detail, str(pool))
+
+            auth_res = doctor.check_codex_auth(
+                home,
+                runner=lambda cmd: subprocess.CompletedProcess(cmd, 0, "", ""),
+                quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""),
+                which_fn=lambda n: None,
+                platform="linux",
+                env={"HOME": str(home)},
+            )
+            self.assertIn(str(vault), auth_res[0].detail)
+
+
 if __name__ == "__main__":
     unittest.main()

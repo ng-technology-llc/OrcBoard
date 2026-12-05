@@ -232,7 +232,11 @@ class RealServerLockTest(unittest.TestCase):
 
     def env(self, port):
         # 隔离照 ui/scripts/fixture-instance.sh 起 server.py 的那段，再按 tools/idle_budget.py 补齐。
-        env = {k: v for k, v in os.environ.items() if k not in DROP_ENV and not k.startswith("HERDR_")}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in DROP_ENV and not k.startswith(("HERDR_", "HC_"))
+        }
         caller_path = env.get("PATH", "")
         env["PATH"] = f"{REC_BIN}{os.pathsep}{caller_path}" if caller_path else str(REC_BIN)
         env["HOME"] = str(self.work / "home")

@@ -143,7 +143,11 @@ def service_env(work: str | Path, port: int) -> dict[str, str]:
         raise ValueError(f"端口超出范围（1024–65535）：{port_int}")
 
     work_dir = Path(work).resolve()
-    env = {k: v for k, v in os.environ.items() if k not in _DROP_ENV}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _DROP_ENV and not k.startswith(("HERDR_", "HC_"))
+    }
     caller_path = env.get("PATH", "")
     rec_bin = str(REC_BIN.resolve())
     env["PATH"] = f"{rec_bin}{os.pathsep}{caller_path}" if caller_path else rec_bin

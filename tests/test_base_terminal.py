@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest import mock
 
 import readonly
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 
@@ -110,8 +111,10 @@ class ModuleCase(unittest.TestCase):
     def setUp(self):
         self.terminal = load("orc.base.terminal")
         self.backend = load("orc.base._herdr")
-        if self.terminal is None or self.backend is None:
-            self.fail("orc/base/terminal.py、orc/base/_herdr.py 还没有：底座的终端口子没做")
+        self.hc_backend = load("orc.base._hc")
+        if self.terminal is None or self.backend is None or self.hc_backend is None:
+            self.fail("orc/base/terminal.py、orc/base/_herdr.py、orc/base/_hc.py 缺少终端口子模块")
+        self.terminal._reset_hc_cooldown()
 
     def error(self, kind, call, *args, **kwargs):
         """`call(…)` 要抛 TerminalError，种类要是 `kind`；返回那个错误。"""
@@ -719,22 +722,33 @@ class SourceRulesTest(ModuleCase):
 
     def setUp(self):
         super().setUp()
-        self.sources = {module.__name__: Path(module.__file__).read_text(encoding="utf-8")
-                        for module in (self.terminal, self.backend)}
+        self.sources = {
+            module.__name__: Path(module.__file__).read_text(encoding="utf-8")
+            for module in (self.terminal, self.backend, self.hc_backend)
+        }
 
     def test_only_run_in_the_herdr_module_names_the_process_library(self):
-        # grep 那个词：terminal.py 里没有，_herdr.py 里只命中 _run 的函数体（连 import 那一行也在里面）。
-        source = self.sources["orc.base._herdr"]
-        spans = [(node.lineno, node.end_lineno) for node in ast.parse(source).body
-                 if isinstance(node, ast.FunctionDef) and node.name == "_run"]
-        self.assertEqual(len(spans), 1, "_herdr.py 顶层要有、且只有一个 _run")
-        first, last = spans[0]
-        outside = [f"_herdr.py:{number}: {line.strip()}"
-                   for number, line in enumerate(source.splitlines(), start=1)
-                   if PROCESS_LIBRARY in line and not first <= number <= last]
-        outside += [f"terminal.py:{number}: {line.strip()}"
-                    for number, line in enumerate(self.sources["orc.base.terminal"].splitlines(), start=1)
-                    if PROCESS_LIBRARY in line]
+        # grep 那个词：terminal.py 里没有，_herdr.py 与 _hc.py 里只命中 _run 的函数体。
+        outside = []
+        for mod_name in ("orc.base._herdr", "orc.base._hc"):
+            source = self.sources[mod_name]
+            spans = [
+                (node.lineno, node.end_lineno)
+                for node in ast.parse(source).body
+                if isinstance(node, ast.FunctionDef) and node.name == "_run"
+            ]
+            self.assertEqual(len(spans), 1, f"{mod_name} 顶层要有、且只有一个 _run")
+            first, last = spans[0]
+            outside += [
+                f"{mod_name}:{number}: {line.strip()}"
+                for number, line in enumerate(source.splitlines(), start=1)
+                if PROCESS_LIBRARY in line and not first <= number <= last
+            ]
+        outside += [
+            f"terminal.py:{number}: {line.strip()}"
+            for number, line in enumerate(self.sources["orc.base.terminal"].splitlines(), start=1)
+            if PROCESS_LIBRARY in line
+        ]
         self.assertEqual(outside, [])
 
     def test_imports_are_the_standard_library_readonly_remote_ids_and_the_base_only(self):
@@ -755,6 +769,465 @@ class SourceRulesTest(ModuleCase):
                 and not any(what == allowed or what.startswith(allowed + ".")
                             for allowed in ("readonly", "common.remote_ids", "orc.base")))
         self.assertEqual(outside, [])
+
+
+class HcAndDualWorldTest(ModuleCase):
+    """hc 观测底座、双世界合流、只读退避、跨世界对齐与隔离测试（#243）。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        super().setUp()
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-hc-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.proj_a = self.tmp / "alpha"
+        self.proj_b = self.tmp / "beta"
+        self.proj_a.mkdir()
+        self.proj_b.mkdir()
+        self.config_dir = self.tmp / "claude-cfg"
+        (self.config_dir / "sessions").mkdir(parents=True)
+
+        self.herdr = fh.new_world(self.tmp / "herdr" / "state.json")
+        fh.install_fake_herdr(self.herdr)
+        fh.add_workspace(self.herdr, "w1", label="alpha", cwd=self.proj_a)
+        fh.add_workspace(self.herdr, "w2", label="alpha", cwd=self.proj_a)
+        fh.add_tab(self.herdr, "w1:t1", ws="w1", label="work")
+        fh.add_tab(self.herdr, "w2:t1", ws="w2", label="other")
+        fh.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=self.proj_a, screen="herdr w1\n")
+        fh.add_pane(self.herdr, "w2:p1", tab="w2:t1", cwd=self.proj_a, screen="herdr w2\n")
+        fh.add_agent(self.herdr, "w1:p1", name="orc-h1", kind="claude", status="working")
+        fh.add_agent(self.herdr, "w2:p1", name="orc-h2", kind="codex", status="idle")
+
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t1b",
+            name="orc-c1",
+            template="claude",
+            status="idle",
+            fg_name="claude",
+            fg_argv=["claude", "--resume"],
+            fg_pid=4194401,
+            pid=4194400,
+            argv=["zsh"],
+            labels={"orc.managed": "1", "orc.session_id": "label-Fallback"},
+            title="\x1b[1mclaude hc\x1b[0m",
+            turn=4,
+            screen="hc screen\n",
+            history="hist 1\nhist 2\n",
+        )
+        (self.config_dir / "sessions" / "4194401.json").write_text(
+            json.dumps({"pid": 4194401, "sessionId": "file-sess-c1"}),
+            encoding="utf-8",
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_b),
+            tid="t1v",
+            name="orc-c2",
+            template="codex",
+            status="working",
+            argv=["codex"],
+            pid=4194402,
+            fg_name="codex",
+            fg_argv=["codex"],
+            fg_pid=4194402,
+            turn=2,
+            screen="codex one-shot\n",
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t1q",
+            argv=["zsh"],
+            fg_name="zsh",
+            fg_argv=["zsh"],
+            fg_pid=4194403,
+            pid=4194403,
+            screen="plain shell\n",
+        )
+        fhc.add_machine(self.hc, "box1", "box1.example.com", state="connected")
+        fhc.add_terminal(
+            self.hc,
+            "/srv/demo/gamma",
+            tid="t9",
+            machine="box1",
+            name="orc-remote",
+            template="claude",
+            status="idle",
+            screen="remote hc\n",
+        )
+        fhc.add_machine(self.hc, "box2", "box2.example.com", state="disabled")
+
+        env_patch = mock.patch.dict(
+            os.environ,
+            {**run.fake_env(), "CLAUDE_CONFIG_DIR": str(self.config_dir)},
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self.terminal._reset_hc_cooldown()
+        self.backend.forget_machines()
+
+    @contextlib.contextmanager
+    def env(self, **values):
+        with mock.patch.dict(os.environ):
+            for name, value in values.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            yield
+
+    def test_dual_world_snapshot_merge_managed_renumber_and_remote_isolation(self):
+        snap = self.terminal.snapshot()
+        numbers = [ws["number"] for ws in snap["workspaces"]]
+        self.assertEqual(numbers, list(range(1, len(snap["workspaces"]) + 1)))
+
+        panes = {p["pane_id"]: p for p in snap["panes"]}
+        agents = {a["pane_id"]: a for a in snap["agents"]}
+        self.assertIn("w1:p1", panes)
+        self.assertIn("t1b", panes)
+        self.assertIn("t1v", panes)
+        self.assertIn("t1q", panes)
+        # 远端机器的终端不准混进本机快照。
+        self.assertNotIn("box1/t9", panes)
+        self.assertNotIn("t9", panes)
+
+        # 普通终端不带 agent/agent_session 键；受管标记与会话优先级（会话文件优先于标签）正确。
+        self.assertNotIn("agent", panes["t1q"])
+        self.assertNotIn("agent_session", panes["t1q"])
+        self.assertTrue(panes["t1b"]["managed"])
+        self.assertTrue(agents["t1b"]["managed"])
+        self.assertEqual(agents["t1b"]["agent_session"]["value"], "file-sess-c1")
+        self.assertEqual(agents["t1b"]["terminal_title_stripped"], "claude hc")
+        self.assertFalse(panes["t1v"]["managed"])
+        self.assertFalse(agents["t1v"]["managed"])
+        self.assertEqual(agents["t1v"]["completion_seq"], 2)
+
+        remote_snap = self.terminal.snapshot(machine="box1")
+        remote_panes = {p["pane_id"]: p for p in remote_snap["panes"]}
+        self.assertIn("t9", remote_panes)
+        self.assertNotIn("box1/t9", remote_panes)
+        fhc.add_machine(self.hc, "box3", "box3.example.com", state="needs_login")
+        fhc.add_machine(self.hc, "box4", "box4.example.com", state="unreachable")
+        self.hc_backend.forget_caches()
+        machines = {m["label"]: m for m in self.terminal.machines()}
+        self.assertEqual(machines["box1"]["enabled"], True)
+        self.assertEqual(machines["box2"]["enabled"], False)
+        self.assertEqual(machines["box3"]["enabled"], False)
+        self.assertEqual(machines["box4"]["enabled"], True)
+        self.error("invalid", self.terminal.read, "box3/t1", source="visible")
+        self.error("invalid", self.terminal.snapshot, machine="box3")
+        self.error("error", self.terminal.snapshot, machine="box4")
+
+    def test_hc_readonly_whitelist_and_cli_fallback(self):
+        self.assertTrue(readonly.is_allowed(["hc", "ls", "--json"]))
+        self.assertTrue(readonly.is_allowed(["hc", "get", "t1b", "--json"]))
+        self.assertTrue(readonly.is_allowed(["hc", "read", "t1b", "--lines", "10"]))
+        self.assertTrue(readonly.is_allowed(["hc", "machine", "ls", "--json"]))
+        self.assertTrue(readonly.is_allowed(["hc", "server", "status", "--json"]))
+        for blocked in (
+            ["hc", "connect"],
+            ["hc", "run", "claude"],
+            ["hc", "send", "t1b", "hi"],
+            ["hc", "keys", "t1b", "enter"],
+            ["hc", "kill", "t1b"],
+            ["hc", "rm", "t1b"],
+            ["hc", "label", "t1b", "k=v"],
+            ["hc", "machine", "add", "m", "host"],
+            ["hc", "machine", "rm", "m"],
+            ["hc", "machine", "update", "m"],
+            ["hc", "machine", "rename", "m", "n"],
+        ):
+            with self.subTest(cmd=blocked):
+                self.assertFalse(readonly.is_allowed(blocked))
+
+        with mock.patch.object(readonly, "ENABLED", True), \
+             mock.patch("orc.base._hc._rpc_call", side_effect=AssertionError("readonly must not use hc connect")):
+            snap = self.terminal.snapshot()
+        panes = {p["pane_id"]: p for p in snap["panes"]}
+        agents = {a["pane_id"]: a for a in snap["agents"]}
+        self.assertIn("t1b", panes)
+        self.assertTrue(panes["t1b"]["managed"])
+        self.assertTrue(agents["t1b"]["managed"])
+        self.assertFalse(agents["t1v"]["managed"])
+
+        ro_connect = run.run([sys.executable, "-I", str(REPO / "readonly.py"), "hc", "connect"], cwd=self.tmp)
+        self.assertNotEqual(ro_connect.code, 0)
+        ro_ls = run.run([sys.executable, "-I", str(REPO / "readonly.py"), "hc", "ls", "--json"], cwd=self.tmp)
+        self.assertEqual(ro_ls.code, 0, ro_ls.err)
+
+    def test_hc_read_sources_lines_and_processes_non_shell(self):
+        self.assertEqual(self.terminal.read("t1b", source="visible"), "hc screen\n")
+        self.assertEqual(self.terminal.read("t1b", source="recent"), "hist 1\nhist 2\nhc screen\n")
+        self.assertEqual(self.terminal.read("t1b", source="recent", lines=1), "hist 2\nhc screen\n")
+        self.assertEqual(self.terminal.read("t1b", source="recent-unwrapped"), "hist 1\nhist 2\nhc screen\n")
+        self.assertEqual(self.terminal.read("t1b", source="recent-unwrapped", lines=2), "hist 1\nhist 2\nhc screen\n")
+        self.assertEqual(self.terminal.read("t1b", source="detection"), "hist 1\nhist 2\nhc screen\n")
+        self.assertEqual(self.terminal.read("orc-c1", source="detection", lines=1), "hist 2\nhc screen\n")
+        self.assertEqual(self.terminal.read("box1/t9", source="visible"), "remote hc\n")
+
+        # visible 固定传 --lines 0 再切片（不带入历史行），lines=0 返回空串，fmt="ansi" 报 unsupported。
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t1s",
+            screen="line 1\nline 2\nline 3\n",
+            history="hist 0\n",
+        )
+        self.assertEqual(self.terminal.read("t1s", source="visible"), "line 1\nline 2\nline 3\n")
+        self.assertEqual(self.terminal.read("t1s", source="visible", lines=99), "line 1\nline 2\nline 3\n")
+        self.assertEqual(self.terminal.read("t1s", source="visible", lines=1), "line 3\n")
+        self.assertEqual(self.terminal.read("t1s", source="visible", lines=0), "")
+        self.error("unsupported", self.terminal.read, "t1s", source="visible", fmt="ansi")
+        self.error("unsupported", self.terminal.read, "orc-c1", source="visible", fmt="ansi")
+
+        shell_proc = self.terminal.processes("t1b")
+        self.assertEqual(shell_proc.shell_pid, 4194400)
+        self.assertEqual([p.name for p in shell_proc.foreground], ["claude"])
+
+        oneshot_proc = self.terminal.processes("t1v")
+        self.assertIsNone(oneshot_proc.shell_pid)
+        self.assertEqual([(p.pid, p.name) for p in oneshot_proc.foreground], [(4194402, "codex")])
+
+        # 经 shell exec 包一层的一步启动：t.pid == fg.pid 且前台非 shell → shell_pid=None；
+        # 根进程非 shell 但 foreground 缺失 → shell_pid=t.pid、foreground=()；前台是 dash → shell_pid=t.pid。
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t1w",
+            argv=["bash", "-lc", "exec claude"],
+            pid=4194410,
+            fg_name="claude",
+            fg_argv=["claude"],
+            fg_pid=4194410,
+        )
+        wrapped_proc = self.terminal.processes("t1w")
+        self.assertIsNone(wrapped_proc.shell_pid)
+        self.assertEqual([(p.pid, p.name) for p in wrapped_proc.foreground], [(4194410, "claude")])
+
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t1n",
+            argv=["claude"],
+            pid=4194411,
+            foreground_none=True,
+        )
+        no_fg_proc = self.terminal.processes("t1n")
+        self.assertEqual(no_fg_proc.shell_pid, 4194411)
+        self.assertEqual(no_fg_proc.foreground, ())
+
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t1d",
+            argv=["dash"],
+            pid=4194412,
+            fg_name="dash",
+            fg_argv=["dash"],
+            fg_pid=4194412,
+        )
+        dash_proc = self.terminal.processes("t1d")
+        self.assertEqual(dash_proc.shell_pid, 4194412)
+
+        # t1b/t1v/t1q 在按 AI 名匹配之前先被认作 hc 地址；关闭先 kill 再 rm；focus 报 unsupported。
+        self.assertEqual(self.terminal.get("t1b").ref, "t1b")
+        self.error("unsupported", self.terminal.focus, "t1b")
+        self.assertTrue(self.terminal.close("t1v"))
+        self.assertEqual([r["address"] for r in fhc.killed(self.hc)], ["t1v"])
+        self.assertEqual([r["address"] for r in fhc.removed(self.hc)], ["t1v"])
+        self.assertIsNone(self.terminal.get("t1v"))
+
+    def test_env_priority_dual_failure_priority_health_and_cross_world_here(self):
+        alpha_ws = self.hc_backend._workspace_id_for_name("alpha")
+        with self.env(HC_TERMINAL_ID="t1b", HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1", ORC_PROJECT=None):
+            self.assertEqual(self.terminal.current_ref(), "t1b")
+            self.assertEqual(self.terminal.current_place(), alpha_ws)
+            self.assertEqual(self.terminal.place_name(alpha_ws), "alpha")
+            self.assertEqual(self.terminal.current().ref, "t1b")
+
+            # 同形态只认精确 workspace_id，不同形态按项目名对齐：hc 的 alpha 应看到 w1 与 w2、以及 t1b/t1q，看不到 beta 的 t1v。
+            here_refs = {t.ref for t in self.terminal.list_terms(here=True)}
+            self.assertEqual(here_refs, {"w1:p1", "w2:p1", "t1b", "t1q"})
+
+        with self.env(HC_TERMINAL_ID="t1b", ORC_PROJECT="beta"):
+            beta_ws = self.hc_backend._workspace_id_for_name("beta")
+            self.assertEqual(self.terminal.current_place(), beta_ws)
+
+        with self.env(HC_TERMINAL_ID=None, HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1"):
+            # herdr 的 w1 应只看到自己的 w1:p1 与对齐过来的 hc 同名项目 t1b/t1q，绝看不到同形态的 w2:p1！
+            here_refs = {t.ref for t in self.terminal.list_terms(here=True)}
+            self.assertEqual(here_refs, {"w1:p1", "t1b", "t1q"})
+
+        # 双后端同时失败：无 HC_TERMINAL_ID 且非 t... 目标时 herdr 错误优先；设 HC_TERMINAL_ID 时 hc 优先。
+        fh.set_down(self.herdr, True)
+        fhc.set_down(self.hc, True)
+        fhc.add_failure(self.hc, command="--version", stdout="hc 0.1.23\n", exit=0)
+        with self.env(HC_TERMINAL_ID=None):
+            self.assertEqual(self.terminal.health(), self.terminal.Health("0.9.5", False, "not_running"))
+            err = self.error("not_running", self.terminal.snapshot)
+            self.assertIn("herdr", str(err).lower())
+        with self.env(HC_TERMINAL_ID="t1b"):
+            self.assertEqual(self.terminal.health(), self.terminal.Health("0.1.23", False, "not_running"))
+            err = self.error("not_running", self.terminal.snapshot)
+            self.assertIn("hc", str(err).lower())
+        fhc.set_down(self.hc, False)
+        self.assertEqual(self.terminal.health(), self.terminal.Health("0.1.23", True, ""))
+
+    def test_cooldown_backoff_zero_subprocess_skip_and_isolation_strips_hc_env(self):
+        # 1. which('hc') is None 时零子进程跳过。
+        real_which = shutil.which
+        with mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "hc" else real_which(cmd, *a, **kw)), \
+             mock.patch.object(self.hc_backend, "_run", side_effect=AssertionError("must not spawn hc when absent")):
+            snap = self.terminal.snapshot()
+            self.assertEqual({p["pane_id"] for p in snap["panes"]}, {"w1:p1", "w2:p1"})
+
+        # 2. 探测未运行进入 60s 退避；显式 t1b 绕过退避并恢复。
+        self.terminal._reset_hc_cooldown()
+        fhc.set_down(self.hc, True)
+        hc_calls = 0
+        orig_hc_run = self.hc_backend._run
+
+        def counted_run(*args, **kwargs):
+            nonlocal hc_calls
+            hc_calls += 1
+            return orig_hc_run(*args, **kwargs)
+
+        with mock.patch.object(self.hc_backend, "_run", side_effect=counted_run):
+            self.terminal.snapshot()
+            first_calls = hc_calls
+            self.assertGreater(first_calls, 0)
+            self.terminal.snapshot()
+            self.assertEqual(hc_calls, first_calls, "退避窗口内后台 snapshot 不得再调 hc")
+
+            fhc.set_down(self.hc, False)
+            self.assertIsNotNone(self.terminal.get("t1b"))
+            self.assertGreater(hc_calls, first_calls)
+            snap_after = self.terminal.snapshot()
+            self.assertIn("t1b", {p["pane_id"] for p in snap_after["panes"]})
+
+        # 3. _isolation.isolate_runtime 清理 HC_* 环境变量。
+        from tests import _isolation
+
+        with self.env(HC_TERMINAL_ID="t99", HC_SESSION="other"):
+            _isolation.isolate_runtime()
+            self.assertNotIn("HC_TERMINAL_ID", os.environ)
+            self.assertNotIn("HC_SESSION", os.environ)
+
+    def test_herdr_timeout_or_error_raises_even_when_hc_is_healthy_and_empty(self):
+        empty_hc = self.tmp / "hc-empty" / "state.json"
+        fhc.init_state(empty_hc)
+        with self.env(ORCBOARD_FAKE_HC_STATE=str(empty_hc)):
+            with mock.patch.object(
+                self.backend,
+                "_run",
+                side_effect=self.terminal.TerminalError("herdr api snapshot: timed out after 10s", kind="timeout"),
+            ):
+                self.error("timeout", self.terminal.snapshot)
+                self.error("timeout", self.terminal.machines)
+
+            fh.add_failure(self.herdr, command="api snapshot", exit=1, stderr="boom\n", times=1)
+            self.error("error", self.terminal.snapshot)
+
+            # 只有 not_running/missing 时才退回 hc 侧。
+            fh.set_down(self.herdr, True)
+            snap = self.terminal.snapshot()
+            self.assertEqual(snap["panes"], [])
+            fh.set_down(self.herdr, False)
+
+        # hc 超时而 herdr 正常时也不静默吞掉超时。
+        with mock.patch.object(
+            self.hc_backend,
+            "_run",
+            side_effect=self.terminal.TerminalError("hc connect: timed out after 10s", kind="timeout"),
+        ):
+            self.error("timeout", self.terminal.snapshot)
+
+    def test_hc_error_mapping_kind_priority_where_project_tab_prefix_and_readonly_health(self):
+        # 1. 错误映射：unavailable -> not_running, timeout -> timeout, invalid_params -> invalid,
+        # blocked / status_mismatch -> error + 保留 code + 中文提示。
+        for hc_kind, expected_kind, expected_sub in (
+            ("unavailable", "not_running", None),
+            ("timeout", "timeout", None),
+            ("invalid_params", "invalid", None),
+            ("blocked", "error", "阻塞"),
+            ("status_mismatch", "error", "状态"),
+        ):
+            with self.subTest(cli_kind=hc_kind):
+                fhc.add_failure(self.hc, command="get", who="t1b", kind=hc_kind, times=1)
+                err = self.error(expected_kind, self.terminal.get, "t1b")
+                self.assertEqual(err.code, hc_kind)
+                if expected_sub is not None:
+                    self.assertIn(expected_sub, str(err))
+            with self.subTest(rpc_kind=hc_kind):
+                fhc.add_failure(self.hc, command="rpc:terminal.list", kind=hc_kind, times=1)
+                err = self.error(expected_kind, self.hc_backend.snapshot)
+                self.assertEqual(err.code, hc_kind)
+                if expected_sub is not None:
+                    self.assertIn(expected_sub, str(err))
+
+        # 2. 种类判断（status.app > labels["orc.kind"] > 已知代理白名单，不误判 sh/env）、
+        # where 首段项目归并、以及不同项目同名 herdr.tab 不互并。
+        proj_c = self.tmp / "gamma"
+        proj_c.mkdir()
+        fhc.add_terminal(
+            self.hc,
+            str(proj_c),
+            tid="t2a",
+            name="orc-app-win",
+            status={"state": "working", "app": "codex"},
+            labels={"orc.kind": "claude", "where": "projx/impl/243", "herdr.tab": "impl"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_b),
+            tid="t2b",
+            name="orc-agy-one",
+            status={"state": "idle", "app": "antigravity"},
+            labels={"orc.project": "projy", "herdr.tab": "impl"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_b),
+            tid="t2c",
+            name="orc-agy-two",
+            labels={"orc.project": "projy", "orc.kind": "agy-swap", "herdr.tab": "impl"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(proj_c),
+            tid="t2s",
+            argv=["/usr/bin/env", "sh"],
+            fg_name="sh",
+            fg_argv=["sh"],
+            labels={"where": "projx/other"},
+        )
+        snap = self.hc_backend.snapshot()
+        panes = {p["pane_id"]: p for p in snap["panes"]}
+        ws_by_id = {w["workspace_id"]: w for w in snap["workspaces"]}
+        tabs = snap["tabs"]
+        self.assertEqual(panes["t2a"]["agent"], "codex")
+        self.assertEqual(ws_by_id[panes["t2a"]["workspace_id"]]["label"], "projx")
+        self.assertEqual(panes["t2b"]["agent"], "agy")
+        self.assertEqual(panes["t2c"]["agent"], "agy")
+        self.assertNotIn("agent", panes["t2s"])
+
+        impl_tabs = [t for t in tabs if t["label"] == "impl"]
+        self.assertEqual(len(impl_tabs), 2)
+        self.assertEqual(
+            {ws_by_id[t["workspace_id"]]["label"]: t["pane_count"] for t in impl_tabs},
+            {"projx": 1, "projy": 2},
+        )
+        self.assertEqual(self.terminal.get("t2a").group, panes["t2a"]["tab_id"])
+
+        # 3. 只装 hc 且只读开启时，health() 保留 detail="readonly"。
+        real_which = shutil.which
+        with mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "herdr" else real_which(cmd, *a, **kw)), \
+             mock.patch.object(readonly, "ENABLED", True):
+            self.assertEqual(self.terminal.health(), self.terminal.Health(None, False, "readonly"))
 
 
 if __name__ == "__main__":

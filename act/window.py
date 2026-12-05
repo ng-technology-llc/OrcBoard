@@ -46,9 +46,15 @@ def _is_tui_client(args):
         argv = shlex.split(args)
     except ValueError:
         return False
-    if not argv or os.path.basename(argv[0]) != "herdr":
+    if not argv:
         return False
-    return all(arg.startswith("-") for arg in argv[1:])
+    prog = os.path.basename(argv[0])
+    if prog == "herdr":
+        return all(arg.startswith("-") for arg in argv[1:])
+    if prog == "hc":
+        rest = [arg for arg in argv[1:] if not arg.startswith("-")]
+        return not rest or rest[0] == "attach"
+    return False
 
 
 def _app_ancestor(pid, processes):
@@ -68,7 +74,7 @@ def _app_ancestor(pid, processes):
 
 
 def raise_terminal():
-    """Bring the terminal hosting the local Herdr TUI to the front on macOS."""
+    """Bring the terminal hosting the local Herdr or hc TUI to the front on macOS."""
     if sys.platform != "darwin" or os.environ.get("ORCBOARD_NO_RAISE") == "1":
         return
     try:
@@ -89,6 +95,6 @@ def raise_terminal():
             if out.returncode != 0:
                 LOG.warning("could not raise terminal: %s", out.stderr.strip() or f"open exited {out.returncode}")
             return
-        LOG.warning("could not raise terminal: local Herdr TUI app not found")
+        LOG.warning("could not raise terminal: local terminal TUI app not found")
     except Exception as e:
         LOG.warning("could not raise terminal: %s", e)

@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import contextlib
 import json
-import math
 import os
 import re
 import shlex
 import threading
 import time
 
-from common.remote_ids import REMOTE_PANE_ID, is_remote
+from common.remote_ids import REMOTE_PANE_ID
 import readonly
 
 from . import terminal
@@ -409,54 +408,23 @@ def health() -> terminal.Health:
 
 
 def _validate_name(name: str, what: str = "name") -> str:
-    """校验 AI 或终端名字是否符合 `^[a-z][a-z0-9_-]{0,31}\\Z`。"""
-    if not isinstance(name, str) or not _AGENT_NAME.match(name):
-        raise terminal.TerminalError(f"invalid {what}: {name!r}", kind="invalid")
-    return name
+    return terminal._validate_name(name, what=what)
 
 
 def _validate_kind(kind: str) -> str:
-    """校验 AI 种类名非空且不含空白。"""
-    if not isinstance(kind, str) or not kind.strip() or any(c.isspace() for c in kind):
-        raise terminal.TerminalError(f"invalid kind: {kind!r}", kind="invalid")
-    return kind
+    return terminal._validate_kind(kind)
 
 
 def _validate_argv(argv: Sequence[str], *, allow_empty: bool) -> list[str]:
-    """校验命令行参数列表为字符串序列（拒绝裸字符串）。"""
-    if isinstance(argv, (str, bytes)) or not isinstance(argv, Sequence):
-        raise terminal.TerminalError("argv must be a sequence of strings", kind="invalid")
-    argv_list = list(argv)
-    if not all(isinstance(arg, str) for arg in argv_list):
-        raise terminal.TerminalError("argv entries must be strings", kind="invalid")
-    if not allow_empty and not argv_list:
-        raise terminal.TerminalError("argv cannot be empty when kind is None", kind="invalid")
-    return argv_list
+    return terminal._validate_argv(argv, allow_empty=allow_empty)
 
 
 def _validate_timeout(timeout: float) -> float:
-    """校验超时秒数为有限的非负数。"""
-    if (
-        not isinstance(timeout, (int, float))
-        or isinstance(timeout, bool)
-        or not math.isfinite(timeout)
-        or timeout < 0
-    ):
-        raise terminal.TerminalError(f"invalid timeout: {timeout!r}", kind="invalid")
-    return float(timeout)
+    return terminal._validate_timeout(timeout)
 
 
 def _validate_place(value: str, what: str = "place") -> str:
-    """校验工作区标识或项目名（非空、单行、只认本机）。"""
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or "\n" in value
-        or "\r" in value
-        or is_remote(value)
-    ):
-        raise terminal.TerminalError(f"invalid {what}: {value!r}", kind="invalid")
-    return value
+    return terminal._validate_place(value, what=what)
 
 
 def _resolve_pane_id(target: str) -> str:
@@ -472,72 +440,16 @@ def _resolve_pane_id(target: str) -> str:
     return term.ref
 
 
-def _secret_variants(secret: str) -> tuple[str, ...]:
-    """生成敏感值可能的转义表示，避免多行或带引号内容经转义后残留。"""
-    variants = [secret]
-    raw_repr = repr(secret)
-    if len(raw_repr) >= 2:
-        variants.append(raw_repr[1:-1])
-    raw_json = json.dumps(secret, ensure_ascii=False)
-    if len(raw_json) >= 2:
-        variants.append(raw_json[1:-1])
-    variants.append(shlex.quote(secret))
-    return tuple(variants)
-
-
 def _redact_error(
     exc: terminal.TerminalError,
     secrets: Sequence[str],
     placeholder: str,
 ) -> terminal.TerminalError:
-    """将报错文本中的敏感内容替换为占位符，保留 kind、remote 与 code。"""
-    msg = str(exc)
-    # 跳过空串并按长度从长到短替换，避免短值把长值切碎导致残留。
-    tokens = sorted(
-        {
-            variant
-            for s in secrets
-            if isinstance(s, str) and s
-            for variant in _secret_variants(s)
-            if variant
-        },
-        key=len,
-        reverse=True,
-    )
-    for token in tokens:
-        msg = msg.replace(token, placeholder)
-    return terminal.TerminalError(msg, kind=exc.kind, remote=exc.remote, code=exc.code)
+    return terminal._redact_error(exc, secrets, placeholder)
 
 
 def _validate_launch_spec(spec: terminal.LaunchSpec) -> None:
-    """在启动任何外部程序前校验 LaunchSpec 的全部字段。"""
-    if not isinstance(spec, terminal.LaunchSpec):
-        raise terminal.TerminalError("spec must be a LaunchSpec", kind="invalid")
-    _validate_name(spec.name)
-    if not isinstance(spec.place, terminal.Place):
-        raise terminal.TerminalError("invalid place", kind="invalid")
-    if spec.place.project is not None:
-        _validate_place(spec.place.project, what="project")
-    if not spec.cwd or not str(spec.cwd):
-        raise terminal.TerminalError("cwd cannot be empty", kind="invalid")
-    if spec.title is not None:
-        if not isinstance(spec.title, str) or "\n" in spec.title or "\r" in spec.title:
-            raise terminal.TerminalError(f"invalid title: {spec.title!r}", kind="invalid")
-    if spec.prelude is not None:
-        if not isinstance(spec.prelude, str) or not spec.prelude.strip():
-            raise terminal.TerminalError("prelude cannot be empty", kind="invalid")
-    if spec.kind is not None:
-        _validate_kind(spec.kind)
-    if spec.argv is not None:
-        _validate_argv(spec.argv, allow_empty=spec.kind is not None)
-    if not isinstance(spec.env, Mapping):
-        raise terminal.TerminalError("env must be a mapping", kind="invalid")
-    for key, value in spec.env.items():
-        if not isinstance(key, str) or not _ENV_KEY.match(key):
-            raise terminal.TerminalError(f"invalid env key: {key!r}", kind="invalid")
-        if not isinstance(value, str):
-            raise terminal.TerminalError(f"invalid env value for {key}", kind="invalid")
-    _validate_timeout(spec.start_timeout)
+    terminal._validate_launch_spec(spec)
 
 
 def _list_workspaces() -> list[dict]:
@@ -837,6 +749,13 @@ def close(target: str, *, whole_group: bool = False) -> bool:
     else:
         _run("pane", "close", info.ref)
     return True
+
+
+def set_labels(target: str, labels: Mapping[str, str]) -> None:
+    """herdr 后端不支持终端标签。"""
+    terminal._validate_labels(labels, allow_empty=False)
+    _resolve_target(target, allow_remote=False)
+    raise terminal.TerminalError("herdr does not support set_labels", kind="unsupported")
 
 
 def set_alias(target: str, alias: str) -> None:

@@ -32,7 +32,9 @@ from unittest import mock
 
 import readonly
 from orc.base import terminal
+from orc.base import _hc as hc_backend
 from orc.base import _herdr as backend
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 
@@ -1116,6 +1118,10 @@ class AliasAndFocusTest(ActCase):
         self.t.focus(CLAUDE)
         self.assertEqual(fh.focused(self.state), CLAUDE)
 
+    def test_set_labels_is_unsupported_on_herdr(self):
+        self.error("unsupported", self.t.set_labels, CODEX, {"k": "v"})
+        self.error("unsupported", self.t.set_labels, "orc-r7", {"k": "v"})
+
 
 # ---------------------------------------------------------------------------------------- 只读实例
 
@@ -1169,6 +1175,426 @@ class ReadonlyInstanceTest(ActCase):
         self.assert_untouched()
         self.assertEqual(fh.focused(self.state), CLAUDE)
         self.assertEqual(fh.load(self.state)["records"], [])
+
+
+# ---------------------------------------------------------------------------------------- hc 底座动手与分流
+
+
+HC_CLAUDE, HC_DONE, HC_BLOCKED, HC_SHELL = "t1b", "t2b", "t3b", "t4b"
+HC_FAR = "box1/t9"
+
+
+class HcActCase(unittest.TestCase):
+    """假 hc 的世界：本机四台终端与一台 connected 远端终端，零真 hc 进程。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.t = Api(self)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-hc-act-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.tree = self.tmp / "tree"
+        self.tree.mkdir()
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        self.fake_dir = fhc.install_fake_hc(self.hc)
+        fhc.add_terminal(
+            self.hc, ALPHA, tid=HC_CLAUDE, name="orc-c1", template="claude", status="idle",
+            labels={"orc.project": "alpha", "orc.kind": "claude"},
+        )
+        fhc.add_terminal(
+            self.hc, ALPHA, tid=HC_DONE, name="orc-c2", template="codex", status="done",
+            labels={"orc.project": "alpha", "orc.kind": "codex"},
+        )
+        fhc.add_terminal(
+            self.hc, ALPHA, tid=HC_BLOCKED, name="orc-c3", template="claude", status="blocked",
+            labels={"orc.project": "alpha", "orc.kind": "claude"},
+        )
+        fhc.add_terminal(
+            self.hc, ALPHA, tid=HC_SHELL, name=None, argv=["zsh"], status=None,
+            labels={"orc.project": "alpha", "orc.tab_label": "shell"},
+        )
+        fhc.add_machine(self.hc, "box1", "box1.example.com", state="connected")
+        fhc.add_terminal(
+            self.hc, GAMMA, tid="t9", machine="box1", name="orc-far", template="codex", status="idle",
+            labels={"orc.project": "gamma"},
+        )
+        fhc.add_machine(self.hc, "box2", "box2.example.com", state="disabled")
+        found = mock.patch.dict(os.environ, run.fake_env())
+        found.start()
+        self.addCleanup(found.stop)
+        terminal._reset_hc_cooldown()
+        hc_backend.forget_caches()
+
+    def error(self, expected, call, /, *args, **kwargs):
+        with self.assertRaises(terminal.TerminalError) as caught:
+            call(*args, **kwargs)
+        self.assertEqual(caught.exception.kind, expected, str(caught.exception))
+        return caught.exception
+
+    def spec(self, name, **fields):
+        fields.setdefault("place", terminal.Place(project="alpha"))
+        fields.setdefault("cwd", self.tree)
+        fields.setdefault("argv", None)
+        return terminal.LaunchSpec(name=name, **fields)
+
+    @contextlib.contextmanager
+    def hc_writing_back(self, method_name, *, escape="json"):
+        directory = Path(tempfile.mkdtemp(prefix="base-hc-wrap-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        program = directory / "hc"
+        fake_hc_bin = str(self.fake_dir / "hc")
+        script = "\n".join([
+            f"#!{sys.executable}",
+            "import json, os, sys",
+            f"METHOD = {method_name!r}",
+            f"FAKE = {fake_hc_bin!r}",
+            f"ESCAPE = {escape!r}",
+            "args = sys.argv[1:]",
+            "if args[:1] == ['connect']:",
+            "    raw = sys.stdin.read()",
+            "    req = json.loads(raw.splitlines()[0])",
+            "    if req.get('method') == METHOD:",
+            "        msg = repr(req) if ESCAPE == 'repr' else json.dumps(req, ensure_ascii=False)",
+            "        resp = {'jsonrpc': '2.0', 'id': req.get('id'), 'error': {'code': -32000, 'data': {'kind': 'internal'}, 'message': msg}}",
+            "        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + '\\n')",
+            "        sys.exit(0)",
+            "    p = os.fork() if False else None",
+            "    import subprocess",
+            "    out = subprocess.run([FAKE, *args], input=raw, text=True)",
+            "    sys.exit(out.returncode)",
+            "os.execv(FAKE, [FAKE, *args])",
+        ])
+        program.write_text(script, encoding="utf-8")
+        program.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(directory) + os.pathsep + os.environ["PATH"]}):
+            yield
+
+
+class HcLaunchSuccessTest(HcActCase):
+    def test_launch_passes_no_parent_passthrough_labels_env_and_returns_when_alive(self):
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": HC_CLAUDE}):
+            info = self.t.launch(self.spec(
+                "ab-c1",
+                kind="claude",
+                argv=["--model", "x"],
+                env={"LEAD_PRIVACY": "required", "CUSTOM": "val"},
+                labels={"orc.managed": "1", "orc.extra": "yes"},
+                session_id="sid-123",
+                title="lead",
+            ))
+        self.assertEqual((info.name, info.project, info.kind, info.session_id, info.group_name),
+                         ("ab-c1", "alpha", "claude", "sid-123", "lead"))
+        rec = fhc.launched(self.hc)[-1]
+        self.assertTrue(rec["no_parent"])
+        self.assertIsNone(rec["parent"])
+        self.assertFalse(rec["wait"])
+        self.assertEqual(rec["argv"], ["claude", "--model", "x"])
+        self.assertEqual(rec["env"], {"LEAD_PRIVACY": "required", "CUSTOM": "val"})
+        self.assertEqual(
+            fhc.labels_of(self.hc, info.ref),
+            {
+                "orc.managed": "1",
+                "orc.extra": "yes",
+                "orc.project": "alpha",
+                "orc.kind": "claude",
+                "orc.session_id": "sid-123",
+                "orc.tab_label": "lead",
+            },
+        )
+        self.assertEqual([r for r in fhc.load(self.hc)["records"] if r["action"] == "wait"], [])
+
+    def test_launch_does_not_force_orc_managed_and_uses_sh_only_for_prelude(self):
+        direct = self.t.launch(self.spec("ab-d1", argv=["python3", "worker.py"]))
+        self.assertNotIn("orc.managed", fhc.labels_of(self.hc, direct.ref))
+        self.assertEqual(fhc.launched(self.hc)[-1]["argv"], ["python3", "worker.py"])
+
+        with_pre = self.t.launch(self.spec("ab-p1", kind="claude", argv=["--model", "x"], prelude="export FOO=1"))
+        argv = fhc.launched(self.hc)[-1]["argv"]
+        self.assertEqual(argv[:2], ["sh", "-lc"])
+        self.assertIn("export FOO=1", argv[2])
+        self.assertIn("claude --model x", argv[2])
+        self.assertEqual(with_pre.kind, "claude")
+
+    def test_launch_wait_false_returns_immediately_for_working_or_unknown(self):
+        for target_status, expected in (("working", "working"), (None, "unknown")):
+            name = f"ab-{expected}"
+            with self.subTest(expected=expected):
+                fhc.add_reaction(self.hc, on="run", who=name, then=[{"status": target_status}])
+                info = self.t.launch(self.spec(name, kind="claude", argv=["claude", "--model", "x"]))
+                self.assertEqual(info.status, expected)
+        self.assertEqual([r for r in fhc.load(self.hc)["records"] if r["action"] == "wait"], [])
+
+    def test_launch_with_new_place_and_ws_id(self):
+        info = self.t.launch(self.spec("lead-new", place=terminal.Place(project="newproj", create=True), kind="claude", argv=[]))
+        self.assertEqual(info.project, "newproj")
+        ws_id = hc_backend._workspace_id_for_name("newproj")
+        info2 = self.t.launch(self.spec("ab-sub", place=terminal.Place(project=ws_id)))
+        self.assertEqual(info2.project, "newproj")
+        self.error("invalid", self.t.launch, self.spec("ab-miss", place=terminal.Place(project="missing")))
+
+
+class HcLaunchFailureTest(HcActCase):
+    def test_run_failure_does_not_kill_or_rm_and_redacts_env(self):
+        with self.hc_writing_back("terminal.run", escape="json"):
+            err = self.error("error", self.t.launch, self.spec("ab-f1", env=HUSH_ENV))
+        text = str(err)
+        for piece in HUSH_PIECES:
+            self.assertNotIn(piece, text)
+        for key in HUSH_ENV:
+            self.assertIn("<env>", text)
+        self.assertEqual(fhc.killed(self.hc), [])
+        self.assertEqual(fhc.removed(self.hc), [])
+
+    def test_gone_or_finished_on_get_triggers_kill_and_rm_rollback(self):
+        fhc.add_reaction(self.hc, on="run", who="ab-dead", then=[{"state": "finished", "exit_code": 1}])
+        self.error("gone", self.t.launch, self.spec("ab-dead", argv=["sleep", "1"], env=HUSH_ENV))
+        self.assertEqual(len(fhc.removed(self.hc)), 1)
+
+        fhc.add_failure(self.hc, command="get", kind="not_found", times=1)
+        self.error("gone", self.t.launch, self.spec("ab-gone", argv=["sleep", "1"]))
+        self.assertEqual(len(fhc.killed(self.hc)), 1)
+        self.assertEqual(len(fhc.removed(self.hc)), 2)
+
+    def test_get_error_triggers_kill_and_rm_rollback_and_redacts_env(self):
+        fhc.add_failure(self.hc, command="get", kind="internal", stderr=f"failed PATH={HUSH_ENV['WINDIR']}", times=1)
+        err = self.error("error", self.t.launch, self.spec("ab-gerr", argv=["sleep", "1"], env=HUSH_ENV))
+        for piece in HUSH_PIECES:
+            self.assertNotIn(piece, str(err))
+        self.assertIn("<env>", str(err))
+        self.assertEqual(len(fhc.killed(self.hc)), 1)
+        self.assertEqual(len(fhc.removed(self.hc)), 1)
+
+
+class HcSetLabelsAndUnsupportedTest(HcActCase):
+    def test_set_labels_updates_and_deletes_and_checks_inputs_and_readonly(self):
+        self.t.set_labels("orc-c1", {"orc.session_id": "s-1", "orc.tag": "a b"})
+        self.assertEqual(fhc.labels_of(self.hc, HC_CLAUDE)["orc.session_id"], "s-1")
+        self.assertEqual(fhc.labels_of(self.hc, HC_CLAUDE)["orc.tag"], "a b")
+
+        self.t.set_labels(HC_CLAUDE, {"orc.tag": ""})
+        self.assertNotIn("orc.tag", fhc.labels_of(self.hc, HC_CLAUDE))
+
+        before_records = len(fhc.load(self.hc)["records"])
+        bad_calls = [
+            lambda: self.t.set_labels(HC_FAR, {"k": "v"}),
+            lambda: self.t.set_labels("", {"k": "v"}),
+            lambda: self.t.set_labels("orc-c1", {}),
+            lambda: self.t.set_labels("orc-c1", ["not", "dict"]),
+            lambda: self.t.set_labels("orc-c1", {"bad key": "v"}),
+            lambda: self.t.set_labels("orc-c1", {"a=b": "v"}),
+            lambda: self.t.set_labels("orc-c1", {"k": "line1\nline2"}),
+            lambda: self.t.set_labels("orc-c1", {"k": 123}),
+        ]
+        for bad in bad_calls:
+            self.error("invalid", bad)
+        self.assertEqual(len(fhc.load(self.hc)["records"]), before_records)
+
+        self.error("gone", self.t.set_labels, "t99", {"k": "v"})
+
+        with mock.patch.object(readonly, "ENABLED", True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.error("readonly", self.t.set_labels, HC_CLAUDE, {"k": "v"})
+            self.error("readonly", self.t.launch, self.spec("ab-ro", argv=["sleep", "1"]))
+
+    def test_unsupported_operations_on_hc(self):
+        self.error("unsupported", self.t.set_alias, HC_CLAUDE, "orc-c9")
+        self.error("unsupported", self.t.rename_place, hc_backend._workspace_id_for_name("alpha"), "renamed")
+        self.error("unsupported", self.t.focus, HC_CLAUDE)
+        self.error("unsupported", self.t.start_agent, HC_SHELL, name="ab-x", kind="claude")
+        self.error("unsupported", self.t.run_line, HC_SHELL, "echo hi")
+
+
+class HcSendPressWaitTest(HcActCase):
+    def test_send_forbids_if_idle_allows_done_and_preserves_blocked_code(self):
+        self.t.send(HC_DONE, "  continue work  ")
+        rec = [r for r in fhc.load(self.hc)["records"] if r["action"] == "send"][-1]
+        self.assertIsNone(rec["if"])
+        self.assertFalse(rec["force"])
+        self.assertFalse(rec["wait"])
+        self.assertEqual(fhc.received(self.hc, HC_DONE), ["continue work"])
+
+        err = self.error("error", self.t.send, HC_BLOCKED, "hello")
+        self.assertEqual(err.code, "blocked")
+        self.assertEqual(fhc.received(self.hc, HC_BLOCKED), [])
+
+    def test_send_confirm_polls_working_or_turn_and_redacts_text(self):
+        fhc.add_reaction(self.hc, on="poll", who=HC_CLAUDE, then=[{"status": None}, {"status": "working"}])
+        self.t.send(HC_CLAUDE, "start task", confirm=True, timeout=2)
+        rec = [r for r in fhc.load(self.hc)["records"] if r["action"] == "send"][-1]
+        self.assertFalse(rec["wait"])
+
+        # Turn increment confirms even when status already returned to idle.
+        fhc.set_status(self.hc, HC_CLAUDE, "idle")
+        fhc.add_reaction(self.hc, on="poll", who=HC_CLAUDE, then=[{"turn_delta": 1}])
+        self.t.send(HC_CLAUDE, "fast task", confirm=True, timeout=2)
+
+        # Timeout when neither working nor turn increment happens.
+        fhc.set_status(self.hc, HC_CLAUDE, "idle")
+        err = self.error("timeout", self.t.send, HC_CLAUDE, "never", confirm=True, timeout=1)
+        self.assertEqual((err.code, err.typed_nothing), ("timeout", False))
+
+        # Remote + confirm refuses before sending.
+        self.error("invalid", self.t.send, HC_FAR, "hi", confirm=True)
+        self.assertEqual(fhc.received(self.hc, "t9", machine="box1"), [])
+
+        # Text redaction on send failure.
+        for style in ("repr", "json"):
+            with self.subTest(style=style), self.hc_writing_back("terminal.send", escape=style):
+                err = self.error("error", self.t.send, HC_CLAUDE, BRIEF)
+                for piece in BRIEF_PIECES:
+                    self.assertNotIn(piece, str(err))
+                self.assertIn("<text>", str(err))
+
+    def test_send_subprocess_timeout_sets_timeout_code(self):
+        fhc.add_failure(self.hc, command="rpc:terminal.send", who=HC_CLAUDE, sleep=10, times=1)
+        err = self.error("timeout", self.t.send, HC_CLAUDE, BRIEF, timeout=2)
+        self.assertEqual((err.kind, err.code, err.typed_nothing), ("timeout", "timeout", False))
+        self.assertEqual(fhc.received(self.hc, HC_CLAUDE), [])
+        text = str(err)
+        for piece in BRIEF_PIECES:
+            self.assertNotIn(piece, text)
+        self.assertNotIn("<text>", text)
+
+    def test_wait_status_and_press(self):
+        fhc.add_reaction(self.hc, on="poll", who=HC_CLAUDE, then=[{"status": "idle"}, {"status": "working"}])
+        self.assertEqual(self.t.wait_status(HC_CLAUDE, until=("working",), timeout=1), "working")
+        self.assertEqual([r for r in fhc.load(self.hc)["records"] if r["action"] == "wait"], [])
+
+        fhc.add_reaction(self.hc, on="wait", who=HC_CLAUDE, then=[{"status": "done"}])
+        self.assertEqual(self.t.wait_status(HC_CLAUDE, until=("idle", "done", "blocked"), timeout=1), "done")
+
+        self.assertIsNone(self.t.wait_status(HC_CLAUDE, until=("idle",), timeout=0.05))
+        self.error("gone", self.t.wait_status, "t99", timeout=1)
+        self.error("invalid", self.t.wait_status, HC_FAR, timeout=1)
+
+        self.t.press(HC_CLAUDE, "down", "enter")
+        self.assertEqual(fhc.keys(self.hc, HC_CLAUDE), ["down", "enter"])
+        self.t.press(HC_FAR, "esc")
+        self.assertEqual(fhc.keys(self.hc, "t9", machine="box1"), ["esc"])
+        for bad in ((), ("",), ("down", "a b"), ("enter\n",)):
+            self.error("invalid", self.t.press, HC_CLAUDE, *bad)
+
+        fhc.set_status(self.hc, HC_CLAUDE, "working")
+        fhc.add_reaction(self.hc, on="wait", who=HC_CLAUDE, then=[{"state": "finished", "exit_code": 0}])
+        self.error("gone", self.t.wait_status, HC_CLAUDE, until=("done",), timeout=1)
+
+
+class RoutingWithoutHcKeepsHerdrTest(ActCase):
+    def test_without_hc_keeps_herdr_even_when_hc_env_set(self):
+        real_which = shutil.which
+        with mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "hc" else real_which(cmd, *a, **kw)), \
+                mock.patch.object(hc_backend, "_run", side_effect=AssertionError("must not call hc when absent")):
+            self.t.send("orc-r7", "keep herdr")
+            self.assertEqual(self.received("orc-r7"), ["keep herdr"])
+            self.assertEqual(self.t.wait_status("orc-r7", timeout=1), "idle")
+            with self.inside("w1"):
+                info = self.t.launch(self.spec("ab-keep", place=terminal.Place()))
+            self.assertEqual(info.name, "ab-keep")
+
+
+class CrossBackendPlaceRoutingTest(unittest.TestCase):
+    """双后端同时在线时：已有工作区按所在后端路由 launch/rename_place，仅新建或双边都有时按环境选。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.t = Api(self)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-cross-route-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.tree = self.tmp / "tree"
+        self.tree.mkdir()
+
+        self.herdr = fh.new_world(self.tmp / "herdr" / "state.json")
+        fh.install_fake_herdr(self.herdr)
+        fh.add_workspace(self.herdr, "w1", label="herdr-only", cwd=ALPHA)
+        fh.add_tab(self.herdr, "w1:t1", ws="w1", label="work")
+        fh.add_pane(self.herdr, "w1:p1", tab="w1:t1", cwd=ALPHA)
+        fh.add_workspace(self.herdr, "w2", label="shared", cwd=BETA)
+        fh.add_tab(self.herdr, "w2:t1", ws="w2", label="work")
+        fh.add_pane(self.herdr, "w2:p1", tab="w2:t1", cwd=BETA)
+
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            GAMMA,
+            tid="t1b",
+            name="orc-hc1",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "hc-only", "orc.kind": "claude"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            BETA,
+            tid="t2b",
+            name="orc-hc2",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "shared", "orc.kind": "claude"},
+        )
+
+        found = mock.patch.dict(os.environ, run.fake_env())
+        found.start()
+        self.addCleanup(found.stop)
+        terminal._reset_hc_cooldown()
+        hc_backend.forget_caches()
+        backend.forget_machines()
+
+    def test_existing_workspace_routes_to_owning_backend_and_rename_place_keeps_herdr_id(self):
+        # 1) 项目只在 herdr 时，即使调用方在 hc 终端里也走 herdr；w1 的 rename_place 也走 herdr。
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1b"}):
+            self.assertEqual(self.t.backend(terminal.Place(project="herdr-only")), "herdr")
+            self.assertEqual(self.t.backend(terminal.Place(project="w1")), "herdr")
+            info_h = self.t.launch(terminal.LaunchSpec(
+                name="ab-herdr",
+                place=terminal.Place(project="herdr-only"),
+                cwd=self.tree,
+                argv=None,
+            ))
+            self.assertEqual(info_h.project, "herdr-only")
+            self.assertIn(info_h.ref, fh.load(self.herdr)["machines"][""]["panes"])
+            self.assertEqual(fhc.launched(self.hc), [])
+
+            self.t.rename_place("w1", "herdr-renamed")
+            self.assertEqual(self.t.place_name("w1"), "herdr-renamed")
+
+        # 2) 项目只在 hc 时，即使调用方不在 hc 终端里（且在 herdr 终端里）且 herdr 正常，也走 hc。
+        with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "w2"}):
+            self.assertEqual(self.t.backend(terminal.Place(project="hc-only")), "hc")
+            tabs_before = fh.tabs(self.herdr)
+            info_c = self.t.launch(terminal.LaunchSpec(
+                name="ab-hc",
+                place=terminal.Place(project="hc-only"),
+                cwd=self.tree,
+                argv=["sleep", "1"],
+            ))
+            self.assertEqual(info_c.project, "hc-only")
+            self.assertEqual(fh.tabs(self.herdr), tabs_before)
+            self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-hc"])
+
+        # 3) 两边都有（shared）以及新建工作区（brand-new）才按环境选。
+        self.assertEqual(self.t.backend(terminal.Place(project="shared")), "herdr")
+        self.assertEqual(self.t.backend(terminal.Place(project="brand-new", create=True)), "herdr")
+        info_shared_herdr = self.t.launch(terminal.LaunchSpec(
+            name="ab-shared-h",
+            place=terminal.Place(project="shared"),
+            cwd=self.tree,
+            argv=None,
+        ))
+        self.assertIn(info_shared_herdr.ref, fh.load(self.herdr)["machines"][""]["panes"])
+
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1b"}):
+            self.assertEqual(self.t.backend(terminal.Place(project="shared")), "hc")
+            self.assertEqual(self.t.backend(terminal.Place(project="brand-new", create=True)), "hc")
+            info_new_hc = self.t.launch(terminal.LaunchSpec(
+                name="ab-new-hc",
+                place=terminal.Place(project="brand-new", create=True),
+                cwd=self.tree,
+                argv=["sleep", "1"],
+            ))
+            self.assertEqual(info_new_hc.project, "brand-new")
+            self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-hc", "ab-new-hc"])
 
 
 if __name__ == "__main__":

@@ -249,6 +249,8 @@ def rename_agent(pane: str, name: str) -> tuple[bool, str]:
     try:
         terminal.set_alias(pane, name)
     except terminal.TerminalError as err:
+        if err.kind == "unsupported":
+            return True, "unsupported"
         return False, str(err)
     return True, ""
 
@@ -273,6 +275,8 @@ def restore_lead_name(caller_pane: str, caller_agent: dict | None) -> None:
         sys.stderr.write("rename-failed: cannot read workspace label\n")
         return
     success, err = rename_agent(caller_pane, name)
+    if err == "unsupported":
+        return
     if success:
         sys.stderr.write(f"renamed: {name}\n")
     else:
@@ -334,7 +338,9 @@ def cmd_mine() -> int:
 def read_visible_pane(pane: str, output_format: str | None = None) -> list[str] | None:
     try:
         text = terminal.read(pane, source="visible", fmt=output_format or None)
-    except terminal.TerminalError:
+    except terminal.TerminalError as err:
+        if output_format == "ansi" and err.kind == "unsupported":
+            return read_visible_pane(pane, None)
         return None
     return text.splitlines()
 
@@ -517,10 +523,37 @@ def run_successor_attempt(caller_pane: str) -> tuple[str | None, str | None]:
     return successor_pane, failure or "timeout"
 
 
+def run_in_place_successor(caller_pane: str) -> tuple[bool, str | None]:
+    timeout = positive_seconds_env(
+        "LEAD_SUCCESSOR_TIMEOUT_SECONDS", SUCCESSOR_DEFAULT_TIMEOUT_SECONDS
+    )
+    try:
+        status = terminal.wait_status(
+            caller_pane, until=("idle", "done"), timeout=timeout
+        )
+    except terminal.TerminalError as err:
+        return False, str(err) or "wait failed"
+    if status not in ("idle", "done"):
+        return False, "timeout"
+    try:
+        terminal.send(caller_pane, "/exit")
+    except terminal.TerminalError as err:
+        return False, str(err) or "send exit"
+    return True, None
+
+
 def cmd_successor() -> int:
     caller_pane = (terminal.current_ref() or "").strip()
     if not caller_pane:
         print("missing: HERDR_PANE_ID")
+        return 1
+
+    if os.environ.get("ORCBOARD_LEAD_LOOP") == "1":
+        ok, failure = run_in_place_successor(caller_pane)
+        if ok:
+            print(f"ok: in-place {caller_pane}")
+            return 0
+        print(f"failed: successor {failure or 'unknown'}")
         return 1
 
     failure = "unknown"
@@ -773,6 +806,8 @@ def rename_workspace(workspace_id: str, label: str) -> tuple[bool, str]:
     try:
         terminal.rename_place(workspace_id, label)
     except terminal.TerminalError as err:
+        if err.kind == "unsupported":
+            return True, "unsupported"
         return False, str(err)
     return True, ""
 
@@ -785,6 +820,8 @@ def restore_workspace_label_if_changed(
     new_label = get_workspace_label(workspace_id)
     if new_label is not None and new_label != orig_label:
         success, err = rename_workspace(workspace_id, orig_label)
+        if err == "unsupported":
+            return
         if success:
             print(f"label: {workspace_id} {new_label} -> {orig_label}")
         else:
@@ -816,6 +853,8 @@ def pin_workspace_label(workspace_id: str, main_checkout: Path) -> None:
         return
     label = pinned_workspace_label(current, main_checkout)
     success, err = rename_workspace(workspace_id, label)
+    if err == "unsupported":
+        return
     if success:
         sys.stderr.write(f"label: pinned {workspace_id} {label}\n")
     else:

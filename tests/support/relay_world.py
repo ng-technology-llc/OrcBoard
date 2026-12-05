@@ -26,7 +26,7 @@ CHECKOUT = Path(__file__).resolve().parents[2]
 if __name__ == "__main__":
     sys.path.insert(0, str(CHECKOUT))  # -I 不把脚本目录放进 sys.path，检出根目录要自己加
 
-from tests.support import clock, fake_github, fake_herdr, run  # noqa: E402
+from tests.support import clock, fake_github, fake_hc, fake_herdr, run  # noqa: E402
 
 SKILL = CHECKOUT / "skills" / "lead"
 
@@ -55,11 +55,12 @@ class World(NamedTuple):
     origin: Path
     coord: Path
     head: str
-    herdr_state: Path
+    herdr_state: Path | None
     github_state: Path
     implementer_pane: str
     env: dict
     scripts: Path
+    hc_state: Path | None = None
 
     def relay_argv(self, *extra):
         """起接力的整条命令；`cwd=world.proj`、`env=world.env` 跑。"""
@@ -146,12 +147,52 @@ def _add_fake_reviewer(herdr_state, github_state, head):
                             then=[{"status": "working", "exec": post}])
 
 
-def build(tmp, *, privacy=None, scripts_dir=None, implementer_done=True):
+def _build_hc(path, proj, worktree):
+    fake_hc.init_state(path)
+    fake_hc.add_terminal(
+        path,
+        str(proj),
+        tid="t1",
+        name="lead-proj",
+        template="claude",
+        status="idle",
+        labels={"orc.project": "proj", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "lead"},
+    )
+    fake_hc.add_terminal(
+        path,
+        str(proj),
+        tid="t2",
+        name=RELAY_NAME,
+        argv=[sys.executable, "relay.py"],
+        labels={"orc.project": "proj", "orc.managed": "1", "orc.tab_label": RELAY_NAME},
+    )
+    fake_hc.add_terminal(
+        path,
+        str(worktree),
+        tid="t3",
+        name=IMPLEMENTER_NAME,
+        template="claude",
+        status="idle",
+        labels={"orc.project": "proj", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": IMPLEMENTER_NAME},
+    )
+    fake_hc.install_fake_hc(path)
+
+
+def _add_fake_hc_reviewer(hc_state, github_state, head):
+    post = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "post-review",
+            "--github-state", str(github_state), "--head", head, "--pr", str(PR)]
+    fake_hc.add_reaction(hc_state, on="send", who=REVIEWER_NAME,
+                         then=[{"status": "working", "exec": post}])
+
+
+def build(tmp, *, privacy=None, scripts_dir=None, implementer_done=True, backend="herdr"):
     """在 `tmp` 里摆好一轮，返回 `World`。假程序装到以后每次 `run` 的 `PATH` 上：测试要 `addCleanup(run.clear_fakes)`。
 
     `privacy` 给了就写进 `dispatch.json` 的 `privacy`；`scripts_dir` 给了就把检出的 `skills/lead/` 整个拷到它的
-    上一级，接力从拷贝跑；`implementer_done=False` 时不摆实现者的 `DONE`。
+    上一级，接力从拷贝跑；`implementer_done=False` 时不摆实现者的 `DONE`；`backend` 可取 `"herdr"` 或 `"hc"`。
     """
+    if backend not in ("herdr", "hc"):
+        raise ValueError(f"unknown backend: {backend}")
     tmp = Path(tmp)
     origin, proj, worktree, head = _build_git(tmp)
 
@@ -171,6 +212,15 @@ def build(tmp, *, privacy=None, scripts_dir=None, implementer_done=True):
 
     github_state = tmp / "github" / "state.json"
     _build_github(github_state, head, implementer_done=implementer_done)
+    if backend == "hc":
+        hc_state = tmp / "hc" / "state.json"
+        _build_hc(hc_state, proj, worktree)
+        _add_fake_hc_reviewer(hc_state, github_state, head)
+        env = {"HC_TERMINAL_ID": "t1", "HOME": str(home)}
+        return World(tmp=tmp, proj=proj, origin=origin, coord=coord, head=head, herdr_state=None,
+                     github_state=github_state, implementer_pane="t3", env=env, scripts=scripts,
+                     hc_state=hc_state)
+
     herdr_state = fake_herdr.new_world(tmp / "herdr" / "herdr-state.json")
     _build_herdr(herdr_state, proj, worktree)
     _add_fake_reviewer(herdr_state, github_state, head)

@@ -8,7 +8,7 @@ hooks:
     - matcher: "Edit|Write|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: 'g="$HOME/.claude/skills/lead/scripts/lead-guard.sh"; [ -f "$g" ] || exit 0; sh "$g"'
+          command: 'for g in "$HOME/.claude/skills/lead/scripts/lead-guard.sh" "$HOME/.codex/skills/lead/scripts/lead-guard.sh" "$HOME/.agents/skills/lead/scripts/lead-guard.sh"; do [ -f "$g" ] && exec sh "$g"; done; exit 0'
 ---
 
 # Lead
@@ -34,8 +34,13 @@ v=re.search(r"(\d+)\.(\d+)\.(\d+)",s.run([p,"--version"],capture_output=True,tex
 sys.exit(0 if v and tuple(map(int,v.groups()))>=(0,9,5) else 1)' ||
   echo "missing: herdr >= 0.9.5 (install or upgrade herdr to 0.9.5+)"
 herdr status >/dev/null 2>&1 || echo "missing: a running Herdr server (start Herdr first)"
-test -f "$HOME/.claude/skills/herdr/SKILL.md" ||
-  echo "missing: ~/.claude/skills/herdr/SKILL.md (install with: herdr integration install)"
+if command -v herdr >/dev/null 2>&1 && [ -z "${HC_TERMINAL_ID:-}" ]; then
+  test -f "${ORCBOARD_HERDR_SKILL:-/nonexistent}" \
+    -o -f "$HOME/.claude/skills/herdr/SKILL.md" \
+    -o -f "$HOME/.codex/skills/herdr/SKILL.md" \
+    -o -f "$HOME/.agents/skills/herdr/SKILL.md" ||
+    echo "missing: herdr/SKILL.md under ~/.claude/skills, ~/.codex/skills, or ~/.agents/skills (install with: herdr integration install)"
+fi
 herdr pane read "$HERDR_PANE_ID" --source visible | sh "<skill-dir>/scripts/check-session.sh"
 gh auth status >/dev/null 2>&1 || echo "missing: gh login (run: gh auth login)"
 git rev-parse --show-toplevel >/dev/null 2>&1 || echo "missing: a Git repository (cd into checkout)"
@@ -49,8 +54,8 @@ Then load the `herdr` skill, and record the baseline hash from
 ## Steps
 
 1. **Claim the seat.** If `$ARGUMENTS` starts with `succeed <pane>`, take over `<pane>` directly via `seat.py` without asking the user.
-   Otherwise run `python3 <skill-dir>/scripts/seat.py check`: if `free`, run `python3 <skill-dir>/scripts/seat.py claim`, run `python3 <skill-dir>/scripts/questions.py stamp` and `python3 <skill-dir>/scripts/requests.py stamp`, and rename yourself; if `taken:` or `possible:`, show those lines to the user and ask whether to take over or stop.
-   When taking over: generate a random marker, then prompt `<pane>` (`herdr agent prompt <pane>`). The prompt must begin `TAKEOVER <marker>` and ask it to update the `正在想：` and `下一步：` lines of `HANDOFF.md`, stop its own background tasks (e.g. the `watch.py` task), and reply `HANDED-OFF` (wait up to 10 minutes; continue on timeout and tell the user); rename the old agent by trying `<name>-old`, then `-old2`, `-old3`, … until the first free name, and truncate `<name>` when needed so the result fits 32 characters; if `herdr agent rename` reports a duplicate, try the next name; run `python3 <skill-dir>/scripts/seat.py claim`, run `python3 <skill-dir>/scripts/questions.py stamp` and `python3 <skill-dir>/scripts/requests.py stamp`, rename yourself, then run `python3 <skill-dir>/scripts/seat.py retire <pane> --marker <marker>`.
+   Otherwise (including when `orcboard lead-loop` restarts `/lead` in place with a fresh `orc.session_id`), run `python3 <skill-dir>/scripts/seat.py check`: if `free`, run `python3 <skill-dir>/scripts/seat.py claim` (refreshes `seat.json`), run `python3 <skill-dir>/scripts/questions.py stamp` and `python3 <skill-dir>/scripts/requests.py stamp`, and rename yourself if supported (skip if `unsupported`); if `taken:` or `possible:`, show those lines to the user and ask whether to take over or stop.
+   When taking over: generate a random marker, then prompt `<pane>` (`herdr agent prompt <pane>`). The prompt must begin `TAKEOVER <marker>` and ask it to update the `正在想：` and `下一步：` lines of `HANDOFF.md`, stop its own background tasks (e.g. the `watch.py` task), and reply `HANDED-OFF` (wait up to 10 minutes; continue on timeout and tell the user); under Herdr rename the old agent by trying `<name>-old`, then `-old2`, `-old3`, … until the first free name, truncating `<name>` when needed to fit 32 characters (under hc where `set_alias` is unsupported, skip the `-old` rename and run `seat.py retire` directly); run `python3 <skill-dir>/scripts/seat.py claim`, run `python3 <skill-dir>/scripts/questions.py stamp` and `python3 <skill-dir>/scripts/requests.py stamp`, rename yourself if supported, then run `python3 <skill-dir>/scripts/seat.py retire <pane> --marker <marker>`.
    After claiming and before startup cleanup, run `python3 <skill-dir>/scripts/seat.py retire-leftovers`; it closes only idle or done `lead-*-old*` panes in this workspace and repository after its other checks pass. For every `closed:` tell the Owner which pane was closed and that conversation history remains in `~/.claude/projects/`; for every `kept:` tell the Owner which pane can be closed and why it was not closed automatically. No leftovers prints nothing.
    Herdr names match `[a-z][a-z0-9_-]{0,31}`: `lead-` plus the lowercased workspace label with non-matching runs turned into `-`, cut to 32 characters.
    At startup (once `<prefix>` and `<Worktree root>` are known), run `python3 <skill-dir>/scripts/cleanup.py --prefix <prefix> --repo <main-checkout> --worktree-root <Worktree root> --close-finished --yes`; for each `closed:` line, record it in `decisions.md`, and tell the Owner only when they ask or the closed window is one they know; do not report `kept:` lines one by one, but do read the last `unsure-summary:` line (it counts the finished worktrees the judgment left unsure; see WAKE.md §7 case f).
@@ -79,10 +84,10 @@ Then load the `herdr` skill, and record the baseline hash from
    被 Claude Code 权限检查拦下、而 Owner 已同意过的动作（清单外的）：不编号成问题、不写进 `questions.json`，只给 Owner 一行可直接执行的 `! <命令>`（路径和带空格的片段直接写出并加引号，不依赖变量分词，可再用 `zsh -n` 查一遍语法），并记 `decisions.md`；这是下一条「等 Owner 回一句话」那条的例外。清单上的仍照常先问。
    需要 Owner 决定时按 `grilling` 的 round 格式问，一轮可以问多道当前能问的题；每道题有一个自包含的纯文字标题，同一题以后沿用同一标题，不把路径、代码引用或 ASCII 冒号写进标题。Owner 已答的问题不再当新问题问；题目有推荐选项时，Owner 只回 ok、OK、好、好的、可以、行、同意之一，即按推荐选项记录（`questions.py answer` 填推荐选项的键）并执行，不反问；没有推荐选项时这类回答无所指，重新问一次；一次回复对应多道未答题时，这条规则对其中每道有推荐选项的题都适用。回答不明确就提一个更具体的全新问题。
    全貌（在跑、计划、主干、欠 Owner 的答复、待答的题、未完成的交办、最近决定、待做的合入后确认）用 `python3 <skill-dir>/scripts/ledger.py` 看。Owner 的交办事项记在 `requests.json`（规则见 [REQUESTS.md](REQUESTS.md)），来源在 issue 正文和 `decisions.md`；要 Owner 定的每道题，先用 `python3 <skill-dir>/scripts/questions.py ask` 写进协作目录的 `questions.json`（题目用书面问句，「是否…」「选择哪种…」，不写「要不要…」「…行吗」；选项用名词或动宾短语，按钮上显示的就是这段文字，要写选项全文（如 `--option "A|采用方案甲，继续"`），不写「A」「B」，脚本拒绝只写记号的选项；选择题必须带推荐项（`--recommended`）和陈述句理由（`--reason`）；确实没有倾向时用 `--no-recommendation "<为什么>"` 代替，脚本拒绝缺推荐的选择题；写入前会先过外行读者检查，若读者判不行且领队确认是读者判错了，可加 `--lay-override "<理由>"` 照写并记入 `decisions.md`），再在回复里用大白话直接问；Owner 回答后用 `questions.py answer` 记下原话，不再问的用 `withdraw`，Owner 想看时跑 `questions.py list`。等 Owner 回一句固定的话（含批准或回执，如「回我『继续』」「说『允许合并 #100』」）才能往下走的，用 `ask --reply fixed` 记下。Log every autonomous decision in `decisions.md` with time and reason.
-   Owner 询问进度（例如：现在什么情况）、或隔 1 小时以上再说话时，回答前先跑 `python3 ~/.claude/skills/catch-up/scripts/catchup.py` 看全貌；回复里不贴简报原文，直接答他这句，有要他定或卡住要他出手的事一句带上；Owner 明确要简报时才贴 `python3 ~/.claude/skills/catch-up/scripts/catchup.py --to-owner` 的输出（看板首页本来就有简报，聊天里重贴会把回答挤到「查看原文」后面）；自己看全貌、叫醒处理时不加 `--to-owner`。
+   Owner 询问进度（例如：现在什么情况）、或隔 1 小时以上再说话时，回答前先跑 `catchup.py` 看全貌（检出内 `python3 skills/catch-up/scripts/catchup.py`，或当前已投递技能目录 `~/.claude/skills`、`~/.codex/skills`、`~/.agents/skills` 下的 `catch-up/scripts/catchup.py`）；回复里不贴简报原文，直接答他这句，有要他定或卡住要他出手的事一句带上；Owner 明确要简报时才贴 `catchup.py --to-owner` 的输出（看板首页本来就有简报，聊天里重贴会把回答挤到「查看原文」后面）；自己看全貌、叫醒处理时不加 `--to-owner`。
    要告诉 Owner 的结果、要他定的事，先进记录再说：结果用 `python3 <skill-dir>/scripts/requests.py done --id <R> --did "…" --result "…" --now "…"`，要定的事用 `questions.py ask --request <R>`；领队自己发现、要让 Owner 知道的事先 `python3 <skill-dir>/scripts/requests.py add --origin lead --said "<原话>" --title "…" --now "…" --reason "…"`。没有记录的事不在聊天里单独报。
    后台小动静（合入、重跑、派工）不发进聊天，只进记录；Owner 想看就在简报里看到。
-8. **Lead notes / 领队手记.** `HANDOFF.md` holds only the two lines `正在想：` and `下一步：`; rewrite them when they change, not after every dispatch or merge. Never rotate sessions for context length; open a new session only if this session crashes (or on skill upgrade per `WAKE.md`). The first time you rewrite it under this rule, append its old content whole to `HANDOFF-archive.md` once.
+8. **Lead notes / 领队手记.** `HANDOFF.md` holds only the two lines `正在想：` and `下一步：`; rewrite them when they change, not after every dispatch or merge. Never rotate sessions for context length; open a new session (or trigger in-place `seat.py successor` restart when `ORCBOARD_LEAD_LOOP=1`) only if this session crashes or on skill upgrade per `WAKE.md`. The first time you rewrite it under this rule, append its old content whole to `HANDOFF-archive.md` once.
    After automatic compaction or takeover, first run `python3 <skill-dir>/scripts/ledger.py`, read `lead.md`, and reload the `herdr` skill. Decide what to dispatch from ledger's 计划 section and a fresh `ticket-gate.py` run; never order tickets from memory or `HANDOFF.md`. Change dispatch order only by editing the ticket body's `## 依赖` / `## 先后理由` / `## 可并行`（压缩或接手后先跑 `ledger.py`，按其中「计划」一节和现跑的 `ticket-gate.py` 决定派什么；不凭记忆或 `HANDOFF.md` 排先后；改先后只改单子正文的 `## 依赖`／`## 先后理由`／`## 可并行`）。
 
 The session is ready once the seat is claimed, `lead.md` exists, startup `cleanup.py` has run, and you have briefly stated what is in flight and any decision needed.

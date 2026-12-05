@@ -25,6 +25,7 @@ from pathlib import Path
 import infer
 from orc.base import github
 import common.beats as beats
+from common import lead_paths
 from watcher import BRANCH_NUM
 
 LOG = logging.getLogger(__name__)
@@ -50,7 +51,6 @@ LIMIT_BASE_SECONDS = 60  # the wait after a rate limit that names no time; doubl
 LIMIT_MAX_SECONDS = 960
 WORKERS = 6              # reads in flight at once
 GH_TIMEOUT = 30
-VAULT_SCRIPT = Path("~/.claude/skills/vault-project-secrets/scripts/vault_project_secrets.py")
 VAULT_PROJECT = "orcboard"
 VAULT_ENV = "production"
 VAULT_KEY = "GITHUB_RUNNERS_READ_TOKEN"
@@ -1008,10 +1008,18 @@ def link_runs(snapshot, facts, board_result=None, plain_title=None):
     }
 
 
+def _vault_script_resolution():
+    return lead_paths.vault_script_resolution()
+
+
 def _read_runner_token():
     """Read the org runners read-only token from Vault, aligned with ~/.codex/bin/modelproxy-token."""
+    res = _vault_script_resolution()
+    if res.path is None:
+        LOG.debug("Vault 脚本不可用：%s", res.format_missing())
+        return None
     cmd = [
-        sys.executable, "-E", "-s", str(VAULT_SCRIPT.expanduser()),
+        sys.executable, "-E", "-s", str(res.path),
         "get-key", "--project", VAULT_PROJECT, "--env", VAULT_ENV, "--key", VAULT_KEY, "--reveal",
     ]
     env = {k: v for k, v in os.environ.items() if k not in _VAULT_STRIP_ENV}

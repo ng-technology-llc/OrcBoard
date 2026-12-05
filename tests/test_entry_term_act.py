@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 from tools.contract_check import Validator
@@ -831,6 +832,125 @@ class EntryTermOpenCliTest(unittest.TestCase):
         self._assert_initial_world()
         self.assertEqual(fh.closed(self.state), [])
         self.assertEqual(self._calls(), [])
+
+
+class EntryTermHcActCliTest(unittest.TestCase):
+    """经 run.orcboard(...) 与 fake_hc 验证 hc 端的 term open/send/keys/wait/close。"""
+
+    def setUp(self) -> None:
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="entry-term-hc-act-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.tree = self.tmp / "tree"
+        self.tree.mkdir()
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            ALPHA,
+            tid="t1b",
+            name="orc-c1",
+            template="claude",
+            status="done",
+            labels={"orc.project": "alpha", "orc.kind": "claude"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            ALPHA,
+            tid="t2b",
+            name="orc-c2",
+            template="claude",
+            status="blocked",
+            labels={"orc.project": "alpha", "orc.kind": "claude"},
+        )
+
+    assert_schema = EntryTermActCliTest.assert_schema
+
+    def test_hc_term_open_unmanaged_and_no_env_and_prelude_behavior(self) -> None:
+        done = run.orcboard(
+            "term",
+            "open",
+            "ab-hc1",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--kind",
+            "claude",
+            "--json",
+            "--",
+            "--model",
+            "x",
+            cwd=self.tmp,
+        )
+        self.assertEqual(done.code, 0, done.err)
+        payload = self.assert_schema("term-open.schema.json", done.out)
+        ref = payload["term"]["ref"]
+        labels = fhc.labels_of(self.hc, ref)
+        self.assertNotIn("orc.managed", labels)
+        self.assertEqual(labels["orc.project"], "alpha")
+        self.assertEqual(labels["orc.kind"], "claude")
+        self.assertEqual(fhc.env_of(self.hc, ref), {})
+        rec = fhc.launched(self.hc)[-1]
+        self.assertTrue(rec["no_parent"])
+        self.assertEqual(rec["argv"], ["claude", "--model", "x"])
+
+        with_pre = run.orcboard(
+            "term",
+            "open",
+            "ab-hc2",
+            "--cwd",
+            str(self.tree),
+            "--project",
+            "alpha",
+            "--prelude",
+            "export DEMO=1",
+            "--json",
+            "--",
+            "sleep",
+            "5",
+            cwd=self.tmp,
+        )
+        self.assertEqual(with_pre.code, 0, with_pre.err)
+        self.assertEqual(fhc.launched(self.hc)[-1]["argv"][:2], ["sh", "-lc"])
+
+    def test_hc_term_send_keys_wait_and_close(self) -> None:
+        # done 状态不加 --if idle 照样送入。
+        sent = run.orcboard("term", "send", "t1b", "continue", "--json", cwd=self.tmp)
+        self.assertEqual(sent.code, 0, sent.err)
+        self.assert_schema("term-ack.schema.json", sent.out)
+        self.assertEqual(fhc.received(self.hc, "t1b"), ["continue"])
+
+        # blocked 未带 --force 拒送并保留错误。
+        blocked = run.orcboard("term", "send", "t2b", "hi", "--json", cwd=self.tmp)
+        self.assertNotEqual(blocked.code, 0)
+        self.assertEqual(fhc.received(self.hc, "t2b"), [])
+
+        # confirm 轮询直到 working，超时退 5。
+        fhc.add_reaction(self.hc, on="poll", who="t1b", then=[{"status": "working"}])
+        conf = run.orcboard("term", "send", "t1b", "go", "--confirm", "--timeout", "1", "--json", cwd=self.tmp)
+        self.assertEqual(conf.code, 0, conf.err)
+        self.assert_schema("term-ack.schema.json", conf.out)
+
+        keys = run.orcboard("term", "keys", "t1b", "down", "enter", "--json", cwd=self.tmp)
+        self.assertEqual(keys.code, 0, keys.err)
+        self.assert_schema("term-ack.schema.json", keys.out)
+        self.assertEqual(fhc.keys(self.hc, "t1b"), ["down", "enter"])
+
+        fhc.add_reaction(self.hc, on="poll", who="t1b", then=[{"status": "done"}])
+        fhc.set_status(self.hc, "t1b", "working")
+        fhc.add_reaction(self.hc, on="wait", who="t1b", then=[{"status": "done"}])
+        waited = run.orcboard("term", "wait", "t1b", "--until", "done", "--timeout", "1", "--json", cwd=self.tmp)
+        self.assertEqual(waited.code, 0, waited.err)
+        wdata = self.assert_schema("term-wait.schema.json", waited.out)
+        self.assertEqual(wdata["status"], "done")
+
+        closed = run.orcboard("term", "close", "t1b", "--json", cwd=self.tmp)
+        self.assertEqual(closed.code, 0, closed.err)
+        self.assertEqual(json.loads(closed.out), {"ok": True, "target": "t1b"})
+        self.assertEqual([r["address"] for r in fhc.killed(self.hc)], ["t1b"])
+        self.assertEqual([r["address"] for r in fhc.removed(self.hc)], ["t1b"])
 
 
 if __name__ == "__main__":

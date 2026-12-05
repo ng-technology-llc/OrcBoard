@@ -51,7 +51,7 @@ TIDY_TIMEOUT_SECONDS = 30
 REPO = re.compile(r"^[\w.-]+/[\w.-]+$")
 ASCII_NUMBER = re.compile(r"[0-9]{1,18}")  # issue numbers; str.isdigit() also takes "²" and friends
 EPOCH_SECONDS = re.compile(r"[0-9]{1,11}(\.[0-9]+)?")  # 13 digits would be Date.now() milliseconds: refused
-PANE_ID = re.compile(r"^[A-Za-z0-9]+:[A-Za-z0-9]+$")
+PANE_ID = re.compile(r"^(?:[A-Za-z0-9]+:[A-Za-z0-9]+|t[a-z]*[0-9][0-9a-z]*)$")
 
 
 # #2080: /api/issues 在看板启动后首轮慢采集完成前回 503 和这句说明（同 `/` 在页面未构建好时回 503），
@@ -543,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/reply-summary":
             q = parse_qs(url.query)
             pane = q.get("pane", [""])[0]
-            if not PANE_ID.match(pane):
+            if not PANE_ID.fullmatch(pane):
                 self._send(400, {"error": "not a pane id"})
                 return
             self._send(200, self.poller.reply_summary(pane))
