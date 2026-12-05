@@ -458,6 +458,93 @@ class RunPyShardsTest(unittest.TestCase):
         # Must not clobber existing target results on missing shard file.
         self.assertEqual(json.loads(results_file.read_text(encoding="utf-8")), prior)
 
+    def test_shard_does_not_leak_top_dir_into_child_process_pythonpath(self):
+        repo = self.tmp / "no-pythonpath-leak"
+        repo.mkdir()
+        outside_cwd = self.tmp / "outside-cwd"
+        outside_cwd.mkdir()
+
+        self.write(repo, "root_pkg/__init__.py", 'MARKER = "from-root"\n')
+        probe = self.write(repo, "scripts/probe.py", "import root_pkg\nprint(root_pkg.MARKER)\n")
+        self.write(repo, "tests/__init__.py", "")
+        self.write(
+            repo,
+            "tests/test_peer.py",
+            "import unittest\n\n\nclass PeerTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        self.write(
+            repo,
+            "tests/test_child_import.py",
+            (
+                "import os\n"
+                "import subprocess\n"
+                "import sys\n"
+                "import unittest\n"
+                "import root_pkg\n\n\n"
+                "class ChildImportIsolationTest(unittest.TestCase):\n"
+                "    def test_shard_imports_root_but_child_process_cannot(self):\n"
+                '        self.assertEqual(root_pkg.MARKER, "from-root")\n'
+                "        res = subprocess.run(\n"
+                f"            [sys.executable, {str(probe)!r}],\n"
+                f"            cwd={str(outside_cwd)!r},\n"
+                "            env=dict(os.environ),\n"
+                "            capture_output=True,\n"
+                "            text=True,\n"
+                "            timeout=30,\n"
+                "        )\n"
+                "        self.assertNotEqual(\n"
+                "            res.returncode,\n"
+                "            0,\n"
+                '            f"child process unexpectedly imported root_pkg: stdout={res.stdout!r} stderr={res.stderr!r}",\n'
+                "        )\n"
+                '        self.assertIn("No module named \'root_pkg\'", res.stderr)\n'
+            ),
+        )
+
+        results_file = repo / "ui" / ".reports" / "python.json"
+        for label, args, cwd, extra in (
+            (
+                "discover without PY_RESULTS_FILE",
+                ["discover", "-s", "tests", "-t", ".", "-q"],
+                repo,
+                {"PY_SHARDS_JOBS": "2"},
+            ),
+            (
+                "explicit module with PY_RESULTS_FILE",
+                ["-t", ".", "tests.test_child_import", "tests.test_peer", "-q"],
+                repo,
+                {"PY_RESULTS_FILE": str(results_file), "PY_SHARDS_JOBS": "2"},
+            ),
+            (
+                "discover from outside cwd with -t repo",
+                ["discover", "-s", str(repo / "tests"), "-t", str(repo), "-q"],
+                outside_cwd,
+                {"PY_SHARDS_JOBS": "2"},
+            ),
+        ):
+            with self.subTest(label):
+                if results_file.exists():
+                    results_file.unlink()
+                res = self.run_shards(args, cwd=cwd, extra_env=extra)
+                self.assertEqual(res.returncode, 0, _shown(res))
+                if "PY_RESULTS_FILE" in extra:
+                    data = json.loads(results_file.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        data,
+                        {
+                            "tests": [
+                                {
+                                    "id": "tests.test_child_import.ChildImportIsolationTest.test_shard_imports_root_but_child_process_cannot",
+                                    "status": "passed",
+                                },
+                                {
+                                    "id": "tests.test_peer.PeerTest.test_ok",
+                                    "status": "passed",
+                                },
+                            ]
+                        },
+                    )
+
 
 class CheckShIntegrationTest(unittest.TestCase):
     """Verify all three Python branches of tools/check.sh in a temporary git repository."""

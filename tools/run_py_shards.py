@@ -304,7 +304,6 @@ def partition_shards(targets: list[tuple[str, Path | None]], jobs: int) -> list[
 
 def build_worker_env(
     base_env: Mapping[str, str],
-    top_dir: Path,
     shard_idx: int,
     tmp_root: Path,
     *,
@@ -325,11 +324,13 @@ def build_worker_env(
     path_entries: list[str] = []
     if hook_dir is not None:
         path_entries.append(str(hook_dir))
-    path_entries.append(str(top_dir))
     existing = env.get("PYTHONPATH", "")
     if existing:
         path_entries.extend(part for part in existing.split(os.pathsep) if part)
-    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(path_entries))
+    if path_entries:
+        env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(path_entries))
+    else:
+        env.pop("PYTHONPATH", None)
 
     if shard_results_path is not None:
         env[ENV_RESULTS] = str(shard_results_path)
@@ -498,10 +499,11 @@ def main(argv: list[str] | None = None) -> int:
         proc_lock = threading.Lock()
         io_lock = threading.Lock()
 
+        worker_cwd = cwd if top_dir == cwd.resolve() else top_dir
+
         def _run_shard(idx: int, shard_targets: list[str], shard_results_path: Path | None) -> tuple[int, int]:
             worker_env = build_worker_env(
                 os.environ,
-                top_dir,
                 idx,
                 tmp_root,
                 hook_dir=hook_dir,
@@ -510,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             cmd = [python_exe, "-m", "unittest", *unittest_flags, *shard_targets]
             proc = subprocess.Popen(
                 cmd,
-                cwd=str(cwd),
+                cwd=str(worker_cwd),
                 env=worker_env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
