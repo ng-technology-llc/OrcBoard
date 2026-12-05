@@ -397,5 +397,248 @@ class RetireViaBaseTest(SuccessorWorld):
         self.assertEqual(self.closed_panes(), [self.OLD_PANE])
 
 
+# ---------------------------------------------------------------------------
+# #210：`seat.py` 的「我是谁」经底座 `terminal.current_ref()`、`terminal.current_place()` 取，并裁掉两头空白。
+#
+# 跑法：子进程里先把底座的这两个口子换成固定的值（`BASE_STUB`），再照命令行原样跑检出里的 `seat.py`；子进程的环境
+# 从零拼（`tests.support.run`），不带 `HERDR_PANE_ID`、`HERDR_WORKSPACE_ID`，除非用例明说。改动前 `seat.py` 直接读
+# 环境变量，所以「底座报了窗格／工作区、环境里没有」的几条今天都红。底座报全空白时以底座为准：环境里另留着一个值
+# 也不用（和 #209 钩子的做法一样），所以这几条也是今天红。标「真路径」的子用例不打桩，经真的底座读环境变量，今天就绿，
+# 守的是空白照旧拒停。
+#
+# 接班开新窗口时底座自己按当前工作区找位置（`_herdr._find_place` 读 `HERDR_WORKSPACE_ID`，不经被换掉的口子），
+# 所以接班几条照常给 `HERDR_WORKSPACE_ID=w1`，只把窗格交给底座桩。
+# ---------------------------------------------------------------------------
+
+# 子进程里先换掉底座的两个口子，再按 `__main__` 跑脚本。参数：检出根目录、脚本、当前窗格（JSON）、当前工作区（JSON）、
+# 脚本自己的参数……
+BASE_STUB = (
+    "import json, runpy, sys\n"
+    "root, script, ref, place = sys.argv[1:5]\n"
+    "sys.path.insert(0, root)\n"
+    "from orc.base import terminal\n"
+    "terminal.current_ref = lambda: json.loads(ref)\n"
+    "terminal.current_place = lambda: json.loads(place)\n"
+    "sys.argv = [script, *sys.argv[5:]]\n"
+    "runpy.run_path(script, run_name='__main__')\n"
+)
+
+MISSING_PANE_CLAIM = "missing: HERDR_PANE_ID environment variable"
+MISSING_PANE = "missing: HERDR_PANE_ID"
+MISSING_WORKSPACE = "missing: HERDR_WORKSPACE_ID"
+
+
+class SeatViaBaseTest(SuccessorWorld):
+    """`seat.py` 的 `check`、`claim`、`mine`、`successor`、`retire-leftovers` 经底座认「我是谁」（#210）。
+
+    夹具沿用 `SuccessorWorld`：项目 `storefront`，调用者 `w1:p1`（AI `lead-storefront`），`w2` 是另一个项目的领队。
+    """
+
+    OLD_PID = fh.PID_MAX + 202
+    OLD2_PID = fh.PID_MAX + 203
+    CALLER_PID = fh.PID_MAX + 201
+    SEP = "─" * 40
+    IDLE_VISIBLE = f"编的上一段输出\n{SEP}\n❯ \n{SEP}\n  ? for shortcuts\n"
+
+    # ------------------------------------------------------------------ 跑
+
+    def base_env(self, **extra):
+        """子进程的环境：只有家目录和接班的等待，不带 `HERDR_*`；extra 明说要带的。"""
+        env = {
+            "HOME": str(self.home),
+            "LEAD_SUCCESSOR_POLL_SECONDS": str(clock.POLL),
+            "LEAD_SUCCESSOR_TIMEOUT_SECONDS": str(clock.POLL * 20),
+        }
+        env.update(extra)
+        return env
+
+    def seat_via_base(self, *args, ref, place, **extra):
+        """跑检出里的 `seat.py`，底座的当前窗格是 `ref`、当前工作区是 `place`（`None` 表示底座说不在终端里）。"""
+        argv = [sys.executable, "-I", "-c", BASE_STUB, ROOT, SCRIPTS / "seat.py", json.dumps(ref), json.dumps(place),
+                *args]
+        return run(argv, cwd=self.project, env=self.base_env(**extra))
+
+    def seat_real(self, *args, **extra):
+        """真路径：不打桩，底座照常读子进程环境里的 `HERDR_*`。"""
+        return lead("seat.py", *args, cwd=self.project, env=self.base_env(**extra))
+
+    # ------------------------------------------------------------------ 摆、问
+
+    def seat_file(self):
+        return self.coord / "seat.json"
+
+    def seat_record(self):
+        return json.loads(self.seat_file().read_text(encoding="utf-8"))
+
+    def write_seat(self, **record):
+        self.seat_file().write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    def add_settled_lead(self, pane, *, tab, ws, name, pid):
+        """一个能关的旧领队：目录在项目下、idle、前台是 claude（号大于 4194304）、输入框空。"""
+        fh.add_tab(self.state, tab, ws=ws, label=name)
+        fh.add_pane(self.state, pane, tab=tab, cwd=self.project, screen=self.IDLE_VISIBLE,
+                    foreground=[(pid, "claude", ["claude"])])
+        fh.add_agent(self.state, pane, name=name, status="idle")
+
+    def closed_panes(self):
+        return [r["pane"] for r in fh.closed(self.state) if r.get("what") == "pane"]
+
+    def tab_count(self):
+        return len(fh.tabs(self.state))
+
+    # ------------------------------------------------------------------ check（seat.py `cmd_check`）
+
+    def test_check_skips_the_caller_pane_named_by_the_base(self):
+        """没有 seat.json：底座报的调用者窗格 `w1:p1`（AI 名字是 `lead-…`、目录在项目下）不算「可能的领队」，结果 free。"""
+        done = self.seat_via_base("check", ref=CALLER, place="w1")
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["free"]), shown(done))
+
+    # ------------------------------------------------------------------ claim（seat.py `cmd_claim`）
+
+    def test_claim_records_the_pane_named_by_the_base(self):
+        """占座：窗格取底座报的 `w1:p1`，工作区取那个 AI 所在的 `w1`（底座说不在任何工作区也一样）。"""
+        done = self.seat_via_base("claim", ref=CALLER, place=None)
+        self.assertEqual((done.code, done.out.splitlines()), (0, [f"claimed: {CALLER}"]), shown(done))
+        record = self.seat_record()
+        self.assertEqual((record["pane_id"], record["workspace_id"]), (CALLER, "w1"))
+
+    def test_claim_trims_the_pane_named_by_the_base(self):
+        """底座报的窗格两头带空白（`"  w1:p1  "`）：裁成 `w1:p1` 记进 seat.json。"""
+        done = self.seat_via_base("claim", ref=f"  {CALLER}  ", place="w1")
+        self.assertEqual((done.code, done.out.splitlines()), (0, [f"claimed: {CALLER}"]), shown(done))
+        self.assertEqual(self.seat_record()["pane_id"], CALLER)
+
+    def test_claim_refuses_a_blank_pane(self):
+        """底座报全空白窗格：拒停，报错原文、退出码不变，不写 seat.json；环境里另留着的 `w1:p1` 不用。"""
+        done = self.seat_via_base("claim", ref="   ", place="w1", HERDR_PANE_ID=CALLER, HERDR_WORKSPACE_ID="w1")
+        self.assertEqual((done.code, done.out), (1, ""), shown(done))
+        self.assertIn(MISSING_PANE_CLAIM, done.err.splitlines(), shown(done))
+        self.assertFalse(self.seat_file().exists(), "拒停时不许写 seat.json")
+
+        with self.subTest("真路径：HERDR_PANE_ID 全空白"):
+            real = self.seat_real("claim", HERDR_PANE_ID="   ", HERDR_WORKSPACE_ID="w1")
+            self.assertEqual((real.code, real.out), (1, ""), shown(real))
+            self.assertIn(MISSING_PANE_CLAIM, real.err.splitlines(), shown(real))
+            self.assertFalse(self.seat_file().exists(), "拒停时不许写 seat.json")
+
+    def test_claim_takes_the_workspace_from_the_base_when_the_pane_has_no_ai(self):
+        """调用者窗格上还认不出 AI 时，工作区退回底座报的当前工作区：记进 seat.json，并把它的名字钉住。
+
+        环境里给了 `HERDR_PANE_ID=w1:p5`（和底座报的一样），没给 `HERDR_WORKSPACE_ID`。"""
+        fh.add_tab(self.state, "w1:t5", ws="w1", label="storefront-2")
+        fh.add_pane(self.state, "w1:p5", tab="w1:t5", cwd=self.project, screen="编的提示符\n$ \n")
+        cases = (
+            ("底座报 w1", "w1", {}, "w1"),
+            ("底座报 \"  w1  \"：裁成 w1", "  w1  ", {}, "w1"),
+            ("底座报全空白：记空串，环境里另留着的 w1 不用", "   ", {"HERDR_WORKSPACE_ID": "w1"}, ""),
+        )
+        for label, place, extra, expected in cases:
+            with self.subTest(label):
+                self.seat_file().unlink(missing_ok=True)
+                done = self.seat_via_base("claim", ref="w1:p5", place=place, HERDR_PANE_ID="w1:p5", **extra)
+                self.assertEqual((done.code, done.out.splitlines()), (0, ["claimed: w1:p5"]), shown(done))
+                self.assertEqual(self.seat_record()["workspace_id"], expected, shown(done))
+                pinned = [line for line in done.err.splitlines() if line.startswith("label: pinned ")]
+                self.assertEqual(pinned, [f"label: pinned {expected} storefront"] if expected else [], shown(done))
+
+    # ------------------------------------------------------------------ mine（seat.py `cmd_mine`、`restore_lead_name`）
+
+    def test_mine_matches_the_pane_named_by_the_base(self):
+        """seat.json 记的是 `w1:p1` 和它的会话：底座报的调用者窗格也是 `w1:p1`，结果 mine、退出 0。"""
+        fh.set_session(self.state, CALLER, "s-7")
+        self.write_seat(pane_id=CALLER, workspace_id="w1", agent_session="s-7")
+        done = self.seat_via_base("mine", ref=CALLER, place="w1")
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["mine"]), shown(done))
+
+    def test_mine_restores_the_lead_name_with_the_workspace_from_the_base(self):
+        """重启后 AI 名字被清掉、这一下 herdr 没答上来（第一次读快照失败）：座位仍判 mine，名字按底座报的工作区 `w4`
+        的名字 `checkout` 改回 `lead-checkout`。
+
+        领队在另一处 `w4`（同一项目），窗格 `w4:p1`。环境里给了 `HERDR_PANE_ID=w4:p1`（和底座报的一样），没给
+        `HERDR_WORKSPACE_ID`。"""
+        fh.add_workspace(self.state, "w4", label="checkout", cwd=self.project)
+        fh.add_tab(self.state, "w4:t1", ws="w4", label="checkout")
+        fh.add_pane(self.state, "w4:p1", tab="w4:t1", cwd=self.project, screen="编的输出\n")
+        fh.add_agent(self.state, "w4:p1", name=None, status="idle")
+        self.write_seat(pane_id="w4:p1", workspace_id="w4", agent_session=None)
+        fh.add_failure(self.state, command="api snapshot", code="server_not_running", times=1)
+        done = self.seat_via_base("mine", ref="w4:p1", place="w4", HERDR_PANE_ID="w4:p1")
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["mine"]), shown(done))
+        self.assertIn("renamed: lead-checkout", done.err.splitlines(), shown(done))
+        self.assertEqual(fh.load(self.state)["machines"][""]["agents"]["w4:p1"].get("name"), "lead-checkout")
+
+    # ------------------------------------------------------------------ successor（seat.py `cmd_successor`）
+
+    def test_successor_hands_over_from_the_pane_named_by_the_base(self):
+        """接班：新领队收到的 `/lead succeed` 带的是底座报的调用者窗格 `w1:p1`。"""
+        before = self.panes()
+        done = self.seat_via_base("successor", ref=CALLER, place="w1", HERDR_WORKSPACE_ID="w1")
+        self.assertEqual(done.code, 0, shown(done))
+        pane = self.only_new_pane(before, done)
+        self.assertEqual(done.out.splitlines(), [f"ok: successor {pane}"])
+        self.assertEqual(fh.received(self.state, pane), [f"/lead succeed {CALLER}"])
+
+    def test_successor_refuses_a_blank_pane(self):
+        """底座报全空白窗格：不接班，报错原文、退出码不变，不开窗口；环境里另留着的 `w1:p1` 不用。"""
+        tabs = self.tab_count()
+        done = self.seat_via_base("successor", ref="   ", place="w1", HERDR_PANE_ID=CALLER, HERDR_WORKSPACE_ID="w1")
+        self.assertEqual((done.code, done.out.splitlines()), (1, [MISSING_PANE]), shown(done))
+        self.assertEqual(self.tab_count(), tabs, f"拒停时不许开窗口{shown(done)}")
+        self.assertEqual(self.prompted_panes(), [])
+
+    # ------------------------------------------------------------------ retire-leftovers（`cmd_retire_leftovers`）
+
+    def add_leftovers(self):
+        """本工作区 `w1` 里一个能关的旧领队 `w1:p2`；同一项目的另一处 `w3` 里也有一个（不归 `w1` 的这次收）。"""
+        self.add_settled_lead("w1:p2", tab="w1:t2", ws="w1", name="lead-storefront-old", pid=self.OLD_PID)
+        fh.add_workspace(self.state, "w3", label="storefront", cwd=self.project)
+        self.add_settled_lead("w3:p1", tab="w3:t1", ws="w3", name="lead-storefront-old2", pid=self.OLD2_PID)
+
+    def test_retire_leftovers_closes_only_in_the_workspace_from_the_base(self):
+        """底座报当前工作区 `w1`（环境里没有）：只关 `w1` 里的旧领队，`w3` 的不碰。"""
+        self.add_leftovers()
+        done = self.seat_via_base("retire-leftovers", ref=CALLER, place="w1")
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["closed: w1:p2 lead-storefront-old"]), shown(done))
+        self.assertEqual(self.closed_panes(), ["w1:p2"])
+
+    def test_retire_leftovers_trims_the_workspace_from_the_base(self):
+        """底座报的工作区两头带空白（`"  w1  "`）：裁成 `w1`，照样只关 `w1` 里的。"""
+        self.add_leftovers()
+        done = self.seat_via_base("retire-leftovers", ref=CALLER, place="  w1  ")
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["closed: w1:p2 lead-storefront-old"]), shown(done))
+        self.assertEqual(self.closed_panes(), ["w1:p2"])
+
+    def test_retire_leftovers_refuses_a_blank_workspace(self):
+        """底座报全空白工作区：拒停，报错原文、退出码不变，什么都不关；环境里另留着的 `w1` 不用。"""
+        self.add_leftovers()
+        done = self.seat_via_base("retire-leftovers", ref=CALLER, place="   ", HERDR_WORKSPACE_ID="w1")
+        self.assertEqual((done.code, done.out.splitlines()), (1, [MISSING_WORKSPACE]), shown(done))
+        self.assertEqual(fh.closed(self.state), [])
+
+        with self.subTest("真路径：HERDR_WORKSPACE_ID 全空白"):
+            real = self.seat_real("retire-leftovers", HERDR_PANE_ID=CALLER, HERDR_WORKSPACE_ID="   ")
+            self.assertEqual((real.code, real.out.splitlines()), (1, [MISSING_WORKSPACE]), shown(real))
+            self.assertEqual(fh.closed(self.state), [])
+
+    def assert_caller_survives(self, ref):
+        """调用者自己是一个名字像旧领队（`lead-storefront-old`）的窗格 `w1:p2`：不关它，只关另一个旧领队 `w1:p3`。
+
+        环境里给了 `HERDR_WORKSPACE_ID=w1`，没给 `HERDR_PANE_ID`。"""
+        self.add_settled_lead("w1:p2", tab="w1:t2", ws="w1", name="lead-storefront-old", pid=self.OLD_PID)
+        self.add_settled_lead("w1:p3", tab="w1:t3", ws="w1", name="lead-storefront-old2", pid=self.OLD2_PID)
+        done = self.seat_via_base("retire-leftovers", ref=ref, place="w1", HERDR_WORKSPACE_ID="w1")
+        self.assertEqual(self.closed_panes(), ["w1:p3"], f"调用者自己的窗格 w1:p2 不许关{shown(done)}")
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["closed: w1:p3 lead-storefront-old2"]), shown(done))
+        self.assertIn("w1:p2", self.panes())
+
+    def test_retire_leftovers_never_closes_the_caller_named_by_the_base(self):
+        """防误杀：底座报的调用者窗格 `w1:p2` 名字像旧领队，也不关。"""
+        self.assert_caller_survives("w1:p2")
+
+    def test_retire_leftovers_never_closes_the_caller_named_with_spaces(self):
+        """防误杀：底座报的调用者窗格两头带空白（`"  w1:p2  "`），裁掉以后认出是自己，不关。"""
+        self.assert_caller_survives("  w1:p2  ")
+
+
 if __name__ == "__main__":
     unittest.main()
