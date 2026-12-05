@@ -2673,7 +2673,10 @@ class CiLeadSlowInstallStepTest(unittest.TestCase):
         if job is None:
             self.fail("ci.yml 里没有 lead-slow 这个任务")
         scripts = [str(step.get("run") or "") for step in job_steps(job, "lead-slow")]
-        tests = [i for i, script in enumerate(scripts) if "unittest" in script and "tests/lead" in script]
+        tests = [
+            i for i, script in enumerate(scripts)
+            if "tools/run_py_shards.py" in script and "tests/lead" in script
+        ]
         self.assertEqual(len(tests), 1, "lead-slow 任务里找不到唯一的跑 tests/lead 的步骤")
         installs = [i for i, script in enumerate(scripts) if "tools/get_gitleaks.py" in script]
         self.assertTrue(installs, "lead-slow 任务里没有跑 tools/get_gitleaks.py 的步骤")
