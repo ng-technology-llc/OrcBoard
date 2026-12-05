@@ -225,11 +225,11 @@ jobs:
 
   # 领队测试整组（tests/lead：快的，加上真 git 的三个慢模块 test_lead_cleanup、test_lead_audit、test_lead_reclaim，#1358）。
   # test 的「Run checks」步骤设了 LEAD_GROUP_SKIP=1，tests/lead/__init__.py 据此整组不收；这一个任务和 test 并行，整组跑（#1472）。
-  # 要不要跑，用的是 tools/ci-plan.mjs 的 python.scope，和 tools/check.sh 同一条规则：scope 为 lead 或 all 时跑，
-  # 即 test 原来会收领队组的那些 PR；push 到 main，以及定时和手动运行（scope 为 all），一律跑。
+  # 要不要跑，用的是 tools/ci-plan.mjs 的 python.leadSlow，和 tools/check.sh 同一条规则：scope 为 all 时跑；scope 为 lead 时
+  # 也跑，只有改动全是没有专门单测读取的那几份流程说明时不跑；push 到 main，以及定时和手动运行（scope 为 all），一律跑。
   # push 到 dev、ui-a 不跑（#1709）：进 dev 的每个合并请求已经按改动跑过领队测试，推到 main 时一律再跑，这一段每次省约 21 分钟。
   # 任务级 if 看 plan 的 lead（#2726）：plan 跳过（dev 和 ui-a 的 push，#2721）就跳过；plan 没成功或输出缺了照跑；
-  # 只有明写 false（不涉及领队的 PR、演练）才跳过，不起测试机。接力把 lead-slow 登记在 skippable_checks 里，SKIPPED 算通过。
+  # 只有明写 false（不涉及领队的 PR、只改了名单里流程说明的 PR、演练）才跳过，不起测试机。接力把 lead-slow 登记在 skippable_checks 里，SKIPPED 算通过。
   # 不照抄分片里「整套不听 plan」那一段：上线请求没改领队文件或合约时也跳过，和 decide 步骤同一算法（tools/ci-jobs.mjs 的 needsLead）。
   # 步骤里的 decide 留着当第二道。
   # 上限 60 分钟（#2767）：17 次合并请求里实测最大 33.8 分钟，原来的 40 分钟只剩约 6 分钟余量。
@@ -271,12 +271,11 @@ jobs:
           elif [ "$EVENT" = "pull_request" ]; then
             # pull_request 的 HEAD 是合并提交：第一父是当时的 base，和它比就是 PR 的改动（同 test 任务的 check.sh）。
             # 没取到结果时当全量跑（同 check.sh 的 echo all）。
-            scope=$(git diff --name-only HEAD^1 HEAD | EVENT=pull_request node tools/ci-plan.mjs --files-stdin --get python.scope 2>/dev/null || echo all)
-            case "$scope" in
-              lead|all) run=true ;;
-              *) run=false ;;
-            esac
-            why="PR 的 python.scope 为 $scope"
+            slow=$(git diff --name-only HEAD^1 HEAD | EVENT=pull_request node tools/ci-plan.mjs --files-stdin --get python.leadSlow 2>/dev/null || echo true)
+            if [ "$slow" = "false" ]; then
+              run=false
+            fi
+            why="PR 的 python.leadSlow 为 $slow"
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "lead-slow: 事件 $EVENT，分支 $REF，run=$run（$why）"

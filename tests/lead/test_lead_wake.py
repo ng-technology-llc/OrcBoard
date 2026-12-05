@@ -10,6 +10,7 @@
 标着「保持」的断言今天就是通过的；其余的今天不通过，等实现。
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -149,6 +150,26 @@ class WakeOwedTest(kit.OwedCase):
         lines = self.wake(T0 + minutes(4))
         self.assertEqual(lines[:1], [kit.owed_line(kit.BORROW_NAME, 4)],
                          "只有别的会话的记录、没有领队这个会话的：照报")
+
+
+class WakeBlankWorkspaceTest(kit.OwedCase):
+    """工作区环境变量全是空白时按没设处理（#208）。"""
+
+    workspace = "   "
+
+    def env(self, now=None, pane=""):
+        return {**super().env(now, pane), "HERDR_WORKSPACE_ID": self.workspace}
+
+    def test_blank_workspace_does_not_filter_out_workers(self):
+        """另一个工作区里的同前缀工人：给了工作区 `w1` 时不算，工作区全是空白时照算。"""
+        state = {"down": False, "agents": {"w2:p1": {
+            "name": f"{self.PREFIX}-x9002", "pane_id": "w2:p1", "workspace_id": "w2",
+            "cwd": str(self.repo), "agent": "claude"}}}
+        self.herdr_state.write_text(json.dumps(state), encoding="utf-8")
+
+        self.assertIn("watch: not running", self.wake(T0))
+        self.workspace = "w1"
+        self.assertNotIn("watch: not running", self.wake(T0), "夹具自查：这个工人在别的工作区")
 
 
 if __name__ == "__main__":
