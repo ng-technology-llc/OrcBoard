@@ -16,8 +16,13 @@ skill_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 marker=""
 if [ -f "$skill_dir/.ng-managed.json" ]; then
   marker="$skill_dir/.ng-managed.json"
-elif [ -f "$skill_dir/../../tools/check.sh" ] && [ -n "${HOME:-}" ] && [ -f "$HOME/.claude/skills/lead/.ng-managed.json" ]; then
-  marker="$HOME/.claude/skills/lead/.ng-managed.json"
+elif [ -f "$skill_dir/../../tools/check.sh" ] && [ -n "${HOME:-}" ]; then
+  for _root in .claude/skills .codex/skills .agents/skills; do
+    if [ -f "$HOME/$_root/lead/.ng-managed.json" ]; then
+      marker="$HOME/$_root/lead/.ng-managed.json"
+      break
+    fi
+  done
 fi
 if [ -z "$marker" ]; then
   echo "unknown"
