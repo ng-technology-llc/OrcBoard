@@ -24,6 +24,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.support import fake_herdr, run
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "skills" / "lead" / "scripts"
 SHIM = SCRIPTS / "shim"
@@ -313,6 +315,335 @@ class FailCategoryParseTest(unittest.TestCase):
         for name, body, expected in cases:
             with self.subTest(情形=name):
                 self.assertEqual(relay.parse_review_fail_categories(body), expected)
+
+
+class RelayReadsTest(unittest.TestCase):
+    """接力只读 herdr 与当前工作区查找改调底座终端口子（#153）。"""
+
+    maxDiff = None
+    SCREEN_LINE = "fixed screen line for orc-x7"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-reads-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
+
+        self.repo = self.tmp / "storefront"
+        self.coord = self.tmp / "coord"
+        self.worktrees = self.tmp / "worktrees"
+        self.other = self.tmp / "other"
+        for directory in (self.repo, self.coord, self.worktrees / "orc-x7", self.other):
+            directory.mkdir(parents=True)
+        (self.coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+
+        self.herdr = fake_herdr.new_world(self.tmp / "herdr" / "herdr-state.json")
+        fake_herdr.add_workspace(self.herdr, "w1", label="proj", cwd=self.repo)
+        fake_herdr.add_workspace(self.herdr, "w2", label="other", cwd=self.other)
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label="orc-x7")
+        fake_herdr.add_pane(
+            self.herdr,
+            "w1:p1",
+            tab="w1:t1",
+            cwd=self.worktrees / "orc-x7",
+            screen=self.SCREEN_LINE,
+        )
+        fake_herdr.add_agent(
+            self.herdr,
+            "w1:p1",
+            name="orc-x7",
+            kind="claude",
+            status="working",
+            completion_seq=3,
+        )
+        fake_herdr.add_tab(self.herdr, "w1:t2", ws="w1", label="orc-r7")
+        fake_herdr.add_pane(self.herdr, "w1:p2", tab="w1:t2", cwd=self.repo)
+        fake_herdr.add_tab(self.herdr, "w2:t1", ws="w2", label="orc-t7")
+        fake_herdr.add_pane(self.herdr, "w2:p1", tab="w2:t1", cwd=self.other)
+        fake_herdr.add_agent(self.herdr, "w2:p1", name="orc-f7", kind="codex", status="idle")
+        fake_herdr.install_fake_herdr(self.herdr)
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_"))
+        }
+        env.update(run.fake_env())
+        env["HERDR_WORKSPACE_ID"] = "w1"
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.runner = self._make_relay(workspace=None)
+
+    def _make_relay(self, *, workspace=None, coord=None):
+        args = argparse.Namespace(
+            issue=7,
+            prefix="orc",
+            repo=self.repo,
+            target="dev",
+            worktree_root=self.worktrees,
+            risk="normal",
+            impl_agent="",
+            impl_account="",
+            impl_model="",
+            impl_effort="",
+            pin=None,
+            pick=None,
+            start="implement",
+            max_rounds=2,
+            coord_dir=coord or self.coord,
+            workspace=workspace,
+            poll_interval=10.0,
+            dispatch_max_retries=12,
+        )
+        return relay.Relay(args)
+
+    def test_workspace_from_place(self):
+        self.assertEqual(self.runner.workspace, "w1")
+        with self.subTest("无环境变量与 seat.json 时退回 default"):
+            no_ws_coord = self.tmp / "coord-default"
+            no_ws_coord.mkdir()
+            with mock.patch.dict(os.environ, {"HERDR_WORKSPACE_ID": ""}):
+                os.environ.pop("HERDR_WORKSPACE_ID", None)
+                self.assertEqual(self._make_relay(coord=no_ws_coord).workspace, "default")
+        with self.subTest("seat.json 覆盖环境变量，--workspace 覆盖 seat.json"):
+            seat_coord = self.tmp / "coord-seat"
+            seat_coord.mkdir()
+            (seat_coord / "seat.json").write_text(json.dumps({"workspace_id": "w2"}), encoding="utf-8")
+            self.assertEqual(self._make_relay(coord=seat_coord).workspace, "w2")
+            self.assertEqual(self._make_relay(workspace="w9", coord=seat_coord).workspace, "w9")
+
+    def test_worker_status(self):
+        self.assertEqual(self.runner.worker_status("orc-x7"), (True, "working", 3))
+        self.assertEqual(self.runner.worker_status("orc-missing"), (False, "", None))
+        with self.subTest("herdr 不可用时返回停用三元组"):
+            fake_herdr.set_down(self.herdr, True)
+            self.addCleanup(fake_herdr.set_down, self.herdr, False)
+            self.assertEqual(self.runner.worker_status("orc-x7"), (False, "", None))
+
+    def test_worker_kind(self):
+        self.assertEqual(self.runner.worker_agent_kind("orc-f7"), "codex")
+        self.assertEqual(self.runner.worker_agent_kind("orc-missing"), "")
+
+    def test_resolve_pane(self):
+        self.assertEqual(self.runner.resolve_worker_pane("implement", "orc-missing"), (None, "orc-missing"))
+        self.assertEqual(self.runner.resolve_worker_pane("implement", "orc-x7"), ("w1:p1", "w1:p1"))
+        self.assertEqual(self.runner.state["workers"]["implement"]["pane"], "w1:p1")
+        saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["workers"]["implement"]["pane"], "w1:p1")
+        self.assertEqual(self.runner.resolve_worker_pane("implement", "orc-missing"), ("w1:p1", "w1:p1"))
+
+    def test_screen(self):
+        by_pane = self.runner.get_pane_content(pane_id="w1:p1")
+        by_name = self.runner.get_pane_content(name="orc-x7")
+        self.assertIn(self.SCREEN_LINE, by_pane)
+        self.assertIn(self.SCREEN_LINE, by_name)
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertNotIn(self.SCREEN_LINE, log_text)
+        self.assertIn("bytes", log_text)
+        self.assertIn("lines", log_text)
+        with self.subTest("目标不存在时返回空串"):
+            self.assertEqual(self.runner.get_pane_content(pane_id="w1:p999"), "")
+            self.assertEqual(self.runner.get_pane_content(name="orc-missing"), "")
+
+    def test_tab_of_worker(self):
+        self.assertEqual(self.runner.worker_tab_id("orc-x7"), "w1:t1")
+        self.assertEqual(self.runner.worker_tab_id("orc-r7"), "w1:t2")
+        self.assertIsNone(self.runner.worker_tab_id("orc-f7"))
+        self.assertIsNone(self.runner.worker_tab_id("orc-t7"))
+
+    def test_worker_tab_id_recorded_tab_must_exist_in_workspace(self):
+        with self.subTest("第 1 步记录的标签页仍在当前工作区时直接返回"):
+            self.runner.state["workers"] = {"review": {"name": "orc-r7", "tab_id": "w1:t2"}}
+            self.assertEqual(self.runner.worker_tab_id("orc-r7"), "w1:t2")
+        with self.subTest("第 1 步记录了已不存在的标签页编号时不直接返回它"):
+            self.runner.state["workers"] = {"implement": {"name": "orc-ghost", "tab_id": "w1:t999"}}
+            self.assertIsNone(self.runner.worker_tab_id("orc-ghost"))
+        with self.subTest("第 1 步记录了别处工作区的标签页编号时不返回"):
+            self.runner.state["workers"] = {"fixer": {"name": "orc-t7", "tab_id": "w2:t1"}}
+            self.assertIsNone(self.runner.worker_tab_id("orc-t7"))
+
+    def test_other_claude_stuck(self):
+        other_states = {}
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+        self.assertFalse(self.runner._poll_other_claude_working("orc-r7", None, 1000.0, other_states))
+        fake_herdr.set_status(self.herdr, "orc-x7", "working")
+        self.assertFalse(self.runner._poll_other_claude_working("orc-r7", None, 1001.0, other_states))
+        self.assertTrue(
+            self.runner._poll_other_claude_working(
+                "orc-r7",
+                None,
+                1001.0 + relay.QUOTA_WAIT_STUCK_SECONDS,
+                other_states,
+            )
+        )
+
+    def test_probe_agy(self):
+        fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-a7")
+        fake_herdr.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-x7")
+        fake_herdr.add_agent(self.herdr, "w1:p3", name="orc-a7", kind="agy", status="idle")
+        probed = self.runner._probe_pane_agy("w1:p3")
+        self.assertIsNotNone(probed)
+        self.assertEqual(probed.kind, "agy")
+        self.assertEqual(probed.ref, "w1:p3")
+        self.assertIsNone(self.runner._probe_pane_agy("w1:p1"))
+        with self.subTest("别处工作区的 agy 窗格返回 None"):
+            fake_herdr.add_tab(self.herdr, "w2:t2", ws="w2", label="other-agy")
+            fake_herdr.add_pane(self.herdr, "w2:p2", tab="w2:t2", cwd=self.other)
+            fake_herdr.add_agent(self.herdr, "w2:p2", name="other-agy", kind="agy", status="idle")
+            self.assertIsNone(self.runner._probe_pane_agy("w2:p2"))
+
+    def test_term_here_follows_workspace_rename(self):
+        runner = self._make_relay(workspace="w1")
+        self.assertEqual(runner.worker_tab_id("orc-x7"), "w1:t1")
+        # 模拟工作区标签在运行期间被改名，且 w2 改成了旧名字；不应命中缓存的旧名字。
+        run.run(["herdr", "workspace", "rename", "w1", "proj-renamed"], cwd=self.repo)
+        run.run(["herdr", "workspace", "rename", "w2", "proj"], cwd=self.repo)
+        self.assertEqual(runner.worker_tab_id("orc-x7"), "w1:t1")
+        self.assertIsNone(runner.worker_tab_id("orc-f7"))
+
+    def test_close_worker_tab_status_skips_other_workspace_and_handles_herdr_down(self):
+        self.assertEqual(
+            self.runner._close_worker_tab_status("orc-f7", check_active=False, check_dirty=False),
+            (False, False),
+        )
+        self.assertIn("w2:t1", {t["tab_id"] for t in fake_herdr.tabs(self.herdr)})
+
+        fake_herdr.set_down(self.herdr, True)
+        self.addCleanup(fake_herdr.set_down, self.herdr, False)
+        self.assertEqual(
+            self.runner._close_worker_tab_status("orc-x7", check_active=False, check_dirty=False),
+            (False, False),
+        )
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("keeping orc-x7 tab: worker status unavailable", log_text)
+
+    def test_reclaim_agy_swap_worker_reads_term_ref_and_pane_cwd(self):
+        agy_wt = self.tmp / "agy-wt"
+        agy_wt.mkdir()
+        subprocess.run(["git", "-C", str(agy_wt), "init", "-q"], check=True)
+        fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-a7")
+        fake_herdr.add_pane(
+            self.herdr,
+            "w1:p3",
+            tab="w1:t3",
+            cwd=agy_wt,
+            screen="Do you trust this folder?\n1. Yes, I trust this folder\n",
+        )
+        fake_herdr.add_agent(self.herdr, "w1:p3", name=None, kind="agy", status="idle")
+        self.runner.state["workers"] = {"implement": {"name": "orc-x7", "pane": "w1:p3"}}
+        self.assertTrue(self.runner.reclaim_agy_swap_worker("implement", "orc-x7-hop", "w1:p3"))
+        self.assertEqual(self.runner.state["workers"]["implement"]["pane"], "w1:p3")
+        self.assertEqual(fake_herdr.keys(self.herdr, "orc-x7-hop"), ["enter"])
+
+    def test_handoff_fixer_to_test_writer_checks_workspace(self):
+        wt = self.worktrees / "orc-x7"
+        self.runner.state["workers"] = {"test-writer": {"name": "orc-x7", "pane": "w1:p1", "tab_id": "w1:t1"}}
+        with mock.patch.object(self.runner, "_post_test_writer_handoff_note"):
+            name, pane, detail = self.runner.handoff_fixer_to_test_writer(
+                test_files=["tests/test_demo.py"],
+                old_worker_name="",
+                old_role="fixer",
+                worktree=wt,
+                review_link="https://example.invalid/pr/12",
+                curr_round=1,
+            )
+        self.assertEqual((name, pane, detail), ("orc-x7", "w1:p1", "w1:p1"))
+        self.assertEqual(len(fake_herdr.received(self.herdr, "orc-x7")), 1)
+
+        with self.subTest("别处工作区的测试写手不算活着"):
+            self.runner.state["workers"] = {"test-writer": {"name": "orc-f7", "pane": "w2:p1"}}
+            with mock.patch.object(
+                self.runner, "_create_worker_tab", side_effect=RuntimeError("dispatched-fresh")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "dispatched-fresh"):
+                    self.runner.handoff_fixer_to_test_writer(
+                        test_files=["tests/test_demo.py"],
+                        old_worker_name="",
+                        old_role="fixer",
+                        worktree=wt,
+                        review_link="https://example.invalid/pr/12",
+                        curr_round=1,
+                        post_note=False,
+                    )
+            self.assertEqual(fake_herdr.received(self.herdr, "orc-f7"), [])
+
+    def test_prompt_or_dispatch_repair_worker_prompts_live_impl(self):
+        wt = self.worktrees / "orc-x7"
+        self.runner.state["workers"] = {"implement": {"name": "orc-x7", "pane": "w1:p1", "worktree": str(wt)}}
+        role, name, pane, detail = self.runner._prompt_or_dispatch_repair_worker(
+            worktree=wt,
+            review_link="https://example.invalid/pr/12",
+        )
+        self.assertEqual((role, name, pane, detail), ("implement", "orc-x7", "w1:p1", "w1:p1"))
+        self.assertEqual(len(fake_herdr.received(self.herdr, "orc-x7")), 1)
+
+    def test_step_merge_detects_other_workspace_and_live_merge_main_worker(self):
+        head = "a" * 40
+        (self.worktrees / "orc-m7").mkdir(parents=True)
+
+        def setup_step_merge(runner):
+            runner.state["pr"] = 12
+            runner.state["merge_update_done"] = True
+            runner.current_pr_head_and_state = lambda pr, rev: (head, "OPEN")
+            runner.get_trial_merge_conflicts = lambda target, cur: ["memory/note.md"]
+            runner.read_check_rollup = lambda pr: []
+
+            def fake_gh(args, **_kw):
+                if "--json" in args and "isDraft" in args:
+                    return subprocess.CompletedProcess(["gh", *args], 0, json.dumps({"isDraft": False}), "")
+                if "--json" in args and "mergeable" in args:
+                    return subprocess.CompletedProcess(["gh", *args], 0, json.dumps({"mergeable": "CONFLICTING"}), "")
+                return subprocess.CompletedProcess(["gh", *args], 0, "", "")
+
+            runner.gh = fake_gh
+
+        with self.subTest("合并工人在别处工作区时唤醒"):
+            fake_herdr.add_tab(self.herdr, "w2:t2", ws="w2", label="orc-m7")
+            fake_herdr.add_pane(self.herdr, "w2:p2", tab="w2:t2", cwd=self.other)
+            fake_herdr.add_agent(self.herdr, "w2:p2", name="orc-m7", kind="claude", status="working")
+            setup_step_merge(self.runner)
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                with self.assertRaises(SystemExit) as stopped:
+                    self.runner.step_merge(head)
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertIn("wake: no-start", printed.getvalue())
+
+        with self.subTest("合并工人在本工作区干活时直接接上"):
+            fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-m7-local")
+            fake_herdr.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-m7")
+            fake_herdr.add_agent(self.herdr, "w1:p3", name="orc-m7-local", kind="claude", status="working")
+            # 改换新世界让 orc-m7 改放在 w1（同一个名字不能在 w2 和 w1 冲突时被 herdr get 认成两个）
+            herdr2 = fake_herdr.new_world(self.tmp / "herdr2" / "herdr-state.json")
+            fake_herdr.add_workspace(herdr2, "w1", label="proj", cwd=self.repo)
+            fake_herdr.add_tab(herdr2, "w1:t3", ws="w1", label="orc-m7")
+            fake_herdr.add_pane(herdr2, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-m7")
+            fake_herdr.add_agent(herdr2, "w1:p3", name="orc-m7", kind="claude", status="working")
+            fake_herdr.install_fake_herdr(herdr2)
+            env2 = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_"))
+            }
+            env2.update(run.fake_env())
+            env2["HERDR_WORKSPACE_ID"] = "w1"
+            with mock.patch.dict(os.environ, env2, clear=True):
+                coord2 = self.tmp / "coord2"
+                coord2.mkdir()
+                (coord2 / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+                runner2 = self._make_relay(coord=coord2)
+                setup_step_merge(runner2)
+                seen = []
+
+                def stop_handle(reviewed_head, mm_name, mm_pane):
+                    seen.append((reviewed_head, mm_name, mm_pane))
+                    raise RuntimeError("handled-live-mm")
+
+                runner2.handle_merge_main = stop_handle
+                with self.assertRaisesRegex(RuntimeError, "handled-live-mm"):
+                    runner2.step_merge(head)
+            self.assertEqual(seen, [(head, "orc-m7", "w1:p3")])
 
 
 if __name__ == "__main__":

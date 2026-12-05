@@ -43,7 +43,7 @@ import reruns as lead_reruns
 import stats as lead_stats
 import _product
 from orc.base.github import comment_time as parse_comment_time  # 转引用，B22 删
-from orc.base import github
+from orc.base import github, terminal
 
 SETTLE_RETRY_INTERVAL = 60.0
 SETTLE_QUIET_DEADLINE = 1800.0  # 30 minutes
@@ -1172,26 +1172,6 @@ _PIN_AGENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[a-z]+)?")
 _PINNED_WAKE_REASONS = {"exhausted", "worker-error", "no-start"}
 
 
-def _extract_claude_session_id(agent: dict[str, Any]) -> str | None:
-    """Return the Claude session ID reported by `herdr agent get`, or None."""
-    agent_type = str(agent.get("agent") or "").strip().lower()
-    if agent_type and agent_type != "claude":
-        return None
-    session = agent.get("agent_session")
-    if isinstance(session, dict):
-        session_agent = str(session.get("agent") or "").strip().lower()
-        if session_agent and session_agent != "claude":
-            return None
-        session_kind = str(session.get("kind") or "").strip().lower()
-        if session_kind and session_kind != "id":
-            return None
-        value = str(session.get("value") or "").strip()
-        return value or None
-    if isinstance(session, str):
-        return session.strip() or None
-    return None
-
-
 def _is_claude_agent_name(agent: str) -> bool:
     """Whether *agent* refers to a Claude agent family."""
     cleaned = agent.strip()
@@ -1966,7 +1946,7 @@ class Relay:
             if private_path.is_file():
                 os.chmod(private_path, 0o600)
 
-        self.workspace = args.workspace or os.environ.get("HERDR_WORKSPACE_ID") or "default"
+        self.workspace = args.workspace or terminal.current_place() or "default"
         if not args.workspace and (self.coord_dir / "seat.json").is_file():
             try:
                 seat_data = json.loads((self.coord_dir / "seat.json").read_text(encoding="utf-8"))
@@ -5219,25 +5199,18 @@ class Relay:
             return False
         return agent_kind(agent) == "agy" and agent_launcher(agent) == "agy-swap-run"
 
-    def _probe_pane_agy(self, pane_id: str) -> dict[str, Any] | None:
-        """Return the live agy agent entry occupying *pane_id*, or None."""
-        res_get = self.run_cmd(["herdr", "agent", "get", pane_id])
-        if res_get.returncode != 0:
-            return None
+    def _probe_pane_agy(self, pane_id: str) -> terminal.TermInfo | None:
+        """Return the live agy terminal occupying *pane_id*, or None."""
         try:
-            agent_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-        except Exception:
+            term = terminal.get(pane_id)
+        except terminal.TerminalError:
             return None
-        if not isinstance(agent_data, dict) or not self.is_agent_in_workspace(agent_data):
+        if term is None or not self._term_here(term) or term.kind != "agy":
             return None
-        kind = str(agent_data.get("agent") or "")
-        agent_status = str(agent_data.get("agent_status") or "")
-        if kind != "agy" or agent_status in ("stopped", "dead", "exited", "killed"):
-            return None
-        return agent_data
+        return term
 
     def _answer_trust_after_reclaim(
-        self, role: str, name: str, pane_id: str, agent_data: dict[str, Any]
+        self, role: str, name: str, pane_id: str, term: terminal.TermInfo
     ) -> None:
         """Answer a folder-trust dialog shown by the restarted agy, if any."""
         screen = self.get_pane_content(pane_id=pane_id, name=name)
@@ -5246,7 +5219,7 @@ class Relay:
         worker = self.state.get("workers", {}).get(role, {})
         worktree = (
             str(worker.get("worktree") or "") if isinstance(worker, dict) else ""
-        ) or str(agent_data.get("cwd") or "")
+        ) or str(term.pane_cwd or "")
         if not worktree:
             default_wt = (
                 self.worktree_root / f"{self.prefix}-m{self.issue}"
@@ -5269,15 +5242,15 @@ class Relay:
 
         deadline = self.clock() + AGY_SWAP_HOP_GRACE
         while True:
-            agent_data = self._probe_pane_agy(pane_id)
-            if agent_data is not None:
+            term = self._probe_pane_agy(pane_id)
+            if term is not None:
                 res_rename = self.run_cmd(["herdr", "agent", "rename", pane_id, name])
                 if res_rename.returncode == 0:
                     self.log(f"worker {name} re-claimed after agy-swap hop on {pane_id}")
-                    resolved_pane = str(agent_data.get("pane_id") or pane_id)
+                    resolved_pane = str(term.ref or pane_id)
                     self._update_worker_pane(role, resolved_pane)
                     self._worker_agent_kinds.pop(name, None)
-                    self._answer_trust_after_reclaim(role, name, resolved_pane, agent_data)
+                    self._answer_trust_after_reclaim(role, name, resolved_pane, term)
                     return True
             now = self.clock()
             remaining = deadline - now
@@ -5288,23 +5261,22 @@ class Relay:
     def resolve_worker_pane(self, role: str, name: str) -> tuple[str | None, str]:
         """Resolves (pane_id, wake_detail) for a worker.
 
-        Queries `herdr agent get <name>` first to find its current pane.
+        Queries `terminal.get(name)` first to find its current pane.
         If found:
           - if different from state workers.<role>.pane (or if pane not set),
             updates workers.<role>.pane and saves state.
           - returns (resolved_pane, resolved_pane).
-        If agent get fails or has no pane_id:
+        If terminal get fails or has no ref:
           - falls back to state's workers.<role>.pane if present, returning (pane_id, pane_id).
           - otherwise returns (None, name).
         """
-        res = self.run_cmd(["herdr", "agent", "get", name])
         resolved_pane = None
-        if res.returncode == 0:
-            try:
-                data = json.loads(res.stdout)
-                resolved_pane = data.get("result", {}).get("agent", {}).get("pane_id")
-            except Exception:
-                resolved_pane = None
+        try:
+            term = terminal.get(name)
+        except terminal.TerminalError:
+            term = None
+        if term is not None:
+            resolved_pane = term.ref
 
         if resolved_pane:
             self._update_worker_pane(role, resolved_pane)
@@ -5319,21 +5291,13 @@ class Relay:
 
     def worker_status(self, name: str) -> tuple[bool, str, int | None]:
         """Return whether a worker is alive, its Herdr status, and completion sequence."""
-        res_get = self.run_cmd(["herdr", "agent", "get", name])
-        if res_get.returncode != 0:
-            return False, "", None
         try:
-            agent_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-            agent_status = str(agent_data.get("agent_status", ""))
-            raw_seq = agent_data.get("completion_seq")
-            completion_seq = int(raw_seq) if raw_seq is not None else None
-        except Exception:
+            term = terminal.get(name)
+        except terminal.TerminalError:
             return False, "", None
-        return (
-            agent_status not in ("stopped", "dead", "exited", "killed"),
-            agent_status,
-            completion_seq,
-        )
+        if term is None:
+            return False, "", None
+        return True, term.status, term.completion_seq
 
     def worker_alive(self, name: str) -> bool:
         alive, _, _ = self.worker_status(name)
@@ -5341,86 +5305,70 @@ class Relay:
 
     def get_pane_content(self, pane_id: str | None = None, name: str | None = None) -> str:
         if pane_id:
-            res = self.run_cmd(["herdr", "pane", "read", pane_id])
-            return res.stdout
-        if name:
-            res = self.run_cmd(
-                ["herdr", "agent", "read", name, "--source", "recent-unwrapped", "--lines", "200"]
-            )
-            return res.stdout
-        return ""
+            target = pane_id
+            read_kwargs: dict[str, Any] = {"source": "recent"}
+        elif name:
+            target = name
+            read_kwargs = {"source": "recent-unwrapped", "lines": 200}
+        else:
+            return ""
+        try:
+            text = terminal.read(target, **read_kwargs)
+        except terminal.TerminalError as exc:
+            self.log(f"READ {target}: failed ({exc.kind})")
+            return ""
+        text_bytes = len(text.encode("utf-8"))
+        text_lines = len(text.splitlines())
+        self.log(f"READ {target}: {text_bytes} bytes, {text_lines} lines")
+        return text
 
-    def is_agent_in_workspace(self, agent: dict[str, Any]) -> bool:
-        if not isinstance(agent, dict):
+    def _term_here(self, term: terminal.TermInfo) -> bool:
+        """Return whether *term* belongs to this relay's workspace."""
+        try:
+            place = terminal.place_name(self.workspace)
+        except terminal.TerminalError:
             return False
-        ws = agent.get("workspace_id") or agent.get("workspace")
-        if ws:
-            return str(ws) == str(self.workspace)
-        pane_id = str(agent.get("pane_id", ""))
-        if ":" in pane_id:
-            return pane_id.split(":", 1)[0] == str(self.workspace)
-        tab_id = str(agent.get("tab_id", ""))
-        if ":" in tab_id:
-            return tab_id.split(":", 1)[0] == str(self.workspace)
-        return True
-
-    def is_tab_in_workspace(self, tab: dict[str, Any] | str) -> bool:
-        if isinstance(tab, dict):
-            ws = tab.get("workspace_id") or tab.get("workspace")
-            if ws:
-                return str(ws) == str(self.workspace)
-            tab_id = str(tab.get("tab_id", ""))
-            pane_id = str(tab.get("pane_id", ""))
-            if ":" in tab_id:
-                return tab_id.split(":", 1)[0] == str(self.workspace)
-            if ":" in pane_id:
-                return pane_id.split(":", 1)[0] == str(self.workspace)
-            return True
-        tab_id = str(tab)
-        if ":" in tab_id:
-            return tab_id.split(":", 1)[0] == str(self.workspace)
-        return True
+        if place is None:
+            return False
+        return term.project == place
 
     def worker_tab_id(self, name: str) -> str | None:
         """Return the recorded or discovered Herdr tab id for a worker."""
         workers = self.state.get("workers", {})
         if isinstance(workers, dict):
-            for info in workers.values():
-                if isinstance(info, dict) and info.get("name") == name:
-                    tab_id = info.get("tab_id")
-                    if tab_id and self.is_tab_in_workspace(tab_id):
-                        return str(tab_id)
+            recorded_tabs = [
+                str(info["tab_id"])
+                for info in workers.values()
+                if isinstance(info, dict) and info.get("name") == name and info.get("tab_id")
+            ]
+            if recorded_tabs:
+                try:
+                    terms = terminal.list_terms()
+                except terminal.TerminalError:
+                    terms = None
+                if terms is not None:
+                    for tab_id in recorded_tabs:
+                        if any(t.group == tab_id and self._term_here(t) for t in terms):
+                            return tab_id
 
-        res_ag = self.run_cmd(["herdr", "agent", "get", name])
-        if res_ag.returncode == 0:
-            try:
-                data = json.loads(res_ag.stdout)
-                agent = data.get("result", {}).get("agent", {})
-                if isinstance(agent, dict):
-                    if not self.is_agent_in_workspace(agent):
-                        return None
-                    tab_id = agent.get("tab_id")
-                    if tab_id and self.is_tab_in_workspace(tab_id):
-                        return str(tab_id)
-            except Exception:
-                pass
+        try:
+            term = terminal.get(name)
+        except terminal.TerminalError:
+            term = None
+        if term is not None:
+            if not self._term_here(term):
+                return None
+            if term.group:
+                return term.group
 
-        res_tabs = self.run_cmd(["herdr", "tab", "list"])
-        if res_tabs.returncode == 0:
-            try:
-                tabs_data = json.loads(res_tabs.stdout)
-                if isinstance(tabs_data, dict):
-                    tabs_data = tabs_data.get("result", tabs_data)
-                tabs = tabs_data.get("tabs", []) if isinstance(tabs_data, dict) else []
-                for tab in tabs:
-                    if isinstance(tab, dict) and tab.get("label") == name:
-                        if not self.is_tab_in_workspace(tab):
-                            continue
-                        tab_id = tab.get("tab_id")
-                        if tab_id and self.is_tab_in_workspace(tab_id):
-                            return str(tab_id)
-            except Exception:
-                pass
+        try:
+            terms = terminal.list_terms()
+        except terminal.TerminalError:
+            terms = None
+        if terms is not None:
+            for term in terms:
+                if term.group_name == name and self._term_here(term) and term.group:
+                    return term.group
         return None
 
     def _record_worker_session(self, name: str, session_id: str) -> None:
@@ -5466,7 +5414,7 @@ class Relay:
             return name[len(expected):].isalpha()
         return False
 
-    def _worker_worktrees(self, name: str, agent: dict[str, Any]) -> list[Path]:
+    def _worker_worktrees(self, name: str, pane_cwd: str | None) -> list[Path]:
         """Collect deduplicated git worktree paths associated with *name*."""
         raw_paths: list[str] = []
         workers = self.state.get("workers", {})
@@ -5476,7 +5424,7 @@ class Relay:
                     wt = str(info.get("worktree") or "").strip()
                     if wt:
                         raw_paths.append(wt)
-        cwd = str(agent.get("cwd") or "").strip()
+        cwd = str(pane_cwd or "").strip()
         if cwd:
             raw_paths.append(cwd)
 
@@ -5554,25 +5502,18 @@ class Relay:
     ) -> tuple[bool, bool]:
         """Try to close *name*'s tab and return (closed, retry_later)."""
         try:
-            res_ag = self.run_cmd(["herdr", "agent", "get", name])
-        except Exception as exc:
-            self.log(f"keeping {name} tab: status check failed: {exc}")
-            return False, False
-        if res_ag.returncode != 0:
+            term = terminal.get(name)
+        except terminal.TerminalError:
             self.log(f"keeping {name} tab: worker status unavailable")
             return False, False
-        try:
-            data = json.loads(res_ag.stdout)
-            agent = data.get("result", {}).get("agent", {})
-        except (TypeError, json.JSONDecodeError):
-            self.log(f"keeping {name} tab: invalid worker status")
+        if term is None:
+            self.log(f"keeping {name} tab: worker status unavailable")
             return False, False
-        if not isinstance(agent, dict) or not self.is_agent_in_workspace(agent):
+        if not self._term_here(term):
             return False, False
-        session_id = _extract_claude_session_id(agent)
-        if session_id:
-            self._record_worker_session(name, session_id)
-        status = str(agent.get("agent_status") or "").strip().lower()
+        if term.kind == "claude" and term.session_id:
+            self._record_worker_session(name, term.session_id)
+        status = term.status.strip().lower()
         if status not in ("idle", "done"):
             self.log(f"keeping {name} tab: worker status is {status or 'unknown'}")
             return False, status == "working"
@@ -5580,13 +5521,13 @@ class Relay:
             self.log(f"keeping {name} tab: role {self._active_role} is active")
             return False, True
         if check_dirty:
-            for worktree in self._worker_worktrees(name, agent):
+            for worktree in self._worker_worktrees(name, term.pane_cwd):
                 dirty, reason = self._worktree_has_unpushed_changes(worktree)
                 if dirty:
                     self.log(f"keeping {name} tab: {reason}")
                     return False, True
         tab_id = self.worker_tab_id(name)
-        if not tab_id or not self.is_tab_in_workspace(tab_id):
+        if not tab_id:
             return False, False
         try:
             closed = lead_cleanup.close_herdr_tab(tab_id, dry_run=False, quiet=True)
@@ -6111,13 +6052,13 @@ class Relay:
         """
         if name in self._worker_agent_kinds:
             return self._worker_agent_kinds[name]
-        res = self.run_cmd(["herdr", "agent", "get", name])
-        if res.returncode != 0:
-            return ""
         try:
-            kind = str(json.loads(res.stdout).get("result", {}).get("agent", {}).get("agent") or "")
-        except Exception:
+            term = terminal.get(name)
+        except terminal.TerminalError:
             return ""
+        if term is None:
+            return ""
+        kind = term.kind or ""
         self._worker_agent_kinds[name] = kind
         return kind
 
@@ -6271,38 +6212,27 @@ class Relay:
         now: float,
         other_states: dict[str, dict[str, Any]],
     ) -> bool:
-        """Read `herdr agent list` and return True if another Claude agent entered working
+        """Read terminal list and return True if another Claude agent entered working
         after the wait began and stayed continuously working for QUOTA_WAIT_STUCK_SECONDS.
         """
-        res = self.run_cmd(["herdr", "agent", "list"])
-        if res.returncode != 0:
-            return False
         try:
-            payload = json.loads(res.stdout)
-        except Exception:
-            return False
-        result = payload.get("result", payload) if isinstance(payload, dict) else {}
-        agents = result.get("agents") if isinstance(result, dict) else None
-        if not isinstance(agents, list):
+            terms = terminal.list_terms()
+        except terminal.TerminalError:
             return False
 
         seen_keys: set[str] = set()
-        for entry in agents:
-            if not isinstance(entry, dict):
+        for term in terms:
+            if term.kind != "claude":
                 continue
-            entry_name = str(entry.get("name") or "")
-            entry_pane = str(entry.get("pane_id") or "")
-            if (worker_name and entry_name == worker_name) or (
-                worker_pane and entry_pane == worker_pane
+            if (worker_name and term.name == worker_name) or (
+                worker_pane and term.ref == worker_pane
             ):
                 continue
-            if str(entry.get("agent") or "") != "claude":
-                continue
-            key = entry_pane or entry_name
+            key = term.ref or term.name
             if not key:
                 continue
             seen_keys.add(key)
-            status = str(entry.get("agent_status") or "").strip().lower()
+            status = term.status.strip().lower()
             rec = other_states.setdefault(
                 key, {"saw_non_working": False, "working_since": None}
             )
@@ -8946,17 +8876,13 @@ class Relay:
 
         tw_alive = False
         tw_pane = ""
-        res_get = self.run_cmd(["herdr", "agent", "get", tw_name])
-        if res_get.returncode == 0:
-            try:
-                ag_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-                if isinstance(ag_data, dict) and self.is_agent_in_workspace(ag_data):
-                    ag_st = str(ag_data.get("agent_status", ""))
-                    if ag_st not in ("stopped", "dead", "exited", "killed"):
-                        tw_alive = True
-                        tw_pane = str(ag_data.get("pane_id") or "")
-            except Exception:
-                pass
+        try:
+            term = terminal.get(tw_name)
+        except terminal.TerminalError:
+            term = None
+        if term is not None and self._term_here(term):
+            tw_alive = True
+            tw_pane = term.ref
 
         prompt = self._fixer_test_writer_prompt(
             worktree=worktree,
@@ -9058,16 +8984,10 @@ class Relay:
             self.close_worker_tab(impl_name)
             is_alive = False
         else:
-            is_alive = False
-            chk_ag = self.run_cmd(["herdr", "agent", "get", impl_name])
-            if chk_ag.returncode == 0:
-                try:
-                    ag_data = json.loads(chk_ag.stdout).get("result", {}).get("agent", {})
-                    ag_st = ag_data.get("agent_status", "")
-                    if ag_st not in ("stopped", "dead", "exited", "killed"):
-                        is_alive = True
-                except Exception:
-                    is_alive = True
+            try:
+                is_alive = terminal.get(impl_name) is not None
+            except terminal.TerminalError:
+                is_alive = False
 
         if is_alive:
             if tw_fixer_active:
@@ -10954,24 +10874,22 @@ class Relay:
                             f"worktree step_merge: git worktree add failed: {res_wt.stderr.strip() or res_wt.stdout.strip()} tried={tried}",
                         )
 
-                existing_worker = None
+                existing_worker: terminal.TermInfo | None = None
                 other_ws_worker = False
-                res_get = self.run_cmd(["herdr", "agent", "get", mm_name])
-                if res_get.returncode == 0:
-                    try:
-                        agent_data = json.loads(res_get.stdout).get("result", {}).get("agent", {})
-                        if isinstance(agent_data, dict):
-                            if self.is_agent_in_workspace(agent_data):
-                                existing_worker = agent_data
-                            else:
-                                other_ws_worker = True
-                    except Exception:
-                        pass
+                try:
+                    mm_term = terminal.get(mm_name)
+                except terminal.TerminalError:
+                    mm_term = None
+                if mm_term is not None:
+                    if self._term_here(mm_term):
+                        existing_worker = mm_term
+                    else:
+                        other_ws_worker = True
 
                 if other_ws_worker:
                     self._wake_pinned("merge-main", "no-start", f"agent_name_taken {mm_name}")
-                elif existing_worker:
-                    existing_status = str(existing_worker.get("agent_status", "")).lower()
+                elif existing_worker is not None:
+                    existing_status = existing_worker.status.lower()
                     if existing_status in ("working", "blocked"):
                         mm_pane = self.record_merge_main_worker(mm_name, mm_worktree)
                         self.handle_merge_main(reviewed_head, mm_name, mm_pane)
