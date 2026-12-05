@@ -64,7 +64,7 @@
       "properties": {
         "pane": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9]+:[A-Za-z0-9]+$",
+          "pattern": "^(?:[A-Za-z0-9]+:[A-Za-z0-9]+|t[a-z]*[0-9][0-9a-z]*)$",
           "description": "窗格标识符，形如 workspace:pane"
         }
       }

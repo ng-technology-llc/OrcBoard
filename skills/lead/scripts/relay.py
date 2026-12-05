@@ -1151,18 +1151,13 @@ def find_script(name: str) -> Path | None:
         return sibling
     lead_dir = scripts_dir.parent
     if name == "pool.py":
-        env_override = os.environ.get("LEAD_POOL_SCRIPT")
-        if env_override and Path(env_override).is_file():
-            return Path(env_override)
-    delivery_sibling = (lead_dir.parent / "account-pool" / "scripts" / name).resolve()
-    if delivery_sibling.is_file():
-        return delivery_sibling
-    repo_sibling = (
-        lead_dir.parent.parent / "personal" / "account-pool" / "scripts" / name
-    ).resolve()
-    if repo_sibling.is_file():
-        return repo_sibling
-    return None
+        return _product.find_pool_script_resolution(skill_dir=lead_dir).path
+    ext_res = _product.resolve_external_skill(
+        "account-pool",
+        Path("scripts") / name,
+        skill_dir=lead_dir,
+    )
+    return ext_res.path
 
 
 _PIN_ROLE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -1294,9 +1289,25 @@ def checkq_wrap(cmd: list[str]) -> list[str]:
     LEAD_CHECKQ=off, or a missing checkq.py, runs cmd unchanged. checkq takes
     the project name from the git directory of its working directory.
     """
-    if os.environ.get(CHECKQ_ENV) == "off" or not CHECKQ_SCRIPT.is_file():
+    if os.environ.get(CHECKQ_ENV) == "off":
         return cmd
-    return [sys.executable, str(CHECKQ_SCRIPT), "run", "--priority", "merge", "--", *cmd]
+    override = os.environ.get(CHECKQ_ENV, "").strip()
+    if override:
+        target = Path(os.path.expanduser(override))
+        if not target.is_file():
+            return cmd
+        return [sys.executable, str(target), "run", "--priority", "merge", "--", *cmd]
+    if CHECKQ_SCRIPT.is_file():
+        return [sys.executable, str(CHECKQ_SCRIPT), "run", "--priority", "merge", "--", *cmd]
+    res = _product.resolve_builtin_skill(
+        "lead",
+        Path("scripts") / "checkq.py",
+        env_var=CHECKQ_ENV,
+        skill_dir=Path(__file__).resolve().parent.parent,
+    )
+    if not res.found or res.path is None:
+        return cmd
+    return [sys.executable, str(res.path), "run", "--priority", "merge", "--", *cmd]
 
 
 CI_RERUNS_FILE = lead_reruns.CI_RERUNS_FILE
@@ -4772,6 +4783,53 @@ class Relay:
         self.wake("busy")
         return {}
 
+    def _uses_hc_backend(self) -> bool:
+        ws = (self.workspace or "").strip()
+        if re.fullmatch(r"w[0-9]+", ws) and not os.environ.get("HC_TERMINAL_ID"):
+            return False
+        if ws and ws != "default":
+            return terminal.backend(terminal.Place(project=ws)) == "hc"
+        return terminal.backend() == "hc"
+
+    def _dispatch_worker_with_tab(
+        self,
+        role: str,
+        name: str,
+        cwd: Path,
+        risk: str,
+        prompt: str,
+        skipped: list[str],
+        *,
+        create_tab: Callable[[], tuple[str, str]],
+        on_dispatch_failure: Callable[[str, str], tuple[str, str]] | None = None,
+        resume_session: str | None = None,
+    ) -> tuple[dict[str, str], str, str]:
+        if self._uses_hc_backend():
+            started_info = self.dispatch_worker_new_tab(
+                role,
+                name,
+                cwd,
+                risk,
+                prompt,
+                skipped,
+                on_dispatch_failure=on_dispatch_failure,
+                resume_session=resume_session,
+            )
+            return started_info, started_info.get("pane", ""), started_info.get("tab_id", "")
+        pane, tab_id = create_tab()
+        started_info = self.dispatch_worker(
+            role,
+            name,
+            pane,
+            risk,
+            prompt,
+            skipped,
+            on_dispatch_failure=on_dispatch_failure,
+            unstarted_tab_id=tab_id or None,
+            resume_session=resume_session,
+        )
+        return started_info, pane, tab_id
+
     def dispatch_worker_new_tab(
         self,
         role: str,
@@ -4782,6 +4840,7 @@ class Relay:
         skipped: list[str],
         on_dispatch_failure: Callable[[str, str], tuple[str, str]] | None = None,
         avoid_model: str | None = None,
+        resume_session: str | None = None,
     ) -> dict[str, str]:
         """Dispatch a replacement worker through roles.py's own tab naming."""
         roles_script = self.find_script("roles.py")
@@ -4794,7 +4853,12 @@ class Relay:
             )
 
         role_letter = ""
-        roles_table = Path(__file__).resolve().parent.parent / "roles.json"
+        table_override = os.environ.get("LEAD_ROLES_DEFAULT_TABLE", "").strip()
+        roles_table = (
+            Path(table_override)
+            if table_override
+            else Path(__file__).resolve().parent.parent / "roles.json"
+        )
         try:
             table_data = json.loads(roles_table.read_text(encoding="utf-8"))
             role_letter = str(
@@ -4842,6 +4906,9 @@ class Relay:
             cmd.extend(["--avoid-model", target_avoid])
         self._extend_dispatch_pin(cmd, role)
         self._extend_dispatch_pick(cmd, role)
+        resume_id = str(resume_session or "").strip()
+        if resume_id:
+            cmd.extend(["--resume", resume_id])
 
         retries = 0
         capacity_slept = 0.0
@@ -5219,16 +5286,28 @@ class Relay:
         while True:
             term = self._probe_pane_agy(pane_id)
             if term is not None:
+                renamed = False
+                alias_unsupported = False
                 try:
                     terminal.set_alias(pane_id, name)
+                    renamed = True
                 except terminal.TerminalError as err:
-                    self.log(f"reclaim_agy_swap_worker: rename {pane_id} to {name} failed: {err}")
-                else:
-                    self.log(f"worker {name} re-claimed after agy-swap hop on {pane_id}")
+                    if err.kind == "unsupported":
+                        renamed = True
+                        alias_unsupported = True
+                    else:
+                        self.log(f"reclaim_agy_swap_worker: rename {pane_id} to {name} failed: {err}")
+                if renamed:
                     resolved_pane = str(term.ref or pane_id)
+                    if alias_unsupported:
+                        self.log(f"worker {name} re-claimed in place after agy-swap hop on {pane_id}")
+                        trust_target = name if term.name == name else resolved_pane
+                    else:
+                        self.log(f"worker {name} re-claimed after agy-swap hop on {pane_id}")
+                        trust_target = name
                     self._update_worker_pane(role, resolved_pane)
                     self._worker_agent_kinds.pop(name, None)
-                    self._answer_trust_after_reclaim(role, name, resolved_pane, term)
+                    self._answer_trust_after_reclaim(role, trust_target, resolved_pane, term)
                     return True
             now = self.clock()
             remaining = deadline - now
@@ -5268,13 +5347,22 @@ class Relay:
         return None, name
 
     def worker_status(self, name: str) -> tuple[bool, str, int | None]:
-        """Return whether a worker is alive, its Herdr status, and completion sequence."""
+        """Return whether a worker is alive, its status, and completion sequence."""
         try:
             term = terminal.get(name)
         except terminal.TerminalError:
             return False, "", None
         if term is None:
             return False, "", None
+        if term.status == "unknown" and re.fullmatch(r"t[a-z]*[0-9][0-9a-z]*", term.ref or ""):
+            try:
+                proc = terminal.processes(term.ref)
+            except terminal.TerminalError as err:
+                if err.kind == "gone":
+                    return False, "", None
+            else:
+                if proc.shell_pid is None and not proc.foreground:
+                    return False, "", None
         return True, term.status, term.completion_seq
 
     def worker_alive(self, name: str) -> bool:
@@ -5807,7 +5895,7 @@ class Relay:
             if alive and agent_status in ("idle", "done"):
                 return agent_status, pane_text
             return "timeout", pane_text
-        if status in ("blocked", "working", "idle"):
+        if status in ("blocked", "working", "idle", "done"):
             return status, pane_text
         return "done", pane_text
 
@@ -8373,26 +8461,26 @@ class Relay:
             res = None
 
         if tw_comment is None and res is None:
-            try:
-                info = self.open_tab(tw_name, impl_worktree)
-            except terminal.TerminalError as err:
-                self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
-            tw_pane = info.ref
-            tw_tab_id = info.group
+            def _open_tw_tab() -> tuple[str, str]:
+                try:
+                    info = self.open_tab(tw_name, impl_worktree)
+                except terminal.TerminalError as err:
+                    self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
+                return info.ref, info.group
 
             brief_path = self.get_brief_path("test-writer")
             prompt = (
                 f"Read and follow {brief_path} exactly. "
                 f"Parameters: ISSUE={self.issue} BRANCH={branch} WORKTREE={impl_worktree} TARGET={self.target}."
             )
-            started_info = self.dispatch_worker(
+            started_info, tw_pane, _ = self._dispatch_worker_with_tab(
                 "test-writer",
                 tw_name,
-                tw_pane,
+                impl_worktree,
                 "high",
                 prompt,
                 [],
-                unstarted_tab_id=tw_tab_id,
+                create_tab=_open_tw_tab,
             )
             self.state.setdefault("workers", {})["test-writer"] = worker_record(
                 started_info,
@@ -8454,26 +8542,26 @@ class Relay:
         self._active_role = None
 
         # test-writer finished. Dispatch implementer in new tab
-        try:
-            info = self.open_tab(impl_name, impl_worktree)
-        except terminal.TerminalError as err:
-            self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
-        impl_pane = info.ref
-        impl_tab_id = info.group
+        def _open_impl_tab() -> tuple[str, str]:
+            try:
+                info = self.open_tab(impl_name, impl_worktree)
+            except terminal.TerminalError as err:
+                self.wake("error", f"tab step_test_writer: herdr tab create failed: {err}")
+            return info.ref, info.group
 
         brief_path = self.get_brief_path("implement")
         prompt = (
             f"Read and follow {brief_path} exactly. "
             f"Parameters: ISSUE={self.issue} BRANCH={branch} WORKTREE={impl_worktree} TARGET={self.target}."
         )
-        impl_info = self.dispatch_worker(
+        impl_info, impl_pane, _ = self._dispatch_worker_with_tab(
             "implement",
             impl_name,
-            impl_pane,
+            impl_worktree,
             "high",
             prompt,
             [],
-            unstarted_tab_id=impl_tab_id,
+            create_tab=_open_impl_tab,
         )
         self._note_impl_switch(impl_info)
         self.state.setdefault("workers", {})["implement"] = worker_record(
@@ -8855,20 +8943,19 @@ class Relay:
                 self.log(f"handoff_fixer_to_test_writer: prompt to live {tw_name} failed, dispatching new test-writer")
 
         if tw_info is None:
-            tw_pane, tw_tab_id = self._create_worker_tab(tw_name, worktree)
             resume_session = (
                 str(tw_worker.get("session_id") or "").strip()
                 if isinstance(tw_worker, dict)
                 else ""
             ) or None
-            started_info = self.dispatch_worker(
+            started_info, tw_pane, tw_tab_id = self._dispatch_worker_with_tab(
                 "test-writer",
                 tw_name,
-                tw_pane,
+                worktree,
                 "high",
                 prompt,
                 [],
-                unstarted_tab_id=tw_tab_id or None,
+                create_tab=lambda: self._create_worker_tab(tw_name, worktree),
                 resume_session=resume_session,
             )
             actual_name = started_info.get("name") or tw_name
@@ -8973,7 +9060,6 @@ class Relay:
             return "fixer", active_name, active_pane, active_wake_detail
 
         fixer_name = f"{self.prefix}-f{self.issue}"
-        fixer_pane, fixer_tab_id = self._create_worker_tab(fixer_name, worktree)
         brief_path = self.get_brief_path("fixer")
         extra_part = f" {extra_instruction}" if extra_instruction else ""
         prompt = (
@@ -8981,14 +9067,14 @@ class Relay:
             f"Parameters: ISSUE={self.issue} PR={review_link} BRANCH={branch} "
             f"WORKTREE={worktree} TARGET={self.target} RESUME=yes.{extra_part}"
         )
-        started_info = self.dispatch_worker(
+        started_info, fixer_pane, _ = self._dispatch_worker_with_tab(
             "fixer",
             fixer_name,
-            fixer_pane,
+            worktree,
             fixer_risk or self.risk,
             prompt,
             [],
-            unstarted_tab_id=fixer_tab_id or None,
+            create_tab=lambda: self._create_worker_tab(fixer_name, worktree),
         )
         if record_stage_round is not None:
             self.record_stage_time("fix_dispatched", role="fixer", round=record_stage_round)
@@ -9749,13 +9835,12 @@ class Relay:
                 elif (reviewer_worktree / ".git").exists() and self.review_worktree_head(reviewer_worktree) != pr_head:
                     self.checkout_review_worktree(reviewer_worktree, pr_head)
 
-                try:
-                    info = self.open_tab(reviewer_name, reviewer_worktree)
-                except terminal.TerminalError as err:
-                    self.wake("error", f"tab step_review: herdr tab create failed: {err}")
-                pane_id = info.ref
-                tab_id = info.group
-                review_wake_detail = pane_id
+                def _open_review_tab() -> tuple[str, str]:
+                    try:
+                        info = self.open_tab(reviewer_name, reviewer_worktree)
+                    except terminal.TerminalError as err:
+                        self.wake("error", f"tab step_review: herdr tab create failed: {err}")
+                    return info.ref, info.group
 
                 review_token = self.rotate_review_token()
                 prompt = self.get_review_prompt(
@@ -9771,17 +9856,18 @@ class Relay:
                     on_dispatch_failure = self.review_switch_failure_resolver(
                         pending_switch_info
                     )
-                started_info = self.dispatch_worker(
+                started_info, pane_id, tab_id = self._dispatch_worker_with_tab(
                     "review",
                     reviewer_name,
-                    pane_id,
+                    reviewer_worktree,
                     self.risk,
                     prompt,
                     skipped_agents,
+                    create_tab=_open_review_tab,
                     on_dispatch_failure=on_dispatch_failure,
-                    unstarted_tab_id=tab_id,
                     resume_session=resume_session,
                 )
+                review_wake_detail = pane_id or reviewer_name
                 if pending_switch_info:
                     switch_line = (
                         f"review-switch: issue={self.issue} "

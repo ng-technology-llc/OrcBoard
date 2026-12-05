@@ -16,7 +16,7 @@ except ImportError:
 
 
 MODEL_COMMANDS = frozenset({"claude", "codex", "agy", "gemini"})
-EXTERNAL_COMMANDS = frozenset({"herdr", "gh", "security", "open", "osascript", "tailscale",
+EXTERNAL_COMMANDS = frozenset({"herdr", "hc", "gh", "security", "open", "osascript", "tailscale",
                                "kill", "curl", "ssh", "launchctl"})
 # Commands that start the command written after them (#1866): the guard reads past them to the real command.
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})

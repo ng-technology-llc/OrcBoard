@@ -30,6 +30,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1317,7 +1318,27 @@ def install_fake_herdr(path):
     """把假 herdr 装到以后每次 `run` 的 PATH 上，返回装它的目录。"""
     from . import run
 
-    return run.install_fake("herdr", Path(__file__), STATE_ENV, path)
+    fake_dir = run.install_fake("herdr", Path(__file__), STATE_ENV, path)
+    # Companion hc stub prevents falling through to tools/fake-bin/hc or host hc
+    # when only fake_herdr is installed; delegates when fake_hc is also active.
+    hc_stub = fake_dir / "hc"
+    fake_hc_py = Path(__file__).resolve().with_name("fake_hc.py")
+    hc_stub.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                'if [ -n "${ORCBOARD_FAKE_HC_STATE:-}" ]; then',
+                f"  exec {shlex.quote(sys.executable)} -I {shlex.quote(str(fake_hc_py))} \"$@\"",
+                "fi",
+                'echo \'{"error":{"kind":"server_not_running","message":"hc is unavailable"}}\' >&2',
+                "exit 127",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    hc_stub.chmod(0o755)
+    return fake_dir
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@
 from datetime import timedelta
 import unittest
 
+from orc.base import terminal
 from tests.lead.test_base_watch import (
     BLOCKED_TEXT,
     BaseCase,
@@ -18,7 +19,9 @@ from tests.lead.test_base_watch import (
     iso,
 )
 from tests.support import fake_github as fg
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
+from tests.support.run import lead
 
 HERDR_UNAVAILABLE_LINE = "stuck: watch herdr 调不通，本轮没查工人"
 UNHANDLED_9001_LINE = f"stuck: relay-9001 BLOCKED 未答：{BLOCKED_TEXT}"
@@ -116,6 +119,88 @@ class WakeLeadCommentCase(BaseCase):
         reads = [call["argv"] for call in fg.calls(self.github)]
         self.assertIn(["issue", "view", "9001", "--repo", REPO, "--json", "comments"], reads)
         self.assertIn(["pr", "view", str(PR), "--repo", REPO, "--json", "comments,headRefOid"], reads)
+
+
+class CrossWorldWatchWakeCase(BaseCase):
+    """watch.py 与 wake.py 的双世界隔离与跨世界项目对齐（#243）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.hc = self.tmp / "hc-state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+
+        fh.add_workspace(self.herdr, "w1", label="alpha", cwd=self.project)
+        fh.add_workspace(self.herdr, "w2", label="alpha", cwd=self.project)
+        self.add_worker("w1", "orc-x9001", status="working", with_workspace=False)
+        self.add_worker("w2", "orc-x9002", status="idle", with_workspace=False)
+
+        self.t_alpha = fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1b",
+            name="orc-x9003",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "alpha", "orc.managed": "1"},
+            screen="idle screen\n",
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1v",
+            name="orc-x9004",
+            template="codex",
+            status="working",
+            labels={"orc.project": "beta", "orc.managed": "1"},
+            screen="beta working\n",
+        )
+
+    def test_herdr_workspace_aligns_across_hc_shape_and_isolates_same_shape(self):
+        done = self.watch("w1")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        tracked = set(self.watch_json()["workers"])
+        # w1 只认自己和跨形态同名项目的 hc 终端 orc-x9003；同为 w... 的 w2 与不同项目的 t1v 都不进。
+        self.assertEqual(tracked, {"orc-x9001", "orc-x9003"})
+
+        # 对 wake.py：只留 w2 里的 orc-x9002 与跨形态 alpha 的 orc-x9003，验证 w1 通过跨形态看到 orc-x9003。
+        herdr_cross = fh.new_world(self.tmp / "herdr-w2-cross.json")
+        fh.install_fake_herdr(herdr_cross)
+        fh.add_workspace(herdr_cross, "w1", label="alpha", cwd=self.project)
+        fh.add_workspace(herdr_cross, "w2", label="alpha", cwd=self.project)
+        fh.add_tab(herdr_cross, "w2:t1", ws="w2", label="orc-x9002")
+        fh.add_pane(herdr_cross, "w2:p1", tab="w2:t1", cwd=self.project, screen="idle\n")
+        fh.add_agent(herdr_cross, "w2:p1", name="orc-x9002", status="idle")
+        woken = self.wake("w1")
+        self.assertEqual(woken.code, 0, woken.out + woken.err)
+        self.assertIn("watch: not running", woken.out.splitlines())
+
+        # 若移走 orc-x9003（t1v 只剩 beta），只剩同形态 w2 里的 alpha 工人 orc-x9002 与 beta 的 t1v，w1 不认领 w2。
+        hc2 = self.tmp / "hc-only-other.json"
+        fhc.init_state(hc2)
+        fhc.install_fake_hc(hc2)
+        fhc.add_terminal(
+            hc2,
+            str(self.project),
+            tid="t1v",
+            name="orc-x9004",
+            template="codex",
+            status="working",
+            labels={"orc.project": "beta"},
+        )
+        woken_iso = self.wake("w1")
+        self.assertEqual(woken_iso.code, 0, woken_iso.out + woken_iso.err)
+        self.assertNotIn("watch: not running", woken_iso.out.splitlines())
+
+    def test_hc_terminal_id_aligns_across_herdr_shape_and_excludes_other_hc_project(self):
+        hc_env = self.env()
+        hc_env["HC_TERMINAL_ID"] = self.t_alpha
+        terminal._reset_hc_cooldown()
+        done = lead("watch.py", "--prefix", "orc", "--coord-dir", self.coord, "--once", cwd=self.project, env=hc_env)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        tracked = set(self.watch_json()["workers"])
+        self.assertEqual(tracked, {"orc-x9001", "orc-x9002", "orc-x9003"})
+        self.assertNotIn("orc-x9004", tracked)
 
 
 if __name__ == "__main__":

@@ -413,7 +413,7 @@ EOF
 
 本机的机器分工见项目协作目录的 `machines.md`。
 
-重检查用 `python3 ~/.claude/skills/lead/scripts/checkq.py run [--project P] [--priority work|merge] [--mem-gb X] [--cores Y] [--timeout-min M] -- <命令…>` 跑。
+重检查用 `python3 <skill-dir>/scripts/checkq.py run [--project P] [--priority work|merge] [--mem-gb X] [--cores Y] [--timeout-min M] -- <命令…>` 跑（也可经 `tools/checkq.sh` 自动查找检出或 `~/.claude/skills`、`~/.codex/skills`、`~/.agents/skills` 中的 `lead/scripts/checkq.py`）。
 命令的退出码就是 `checkq.py` 的退出码（找不到命令时为 127，超时停掉时为 124）。`--priority merge` 用于合入后检查，排在 `work` 前面。
 
 - **哪些进队**：全套或成批的 vitest、jest、playwright、e2e；`validate_all.py`；

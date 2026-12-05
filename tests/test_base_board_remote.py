@@ -6,13 +6,15 @@
 """
 
 import json
+import os
 import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from tests.support import clock, fake_herdr, run
+from tests.support import clock, fake_hc, fake_herdr, run
 from tests.support.board import start_board
 
 REMOTE = "orc-r1"
@@ -266,6 +268,33 @@ class BoardRemoteTest(unittest.TestCase):
         self.assertNotIn("machine", logged[0])
         recent = self._board(board)["auto_notify"]["recent"]
         self.assertEqual([(r["kind"], r["state"]) for r in recent], [("watchdog", "sent")])
+
+    def test_hc_remote_machine_snapshot_and_read(self):
+        hc_state = self.tmp / "hc-remote.json"
+        fake_hc.init_state(hc_state)
+        fake_hc.install_fake_hc(hc_state)
+        fake_hc.add_machine(hc_state, "rbox", "rbox.example.com", state="connected")
+        fake_hc.add_terminal(
+            hc_state,
+            "/srv/demo/remote-hc",
+            tid="t1b",
+            machine="rbox",
+            name="orc-rhc",
+            template="claude",
+            status="idle",
+            screen=VISIBLE,
+        )
+        fake_hc.add_machine(hc_state, "downbox", "downbox.example.com", state="unreachable")
+
+        from orc.base import terminal
+
+        terminal._reset_hc_cooldown()
+        with mock.patch.dict(os.environ, run.fake_env()):
+            snap = terminal.snapshot(machine="rbox")
+            self.assertEqual([p["pane_id"] for p in snap["panes"]], ["t1b"])
+            self.assertEqual(terminal.read("rbox/t1b", source="visible"), VISIBLE)
+            with self.assertRaises(terminal.TerminalError):
+                terminal.snapshot(machine="downbox")
 
 
 if __name__ == "__main__":

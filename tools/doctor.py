@@ -30,6 +30,12 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from common import lead_paths  # noqa: E402
+
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10 or older: the python check reports it
@@ -42,10 +48,7 @@ LAUNCHD_PLIST = Path("Library/LaunchAgents/orcboard.plist")
 SYSTEMD_UNIT = Path(".config/systemd/user/orcboard.service")  # 和 #2160 的 orcboard autostart 同一个文件
 PLATFORMS = ("darwin", "linux")
 LINK = Path(".local/bin/orcboard")
-SKILL_FILES = ("lead/SKILL.md", "herdr/SKILL.md", "account-pool/scripts/pool.py")
-ROLES = Path(".claude/skills/lead/scripts/roles.py")
 SYNC_SOURCE = Path(".ng-skill-sync/sources")  # 技能仓库的副本在这下面，是带 tools/sync_skills.py 的那个目录
-ACCOUNT_POOL = Path(".claude/skills/account-pool/scripts/pool.py")
 SETTINGS = Path(".claude/settings.json")  # Claude Code 的全机设置；答题钩子装在这里（#1385）
 HOOK_MARK = "ask_card_hook.py"
 HOOK_PATH_RE = re.compile(r'python3 "([^"]+)"')
@@ -65,10 +68,9 @@ LINUX_COMMANDS = (
     ("codex", "没在 PATH 上；装 Codex CLI 后重开终端（docs/setup.md 第 4 步）"),
 )
 HERDR_HINT = {
-    "darwin": "没在 PATH 上；装 herdr 0.9.5 以上后重开终端（docs/setup.md 第 1 步）",
-    "linux": "不在 PATH 上；按 https://herdr.dev 安装 herdr 0.9.5 以上后重开终端（docs/setup.md 第 1 步）",
+    "darwin": "没在 PATH 上；装 herdr 0.9.5 以上（或 hc）后重开终端（docs/setup.md 第 1 步）",
+    "linux": "不在 PATH 上；按 https://herdr.dev 安装 herdr 0.9.5 以上（或装 hc）后重开终端（docs/setup.md 第 1 步）",
 }
-VAULT_CHECK = "python3 ~/.claude/skills/vault-project-secrets/scripts/vault_project_secrets.py check-access"
 
 
 def _host_platform(variable, host):
@@ -164,10 +166,11 @@ def _terminal():
     return terminal
 
 
-def check_herdr(which_fn, runner=None, platform="darwin", *, health_fn=None):
-    """herdr present, new enough, and its server reachable. `runner` is unused: the base runs herdr."""
-    path = which_fn("herdr")
-    if not path:
+def check_herdr(which_fn, runner=None, platform="darwin", *, health_fn=None, env=None):
+    """herdr or hc present, new enough, and its server reachable. `runner` is unused: the base runs them."""
+    herdr_path = which_fn("herdr")
+    hc_path = which_fn("hc")
+    if not herdr_path and not hc_path:
         return [missing("herdr", HERDR_HINT[platform])]
     try:
         terminal = _terminal()
@@ -175,10 +178,35 @@ def check_herdr(which_fn, runner=None, platform="darwin", *, health_fn=None):
         return [missing("herdr", "底座导入失败，无法检查 herdr")]
     health = (terminal.health if health_fn is None else health_fn)()
     version = _version(health.version)
+    env_map = os.environ if env is None else env
+    use_hc = bool(hc_path) and (
+        not herdr_path
+        or bool(env_map.get("HC_TERMINAL_ID"))
+        or (bool(health.server_ok) and version is not None and version < MIN_HERDR)
+    )
+    if use_hc:
+        if version is None:
+            if health.detail == "readonly":
+                return [warn("hc", "只读开关开着，没有查 hc 版本和服务")]
+            reason = f"{hc_path} --version：{health.detail}" if health.detail else f"{hc_path} --version 没有 x.y.z"
+            return [missing("hc", f"读不出 hc 版本（{reason}）；跑不起来就重装 hc")]
+        found = ok("hc", _join(version))
+        if health.server_ok:
+            return [found, ok("hc server", "hc server status 连上了")]
+        if health.detail == "readonly":
+            return [found, warn("hc server", "只读开关开着，没有查 hc 服务")]
+        return [
+            found,
+            missing(
+                "hc server",
+                f"hc server status 失败（{health.detail or '连不上'}），连不上服务；先运行 hc server start",
+            ),
+        ]
+
     if version is None:
         if health.detail == "readonly":
             return [warn("herdr", "只读开关开着，没有查 herdr 版本和服务")]
-        reason = f"{path} --version：{health.detail}" if health.detail else f"{path} --version 没有 x.y.z"
+        reason = f"{herdr_path} --version：{health.detail}" if health.detail else f"{herdr_path} --version 没有 x.y.z"
         return [missing("herdr", f"读不出版本（{reason}）；需要 0.9.5 以上，跑不起来就重装")]
     if version < MIN_HERDR:
         return [missing("herdr", f"{_join(version)} 太旧，需要 0.9.5 以上；运行 herdr update")]
@@ -375,22 +403,62 @@ def check_linger(which_fn, runner):
                               f"sudo loginctl enable-linger {user} 打开")]
 
 
-def check_skills(home):
+def check_skills(home, *, repo=None, env=None, herdr_active=False):
     results = []
-    for rel in SKILL_FILES:
-        path = home / ".claude/skills" / rel
-        name = "skill " + rel.split("/")[0]
-        if path.is_file():
-            results.append(ok(name, str(path)))
+    lead_res = lead_paths.resolve_builtin_skill(
+        lead_paths.SKILL_LEAD,
+        "SKILL.md",
+        repo_dir=repo,
+        home=home,
+        env=env,
+    )
+    if lead_res.found:
+        results.append(ok("skill lead", str(lead_res.path)))
+    else:
+        results.append(
+            missing(
+                "skill lead",
+                f"{lead_res.format_missing()}；在检出内运行或同步到 ~/.claude/skills、~/.codex/skills、~/.agents/skills（docs/setup.md 第 3 步）",
+            )
+        )
+
+    if herdr_active:
+        herdr_res = lead_paths.herdr_skill_resolution(home=home, env=env)
+        if herdr_res.found:
+            results.append(ok("skill herdr", str(herdr_res.path)))
         else:
-            results.append(missing(name, f"{path} 不存在；用技能仓库的 tools/sync_skills.py 投递（docs/setup.md 第 3 步）"))
+            results.append(
+                warn(
+                    "skill herdr",
+                    f"{herdr_res.format_missing()}；当前使用旧 herdr 环境，按需补齐或切到 hc 底座",
+                )
+            )
+
+    pool_res = lead_paths.pool_script_resolution(home=home, env=env)
+    if pool_res.found:
+        results.append(ok("skill account-pool", str(pool_res.path)))
+    else:
+        results.append(
+            missing(
+                "skill account-pool",
+                f"{pool_res.format_missing()}；同步到 ~/.claude/skills、~/.codex/skills、~/.agents/skills 或设 {lead_paths.ENV_POOL_PY}（docs/setup.md 第 3 步）",
+            )
+        )
     return results
 
 
-def check_roles(home, python, runner):
-    script = home / ROLES
-    if not script.is_file():
-        return [missing("lead roles", f"{script} 不存在；先投递 lead 技能（docs/setup.md 第 3 步）")]
+def check_roles(home, python, runner, *, repo=None, env=None):
+    res = lead_paths.resolve_builtin_skill(
+        lead_paths.SKILL_LEAD,
+        lead_paths.ROLES_REL,
+        env_var=lead_paths.ENV_ROLES_PY,
+        repo_dir=repo,
+        home=home,
+        env=env,
+    )
+    if not res.found or res.path is None:
+        return [missing("lead roles", f"{res.format_missing()}；先检出或投递 lead 技能（docs/setup.md 第 3 步）")]
+    script = res.path
     out = _call(runner, [python, str(script), "check"])
     if out is not None and out.returncode == 0:
         return [ok("lead roles", _first_line(out) or "roles.py check 通过")]
@@ -508,7 +576,7 @@ def resolve_auth_program(command, cwd, which_fn=which):
     return (Path(found), "") if found else (None, f"{text} 不在 PATH 上")
 
 
-def check_codex_auth(home, runner, quiet_runner=run_quietly, which_fn=which, platform="darwin"):
+def check_codex_auth(home, runner, quiet_runner=run_quietly, which_fn=which, platform="darwin", *, env=None):
     """Run auth.command for its exit code only: its output is the key and stays unread."""
     data, error = _load_toml(home / CODEX_CONFIG)
     if data is None:
@@ -529,7 +597,7 @@ def check_codex_auth(home, runner, quiet_runner=run_quietly, which_fn=which, pla
     command = auth.get("command")
     if not command:
         return [warn("codex auth command", "provider 的 auth 没有 command；若它靠别的凭据取 key，忽略这一行")]
-    cwd = Path(os.path.expanduser(str(auth.get("cwd") or ".")))
+    cwd = lead_paths.expand_user_path(str(auth.get("cwd") or "."), home=home, env=env)
     program, reason = resolve_auth_program(command, cwd, which_fn)
     if program is None:
         return [missing("codex auth command", f"{reason}；按 docs/setup.md 第 4 步改成绝对路径")]
@@ -551,8 +619,14 @@ def check_codex_auth(home, runner, quiet_runner=run_quietly, which_fn=which, pla
     if result.returncode == 0:
         return [ok("codex auth command", f"{program} 退出 0（值不读取）")]
     if platform == "linux":
+        vault_res = lead_paths.vault_script_resolution(home=home, env=env)
+        vault_hint = (
+            f"跑 python3 {vault_res.path} check-access 看原因"
+            if vault_res.path is not None
+            else f"{vault_res.format_missing()}，请按 vault-project-secrets 配置"
+        )
         return [missing("codex auth command", f"auth.command 退出码 {result.returncode}；取 key 的脚本经 Vault 取值失败；"
-                                              f"跑 {VAULT_CHECK} 看原因（docs/setup.md 第 4 步）")]
+                                              f"{vault_hint}（docs/setup.md 第 4 步）")]
     return [missing("codex auth command", f"auth.command 退出码 {result.returncode}；钥匙串里没有这个条目时按 docs/setup.md 第 4 步补")]
 
 
@@ -579,16 +653,16 @@ def check_skill_sync(home, python, runner):
     return [warn("skill sync", f"sync_skills.py --check {code}，由技能仓库负责；跑 python3 {script} --repo {root} --check 看详情")]
 
 
-def check_account_pool(home):
+def check_account_pool(home, *, env=None):
     """Presence only: `pool.py status` is not read-only, it creates the state dir and a lock file.
 
     The pool itself is the skills repository's business; this line just says the lead has the
     tool it dispatches through.
     """
-    script = home / ACCOUNT_POOL
-    if not script.is_file():
-        return [warn("account pool", f"{script} 不存在，由技能仓库的 account-pool 技能提供（docs/setup.md 第 3 步）")]
-    return [ok("account pool", str(script))]
+    res = lead_paths.pool_script_resolution(home=home, env=env)
+    if not res.found:
+        return [warn("account pool", f"{res.format_missing()}，由 account-pool 技能提供（docs/setup.md 第 3 步）")]
+    return [ok("account pool", str(res.path))]
 
 
 def check_answer_hook(home):
@@ -646,8 +720,9 @@ def _unit_environment(text):
     return names
 
 
-def check_readonly(home, http_get=None, platform="darwin"):
+def check_readonly(home, http_get=None, platform="darwin", *, env=None):
     """Check that online service does not have read-only switch mistakenly turned on (#714)."""
+    env_map = os.environ if env is None else env
     if http_get is None:
         http_get = _default_http_get
     unit = home / SYSTEMD_UNIT
@@ -665,13 +740,13 @@ def check_readonly(home, http_get=None, platform="darwin"):
             with open(plist, "rb") as f:
                 data = plistlib.load(f)
             if isinstance(data, dict):
-                env = data.get("EnvironmentVariables") or {}
-                if isinstance(env, dict) and "ORCBOARD_READONLY" in env:
+                plist_env = data.get("EnvironmentVariables") or {}
+                if isinstance(plist_env, dict) and "ORCBOARD_READONLY" in plist_env:
                     return [missing("readonly", f"{plist} 的 EnvironmentVariables 带 ORCBOARD_READONLY，线上服务开着只读开关，发不出话；从 plist 移除该键并重启服务")]
         except Exception:
             pass
     # 和 `orcboard`、web/access.py 同一个取法：ORCBOARD_PORT，缺省 7788（#1861）
-    url = f"http://127.0.0.1:{int(os.environ.get('ORCBOARD_PORT', '7788'))}/api/board"
+    url = f"http://127.0.0.1:{int(env_map.get('ORCBOARD_PORT', '7788'))}/api/board"
     try:
         raw = http_get(url, timeout=3)
         if raw:
@@ -684,10 +759,14 @@ def check_readonly(home, http_get=None, platform="darwin"):
 
 
 def check_all(*, home, repo, which_fn, runner, python, version_info, quiet_runner=run_quietly, http_get=None,
-              platform=None):
-    platform = platform or PLATFORM
+              platform=None, env=None):
+    env_map = os.environ if env is None else env
+    if platform is None:
+        platform = _host_platform(env_map.get("ORCBOARD_PLATFORM"), sys.platform) if env is not None else PLATFORM
     results = [check_python(version_info)]
-    results += check_herdr(which_fn, platform=platform)
+    herdr_results = check_herdr(which_fn, platform=platform, env=env_map)
+    results += herdr_results
+    herdr_active = bool(which_fn("herdr")) and any(r.name.startswith("herdr") for r in herdr_results)
     results += check_commands(which_fn, platform)
     results += check_gh_auth(which_fn)
     results += check_link(home, repo, runner)
@@ -697,29 +776,35 @@ def check_all(*, home, repo, which_fn, runner, python, version_info, quiet_runne
         results += check_systemd(home, repo, python, runner, which_fn)
     else:
         results += check_launchd(home, repo, python, runner)
-    results += check_skills(home)
-    results += check_roles(home, python, runner)
+    results += check_skills(home, repo=repo, env=env_map, herdr_active=herdr_active)
+    results += check_roles(home, python, runner, repo=repo, env=env_map)
     results += check_codex_config(home)
     results += check_codex_profile(home)
     results += check_codex_default_provider(home)
-    results += check_codex_auth(home, runner, quiet_runner, which_fn, platform)
+    results += check_codex_auth(home, runner, quiet_runner, which_fn, platform, env=env_map)
     results += check_skill_sync(home, python, runner)
-    results += check_account_pool(home)
+    results += check_account_pool(home, env=env_map)
     results += check_answer_hook(home)
-    results += check_readonly(home, http_get=http_get, platform=platform)
+    results += check_readonly(home, http_get=http_get, platform=platform, env=env_map)
     results += check_node(repo, which_fn, runner)
     results += check_ui_dist(repo, runner)
     return results
 
 
-def main(argv=None, out=None, *, home=None, repo=None, which_fn=which, runner=run, python=None,
+def main(argv=None, out=None, *, home=None, repo=None, env=None, which_fn=which, runner=run, python=None,
          version_info=None, quiet_runner=run_quietly, http_get=None, platform=None):
     out = out or sys.stdout
-    home = Path(home) if home is not None else Path.home()
+    env_map = os.environ if env is None else env
+    if home is not None:
+        home = Path(home)
+    elif env is not None and env_map.get("HOME"):
+        home = Path(env_map["HOME"])
+    else:
+        home = Path.home()
     repo = Path(repo) if repo is not None else Path(__file__).resolve().parent.parent
     results = check_all(home=home, repo=repo, which_fn=which_fn, runner=runner,
                         python=python or sys.executable, version_info=version_info or sys.version_info,
-                        quiet_runner=quiet_runner, http_get=http_get, platform=platform)
+                        quiet_runner=quiet_runner, http_get=http_get, platform=platform, env=env_map)
     for result in results:
         print(result.line(), file=out)
     missing_count = sum(result.status == "missing" for result in results)

@@ -18,12 +18,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from common import lead_paths
 import readonly
 
 logger = logging.getLogger("orcboard.roles_view")
 
-DEFAULT_ROLES_PY = "~/.claude/skills/lead/scripts/roles.py"  # copy-ok: 路径名
-DEFAULT_ROLES_BASE = "~/.claude/skills/lead/roles.json"  # copy-ok: 路径名
+DEFAULT_ROLES_PY = str(lead_paths.roles_script_path())  # copy-ok: 路径名
+DEFAULT_ROLES_BASE = str(lead_paths.roles_json_path())  # copy-ok: 路径名
 DEFAULT_ROLES_LOCAL = "~/.config/lead/roles.local.json"  # copy-ok: 路径名
 
 ROLE_NAMES = (
@@ -58,13 +59,11 @@ def _now() -> float:
 
 
 def get_roles_script() -> Path:
-    env = os.environ.get("ORCBOARD_ROLES_PY")
-    return Path(env).expanduser() if env else Path(DEFAULT_ROLES_PY).expanduser()
+    return lead_paths.roles_script_path()
 
 
 def _get_base_path() -> Path:
-    env = os.environ.get("ORCBOARD_ROLES")
-    return Path(env).expanduser() if env else Path(DEFAULT_ROLES_BASE).expanduser()
+    return lead_paths.roles_json_path()
 
 
 def _get_local_path() -> Path:

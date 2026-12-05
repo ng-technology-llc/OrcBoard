@@ -55,7 +55,7 @@ BOARD_SHOWS = "这些看板会自己显示，这里不写。"
 # Issue numbers such as #123 are shown by the board from the issue itself.
 ISSUE_REF = re.compile(r"#\d")
 # Herdr pane numbers such as w7:pQW or wP:pM4.
-PANE_REF = re.compile(r"(?<![0-9A-Za-z])w[0-9A-Za-z]+:p[0-9A-Za-z]+")
+PANE_REF = re.compile(r"(?<![0-9A-Za-z])(?:w[0-9A-Za-z]+:p[0-9A-Za-z]+|t[a-z]*[0-9][0-9a-z]*)(?![0-9A-Za-z])")
 # File paths (anything with a slash) and .md file names.
 PATH_REF = re.compile(r"[\w.~-]*/[\w.~-]+|\.md(?![0-9A-Za-z])")
 ID_NUMBER = re.compile(r"^R(\d+)$")

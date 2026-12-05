@@ -13,14 +13,41 @@ import sys
 import time
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from common import lead_paths  # noqa: E402
+
 ENABLED: bool = os.environ.get("ORCBOARD_READONLY") == "1"
-AUDIT_SCRIPT: Path = Path("~/.claude/skills/lead/scripts/audit.py").expanduser()  # copy-ok: 路径名
-ROLES_SCRIPT_DEFAULT: Path = Path("~/.claude/skills/lead/scripts/roles.py").expanduser()  # copy-ok: 路径名
+AUDIT_SCRIPT: Path = lead_paths.audit_script_path(repo_dir=_REPO_ROOT)  # copy-ok: 路径名
+ROLES_SCRIPT_DEFAULT: Path = lead_paths.roles_script_path(repo_dir=_REPO_ROOT)  # copy-ok: 路径名
 
 
-def _get_roles_script() -> Path:
-    env = os.environ.get("ORCBOARD_ROLES_PY")
-    return Path(env).expanduser() if env else ROLES_SCRIPT_DEFAULT
+def _allowed_roots() -> tuple[Path, ...]:
+    return lead_paths.allowed_script_roots(repo_dir=_REPO_ROOT)
+
+
+def _get_audit_scripts() -> tuple[Path, ...]:
+    return _valid_builtin_targets(str(lead_paths.AUDIT_REL), lead_paths.ENV_AUDIT_PY)
+
+
+def _get_roles_scripts() -> tuple[Path, ...]:
+    return _valid_builtin_targets(str(lead_paths.ROLES_REL), lead_paths.ENV_ROLES_PY)
+
+
+def _valid_builtin_targets(relpath: str, env_var: str) -> tuple[Path, ...]:
+    roots = _allowed_roots()
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        validated = lead_paths.validate_script_override(env_val, roots=roots)
+        return (validated,) if validated is not None else ()
+    targets: list[Path] = []
+    for cand in lead_paths.builtin_candidate_paths(lead_paths.SKILL_LEAD, relpath, repo_dir=_REPO_ROOT):
+        validated = lead_paths.validate_script_override(cand, roots=roots)
+        if validated is not None and validated not in targets:
+            targets.append(validated)
+    return tuple(targets)
 
 
 class ReadOnlyRefused(OSError):
@@ -34,6 +61,7 @@ WHITELIST_RULES = [
     ("herdr agent read|list|get", "Read agent outputs, list or get info", "orc/base/_herdr.py, resources.py:1723, :2311, :2558"),
     ("herdr pane list|process-info|read", "查询窗格信息与进程", "resources.py:2370, :2388, watcher.py:228, orc/base/_herdr.py"),  # copy-ok: 命令名
     ("herdr tab get|list", "Inspect tab info or list tabs", "resources.py:2590"),
+    ("hc ls|get|read|machine ls|server status", "Read hc terminal state and outputs", "orc/base/_hc.py"),
     ("git -C <dir> status", "Read working tree status", "watcher.py:584, resources.py:2517, :2686"),
     ("git -C <dir> diff", "Read diff", "watcher.py:587"),
     ("git -C <dir> diff-tree", "Read commit diff tree", "resources.py:2022"),
@@ -76,20 +104,13 @@ def is_allowed(argv: list[str] | tuple[str, ...]) -> bool:
         return is_allowed(argv[idx:])
 
     if prog in ("python", "python3") or Path(str(argv[0])).resolve() == Path(sys.executable).resolve():
+        roots = _allowed_roots()
         if len(argv) == 2:
-            arg1 = Path(str(argv[1])).expanduser()
-            if arg1 == AUDIT_SCRIPT or arg1.resolve() == AUDIT_SCRIPT.resolve():
-                return True
-        elif len(argv) >= 3:
-            arg1 = Path(str(argv[1])).expanduser()
-            roles_script = _get_roles_script()
-            is_roles = (arg1 == roles_script)
-            if not is_roles:
-                try:
-                    is_roles = arg1.resolve() == roles_script.resolve()
-                except OSError:
-                    is_roles = False
-            if is_roles:
+            candidate = lead_paths.validate_script_override(str(argv[1]), roots=roots)
+            return candidate is not None and candidate in _get_audit_scripts()
+        if len(argv) >= 3:
+            candidate = lead_paths.validate_script_override(str(argv[1]), roots=roots)
+            if candidate is not None and candidate in _get_roles_scripts():
                 sub = list(argv[2:])
                 if sub in (["show", "--json"], ["now", "--json"]):
                     return True
@@ -116,6 +137,18 @@ def is_allowed(argv: list[str] | tuple[str, ...]) -> bool:
             return len(argv) >= 3 and argv[2] in ("list", "process-info", "read")
         if sub1 == "tab":
             return len(argv) >= 3 and argv[2] in ("get", "list")
+        return False
+
+    if prog == "hc":
+        if len(argv) < 2:
+            return False
+        sub1 = argv[1]
+        if sub1 in ("ls", "get", "read"):
+            return True
+        if sub1 == "machine":
+            return len(argv) >= 3 and argv[2] == "ls"
+        if sub1 == "server":
+            return len(argv) >= 3 and argv[2] == "status"
         return False
 
     if prog == "git":
@@ -198,6 +231,8 @@ def _command_key(argv: list[str] | tuple[str, ...]) -> str:
         return " ".join(["herdr --machine", *argv[3:5]])
     if prog == "herdr" and len(argv) >= 3:
         return f"herdr {argv[1]} {argv[2]}"
+    if prog == "hc" and len(argv) >= 3 and argv[1] in ("machine", "server"):
+        return f"hc {argv[1]} {argv[2]}"
     if len(argv) >= 2:
         return f"{prog} {argv[1]}"
     return prog

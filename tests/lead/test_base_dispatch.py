@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 
 from tests.support import fake_github as fg
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 
@@ -463,6 +464,124 @@ class ClaudeTrustDialogCase(_DispatchBase):
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(fh.keys(self.herdr, WORKER), ["enter"])
         self.assertEqual(fh.received(self.herdr, WORKER), [BRIEF])
+
+
+class HcDispatchCase(unittest.TestCase):
+    """hc 端派工（#244）：`--new-tab` 一步 launch 带 `orc.managed=1`/`no_parent`、答弹窗、`--resume` 仅记 `orc.session_id`、保 `--pane` 与 `missing HERDR_WORKSPACE_ID`。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="base-hc-dispatch-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.coord = self.project / ".scratch" / "coord"
+        make_roles(self.tmp)
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.add_terminal(
+            self.hc,
+            str(self.project),
+            tid="t1",
+            name="lead-orc",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "orc", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "lead"},
+        )
+        fhc.install_fake_hc(self.hc)
+        self.github = make_github(self.tmp)
+        self.env = {
+            "HC_TERMINAL_ID": "t1",
+            "LEAD_ROLES_DEFAULT_TABLE": str(self.tmp / "roles" / "roles.json"),
+            "LEAD_STATE_DIR": str(self.tmp / "state"),
+            "LEAD_STARTUP_DIALOG_POLL_SECONDS": "0",
+        }
+
+    def dispatch(self, *extra, env=None, path_first=()):
+        return run.lead(
+            "roles.py",
+            *dispatch_args(self.project, self.worktree),
+            *extra,
+            cwd=self.project,
+            env=self.env if env is None else env,
+            path_first=path_first,
+        )
+
+    def test_hc_new_tab_launches_one_step_answers_trust_dialog_and_carries_guard_env(self):
+        (self.coord / "dispatch.json").write_text('{"privacy": "required"}\n', encoding="utf-8")
+        fhc.add_reaction(self.hc, on="run", who=WORKER, then=[{"status": "blocked", "screen": TRUST_DIALOG}])
+        fhc.add_reaction(self.hc, on="keys", who=WORKER, key="enter", then=[{"status": "idle", "screen": EMPTY_INPUT}])
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        done = self.dispatch(path_first=[SHIM])
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        lines = done.out.splitlines()
+        self.assertTrue(any(line.startswith("tab: ") for line in lines), lines)
+        self.assertTrue(any(line.startswith(f"started: name={WORKER} ") for line in lines), lines)
+
+        launches = [rec for rec in fhc.launched(self.hc) if rec.get("name") == WORKER]
+        self.assertEqual(len(launches), 1)
+        rec = launches[0]
+        self.assertTrue(rec["no_parent"])
+        self.assertEqual(rec["labels"].get("orc.managed"), "1")
+        self.assertEqual(rec["labels"].get("orc.kind"), "claude")
+        self.assertEqual(rec["labels"].get("orc.project"), "orc")
+        self.assertEqual(rec["labels"].get("orc.tab_label"), WORKER)
+        self.assertNotIn("orc.session_id", rec["labels"])
+        self.assertNotIn("--session-id", rec["argv"])
+
+        env = fhc.env_of(self.hc, WORKER)
+        self.assertEqual(env.get("LEAD_PRIVACY"), "required")
+        path = env.get("PATH", "").split(os.pathsep)
+        self.assertTrue(path[0] == str(SHIM), "hc 新窗格 PATH 的第一项不是检出里的外壳目录")
+
+        self.assertEqual(fhc.keys(self.hc, WORKER), ["enter"])
+        self.assertEqual(fhc.received(self.hc, WORKER), [BRIEF])
+
+    def test_hc_resume_claude_sets_only_resume_and_records_orc_session_id(self):
+        fhc.add_reaction(self.hc, on="send", who=WORKER, then=[{"status": "working"}])
+
+        done = self.dispatch("--resume", "sess-resume-42")
+
+        self.assertEqual(done.code, 0, done.out + done.err)
+        launches = [rec for rec in fhc.launched(self.hc) if rec.get("name") == WORKER]
+        self.assertEqual(len(launches), 1)
+        argv = launches[0]["argv"]
+        self.assertIn("--resume", argv)
+        self.assertEqual(argv[argv.index("--resume") + 1], "sess-resume-42")
+        self.assertNotIn("--session-id", argv)
+        labels = fhc.labels_of(self.hc, WORKER)
+        self.assertEqual(labels.get("orc.session_id"), "sess-resume-42")
+        self.assertEqual(labels.get("orc.managed"), "1")
+
+    def test_hc_existing_pane_preserves_start_agent_and_missing_workspace_message(self):
+        fhc.add_terminal(self.hc, str(self.worktree), tid="t2", name="shell-t2")
+        existing = run.lead(
+            "roles.py",
+            "dispatch",
+            "implement",
+            "--name",
+            WORKER,
+            "--pane",
+            "t2",
+            "--issue",
+            ISSUE,
+            "--prompt",
+            BRIEF,
+            "--coord-dir",
+            str(self.coord),
+            "--gate-passed",
+            cwd=self.project,
+            env=self.env,
+        )
+        self.assertEqual(existing.code, 4, existing.out + existing.err)
+        self.assertIn("failed: hc does not support start_agent", existing.out)
+
+        no_ws_env = {k: v for k, v in self.env.items() if k != "HC_TERMINAL_ID"}
+        missing = self.dispatch(env=no_ws_env)
+        self.assertEqual(missing.code, 4, missing.out + missing.err)
+        self.assertEqual(missing.out.splitlines()[-1:], ["failed: missing HERDR_WORKSPACE_ID"])
 
 
 if __name__ == "__main__":

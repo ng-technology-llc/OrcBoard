@@ -5,6 +5,7 @@ import http.server
 import importlib.util
 import io
 import json
+import os
 import select
 import shutil
 import socket
@@ -18,7 +19,7 @@ from unittest import mock
 
 import readonly
 from orc.base import terminal
-from tests.support import run
+from tests.support import fake_hc, run
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "tools" / "hooks"
@@ -268,6 +269,144 @@ class DoctorHerdrTest(unittest.TestCase):
         self.assertEqual([r.line() for r in results if r.name.startswith("herdr")],
                          ["warn: herdr — 只读开关开着，没有查 herdr 版本和服务"])
         self.assertEqual([cmd for cmd in commands if cmd[0].endswith("herdr")], [])
+
+    def test_hooks_accept_hc_terminal_id_and_doctor_accepts_hc_only_or_dual(self):
+        self.addCleanup(run.clear_fakes)
+        with tempfile.TemporaryDirectory(prefix="doctor-hc-") as tmp:
+            hc_state = Path(tmp) / "hc-state.json"
+            fake_hc.init_state(hc_state)
+            fake_hc.install_fake_hc(hc_state)
+            terminal._reset_hc_cooldown()
+            real_which = shutil.which
+            with mock.patch.dict(os.environ, run.fake_env()), \
+                 mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "herdr" else real_which(cmd, *a, **kw)):
+                results = doctor.check_herdr(lambda name: "/fake/bin/hc" if name == "hc" else None)
+                self.assertEqual([r.line() for r in results], [
+                    "ok: hc — 0.1.23",
+                    "ok: hc server — hc server status 连上了",
+                ])
+
+                fake_hc.set_down(hc_state, True)
+                results_down = doctor.check_herdr(lambda name: "/fake/bin/hc" if name == "hc" else None)
+                self.assertEqual(results_down[0].line(), "ok: hc — 0.1.23")
+                self.assertEqual((results_down[1].status, results_down[1].name), ("missing", "hc server"))
+
+                with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1b"}):
+                    results_dual_down = doctor.check_herdr(
+                        lambda name: f"/fake/bin/{name}" if name in ("herdr", "hc") else None,
+                        health_fn=lambda: terminal.Health("0.1.23", False, "not_running"),
+                    )
+                    self.assertEqual(results_dual_down[0].line(), "ok: hc — 0.1.23")
+                    self.assertEqual((results_dual_down[1].status, results_dual_down[1].name), ("missing", "hc server"))
+
+                with mock.patch.object(readonly, "ENABLED", True), contextlib.redirect_stdout(io.StringIO()):
+                    results_ro = doctor.check_herdr(lambda name: "/fake/bin/hc" if name == "hc" else None)
+                self.assertEqual([r.line() for r in results_ro], ["warn: hc — 只读开关开着，没有查 hc 版本和服务"])
+
+        for name, flags, stdin in HOOK_CASES:
+            with self.subTest(hook=name):
+                board = _Board()
+                thread = threading.Thread(target=board.serve_forever, daemon=True)
+                thread.start()
+                self.addCleanup(board.server_close)
+                self.addCleanup(board.shutdown)
+                script = HOOKS / name
+                done = run.run(
+                    [sys.executable, "-c", WAIT_FOR_TREE, *flags, str(script)],
+                    cwd=script.parent,
+                    env={"ORCBOARD_URL": f"http://127.0.0.1:{board.server_address[1]}", "HC_TERMINAL_ID": "t1b"},
+                    stdin=stdin,
+                )
+                self.assertEqual((done.code, done.out, done.err), (0, "", ""))
+                self.assertTrue(board.received.wait(WAIT), f"{script.name} 没有发请求")
+                _, header, body = board.requests[-1]
+                self.assertEqual(header or body.get("pane"), "t1b")
+
+
+class DoctorHcSkillGateTest(unittest.TestCase):
+    @staticmethod
+    def _load_doctor():
+        spec = importlib.util.spec_from_file_location(
+            "doctor_hc_skill_under_test",
+            Path(__file__).resolve().parents[1] / "tools" / "doctor.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_hc_base_skips_herdr_skill_gate_while_active_herdr_checks_multi_root(self):
+        doctor = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-hc-skill-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            home.mkdir()
+            repo.mkdir()
+            hc_state = root / "hc-state.json"
+            fake_hc.init_state(hc_state)
+            fake_hc.install_fake_hc(hc_state)
+            self.addCleanup(run.clear_fakes)
+            with mock.patch.object(readonly, "ENABLED", True):
+                hc_results = doctor.check_all(
+                    home=home,
+                    repo=repo,
+                    which_fn=lambda name: "/fake/bin/hc" if name == "hc" else None,
+                    runner=lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    python=sys.executable,
+                    version_info=(3, 12, 0),
+                    quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    http_get=lambda *a, **kw: None,
+                    platform="linux",
+                    env={"HOME": str(home)},
+                )
+            self.assertFalse(any(r.name == "skill herdr" for r in hc_results))
+
+            herdr_missing = doctor.check_skills(home, repo=repo, env={"HOME": str(home)}, herdr_active=True)
+            herdr_row = next(r for r in herdr_missing if r.name == "skill herdr")
+            self.assertEqual(herdr_row.status, "warn")
+
+            codex_herdr = home / ".codex" / "skills" / "herdr" / "SKILL.md"
+            codex_herdr.parent.mkdir(parents=True)
+            codex_herdr.write_text("# herdr\n", encoding="utf-8")
+            herdr_present = doctor.check_skills(home, repo=repo, env={"HOME": str(home)}, herdr_active=True)
+            self.assertEqual(next(r for r in herdr_present if r.name == "skill herdr").detail, str(codex_herdr))
+
+    def test_check_all_checks_herdr_skill_when_legacy_herdr_active(self):
+        doctor = self._load_doctor()
+        with tempfile.TemporaryDirectory(prefix="doctor-legacy-herdr-skill-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            home.mkdir()
+            repo.mkdir()
+
+            def run_check_all():
+                return doctor.check_all(
+                    home=home,
+                    repo=repo,
+                    which_fn=lambda name: "/fake/bin/herdr" if name == "herdr" else None,
+                    runner=lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    python=sys.executable,
+                    version_info=(3, 12, 0),
+                    quiet_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""),
+                    http_get=lambda *a, **kw: None,
+                    platform="linux",
+                    env={"HOME": str(home)},
+                )
+
+            with mock.patch.object(readonly, "ENABLED", True):
+                missing_results = run_check_all()
+                herdr_warn = next((r for r in missing_results if r.name == "skill herdr"), None)
+                self.assertIsNotNone(herdr_warn)
+                self.assertEqual(herdr_warn.status, "warn")
+
+                codex_herdr = home / ".codex" / "skills" / "herdr" / "SKILL.md"
+                codex_herdr.parent.mkdir(parents=True)
+                codex_herdr.write_text("# herdr\n", encoding="utf-8")
+                present_results = run_check_all()
+                herdr_ok = next((r for r in present_results if r.name == "skill herdr"), None)
+                self.assertIsNotNone(herdr_ok)
+                self.assertEqual((herdr_ok.status, herdr_ok.detail), ("ok", str(codex_herdr)))
 
 
 if __name__ == "__main__":

@@ -39,9 +39,10 @@ REASON = ("lead mode: the lead changes no code, tests or docs itself. "
           "Dispatch a worker for this change. The lead may write only under "
           ".claude/coord/, .scratch/, .git/info/exclude, and Claude Code's "
           "project memory and session scratchpad directories.")
+_RERUN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rerun.py")
 RERUN_REASON = ("lead mode: CI runs are rerun by hand only through rerun.py, which "
                 "checks the commit's rerun limit and records the rerun in ci-reruns.json. "
-                "Use `python3 ~/.claude/skills/lead/scripts/rerun.py <run-id>` instead "
+                f"Use `python3 {_RERUN_SCRIPT} <run-id>` instead "
                 "of `gh run rerun` or the rerun endpoints of `gh api`.")
 RERUN_API = re.compile(r"/actions/(?:runs/[^/?\s]+/(?:rerun|rerun-failed-jobs)|jobs/[^/?\s]+/rerun)(?:\?|$)")
 # Fallback for a command that cannot be tokenized: the same calls, found in the raw text.

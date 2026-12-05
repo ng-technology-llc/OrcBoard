@@ -9,7 +9,9 @@ USER_LIMIT = 1500
 AGENT_LIMIT = 600
 REPLY_LIMIT = 8000  # the last reply is kept longer, for reading on the page
 CHAT_BUFFER = 40
-SPAWN = re.compile(r"herdr agent start ([a-z][a-z0-9_-]{0,31})")
+SPAWN = re.compile(
+    r"(?:herdr agent start |started:\s+name=|hc run\b[^\n]*?[ \t]--name(?:=|[ \t]+))([a-z][a-z0-9_-]{0,31})\b(?![a-z0-9_-])"
+)
 USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
 PASTED = re.compile(r"</?pasted_content[^>]*>")
 PANE_PROMPT = re.compile(r"^\s*[❯>][ \t]*")

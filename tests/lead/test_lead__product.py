@@ -251,5 +251,118 @@ class ProductLocateTest(unittest.TestCase):
         self.assertEqual(payload["count"], 1, shown(done))
 
 
+class MultiRootHelperTest(unittest.TestCase):
+    def test_resolve_external_priority_and_detached_fallback(self):
+        import subprocess
+        from unittest import mock
+
+        repo_root = Path(__file__).resolve().parents[2]
+        scripts_dir = str(repo_root / "skills" / "lead" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import _product
+
+        with tempfile.TemporaryDirectory(prefix="lead-prod-multi-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            env_pool = root / "env-pool.py"
+            env_pool.write_text("# env\n", encoding="utf-8")
+            cfg_pool = root / "cfg-pool.py"
+            cfg_pool.write_text("# cfg\n", encoding="utf-8")
+            agents_pool = home / ".agents" / "skills" / "account-pool" / "scripts" / "pool.py"
+            agents_pool.parent.mkdir(parents=True)
+            agents_pool.write_text("# agents\n", encoding="utf-8")
+            cfg_file = home / ".config" / "orcboard" / "skills.json"
+            cfg_file.parent.mkdir(parents=True)
+            cfg_file.write_text(json.dumps({"account-pool": str(cfg_pool)}), encoding="utf-8")
+
+            r_env = _product.find_pool_script_resolution(home=home, env={"LEAD_POOL_SCRIPT": str(env_pool)})
+            self.assertEqual((r_env.source, r_env.path), ("env", env_pool))
+            r_cfg = _product.find_pool_script_resolution(home=home, env={})
+            self.assertEqual((r_cfg.source, r_cfg.path), ("config", cfg_pool))
+            cfg_file.unlink()
+            r_agents = _product.find_pool_script_resolution(home=home, env={})
+            self.assertEqual((r_agents.source, r_agents.path), ("installed", agents_pool))
+
+            detached = home / ".codex" / "skills" / "lead"
+            (detached / "scripts").mkdir(parents=True)
+            shutil.copy2(repo_root / "skills" / "lead" / "scripts" / "_product.py", detached / "scripts" / "_product.py")
+            codex_catchup = home / ".codex" / "skills" / "catch-up" / "scripts" / "catchup.py"
+            codex_catchup.parent.mkdir(parents=True)
+            codex_catchup.write_text("# catchup\n", encoding="utf-8")
+
+            stub_pkg = root / "stub_pkg"
+            (stub_pkg / "orc").mkdir(parents=True)
+            (stub_pkg / "orc" / "__init__.py").write_text("", encoding="utf-8")
+
+            probe = (
+                "import json, sys; from pathlib import Path; "
+                f"sys.path.insert(0, {str(stub_pkg)!r}); "
+                f"sys.path.insert(0, {str(detached / 'scripts')!r}); "
+                "import _product; "
+                f"home = Path({str(home)!r}); "
+                f"env_p = Path({str(env_pool)!r}); "
+                f"cfg_p = Path({str(cfg_pool)!r}); "
+                "cfg_f = home / '.config' / 'orcboard' / 'skills.json'; "
+                "r0 = _product.resolve_external_skill('account-pool', 'scripts/pool.py', env_var='LEAD_POOL_SCRIPT', home=home, env={'LEAD_POOL_SCRIPT': str(env_p)}); "
+                "cfg_f.parent.mkdir(parents=True, exist_ok=True); cfg_f.write_text(json.dumps({'account-pool': str(cfg_p)})); "
+                "r_cfg = _product.resolve_external_skill('account-pool', 'scripts/pool.py', home=home, env={}); "
+                "cfg_f.unlink(); "
+                "r1 = _product.resolve_external_skill('account-pool', 'scripts/pool.py', home=home, env={}); "
+                "r2 = _product.resolve_builtin_skill('catch-up', 'scripts/catchup.py', repo_dir=None, home=home, env={}); "
+                "r3 = _product.resolve_external_skill('vault-project-secrets', 'scripts/vault_project_secrets.py', home=home, env={}); "
+                "arg = _product.expand_skill_arg('~/.claude/skills/catch-up/scripts/catchup.py', repo_dir=None, home=home, env={}); "
+                "print(json.dumps({'env': str(r0.path), 'cfg': str(r_cfg.path), 'pool': str(r1.path), 'catchup': str(r2.path), 'arg': arg, 'missing_found': r3.found, 'cands': len(r3.candidates)}))"
+            )
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": str(home), "ORCBOARD_HOME": str(root / "no-checkout")},
+                clear=False,
+            ):
+                out = subprocess.check_output([sys.executable, "-I", "-c", probe], text=True)
+            data = json.loads(out)
+            self.assertEqual(data["env"], str(env_pool))
+            self.assertEqual(data["cfg"], str(cfg_pool))
+            self.assertEqual(data["pool"], str(agents_pool))
+            self.assertEqual(data["catchup"], str(codex_catchup))
+            self.assertEqual(data["arg"], str(codex_catchup))
+            self.assertFalse(data["missing_found"])
+            self.assertEqual(data["cands"], 3)
+
+    def test_expand_skill_arg_prefers_running_lead_skill_dir_over_checkout(self):
+        from unittest import mock
+
+        repo_root = Path(__file__).resolve().parents[2]
+        scripts_dir = str(repo_root / "skills" / "lead" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import _product
+
+        with tempfile.TemporaryDirectory(prefix="lead-prod-skilldir-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            delivered_lead = home / ".codex" / "skills" / "lead"
+            (delivered_lead / "scripts").mkdir(parents=True)
+            (delivered_lead / "SKILL.md").write_text("# lead\n", encoding="utf-8")
+            codex_catchup = home / ".codex" / "skills" / "catch-up" / "scripts" / "catchup.py"
+            codex_catchup.parent.mkdir(parents=True)
+            codex_catchup.write_text("# catchup\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"HOME": str(home), "ORCBOARD_HOME": str(repo_root)}, clear=False):
+                self.assertEqual(
+                    _product.expand_skill_arg("~/.claude/skills/lead", skill_dir=delivered_lead, home=home),
+                    str(delivered_lead),
+                )
+                self.assertEqual(
+                    _product.expand_skill_arg(
+                        "~/.claude/skills/catch-up/scripts/catchup.py",
+                        skill_dir=delivered_lead,
+                        home=home,
+                    ),
+                    str(repo_root / "skills" / "catch-up" / "scripts" / "catchup.py"),
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

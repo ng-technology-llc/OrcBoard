@@ -44,7 +44,7 @@ ROOT_MODULE_MAPPING = {
 }
 
 DOMAIN_FORBIDDEN_IMPORTS = {"subprocess", "socket", "urllib", "sqlite3"}
-START_PROGRAMS = ("herdr", "gh")
+START_PROGRAMS = ("herdr", "hc", "gh")
 RUN_BASELINE_TARGETS = {f" -> run {prog}": prog for prog in START_PROGRAMS}
 ORC_BASE_TIER = 1
 ORC_ENTRY_TIER = 6
@@ -386,7 +386,7 @@ def _summary_line(entry_count: int, file_count: int) -> str:
 def _starts_summary_line(outside_totals: dict[str, int]) -> str:
     return (
         f"check_layers: starts outside the base: "
-        f"herdr {outside_totals['herdr']}, gh {outside_totals['gh']}"
+        f"herdr {outside_totals['herdr']}, hc {outside_totals['hc']}, gh {outside_totals['gh']}"
     )
 
 
@@ -462,7 +462,7 @@ def find_program_starts(tree: ast.AST) -> dict[str, list[int]]:
 
 
 def _is_program_start_allowed(rel_path: str, prog: str) -> bool:
-    if prog == "herdr":
+    if prog in ("herdr", "hc"):
         return _orc_layer(rel_path) == ("orc.base", ORC_BASE_TIER) and rel_path != "orc/__init__.py"
     if prog == "gh":
         return rel_path == "orc/base/github.py"

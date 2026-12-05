@@ -23,7 +23,7 @@
       "properties": {
         "panes": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9]+:[A-Za-z0-9]+(,[A-Za-z0-9]+:[A-Za-z0-9]+)*$",
+          "pattern": "^(?:[A-Za-z0-9]+:[A-Za-z0-9]+|t[a-z]*[0-9][0-9a-z]*)(?:,(?:[A-Za-z0-9]+:[A-Za-z0-9]+|t[a-z]*[0-9][0-9a-z]*))*$",
           "description": "逗号分隔的窗格标识符列表，每项形如 workspace:pane"
         },
         "q": {

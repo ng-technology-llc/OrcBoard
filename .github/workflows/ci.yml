@@ -103,9 +103,28 @@ jobs:
           echo "::notice title=ci-tested-tree::tree $(git rev-parse 'HEAD^{tree}') mode $mode"
       # 后台 Python 的 ruff 检查（tools/check.sh 里的 tools/check_ruff.py，#1415）要这个版本；
       # 版本号以 tools/check_ruff.py 的 RUFF_VERSION 为准，两处要一起改。
+      - name: Cache the pinned ruff
+        id: ruff-cache
+        if: ${{ github.event.inputs.report_run == '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/orcboard/ruff/0.17.6
+          key: ruff-${{ runner.os }}-${{ runner.arch }}-0.17.6
       - name: Install the pinned ruff
         if: ${{ github.event.inputs.report_run == '' }}
-        run: python3 -m pip install "ruff==0.17.6"
+        run: |
+          set -e
+          ruff_dir="$HOME/.cache/orcboard/ruff/0.17.6"
+          ruff_bin="$ruff_dir/bin/ruff"
+          if [ "${{ steps.ruff-cache.outputs.cache-hit }}" = "true" ] && [ -x "$ruff_bin" ] && [ "$("$ruff_bin" --version 2>/dev/null || true)" = "ruff 0.17.6" ]; then
+            echo "ruff 0.17.6 cache hit; skipping install."
+          else
+            rm -rf "$ruff_dir"
+            python3 -m pip install --no-deps --target "$ruff_dir" "ruff==0.17.6"
+          fi
+          [ -x "$ruff_bin" ]
+          echo "RUFF=$ruff_bin" >> "$GITHUB_ENV"
+          echo "$ruff_dir/bin" >> "$GITHUB_PATH"
       # 托管镜像不带 lsof，tests/test_cleanup_sandbox.py 要求有（#2767）。
       - name: Install lsof when it is missing
         if: ${{ github.event.inputs.report_run == '' }}
@@ -300,10 +319,11 @@ jobs:
           fi
           # 和 tools/check.sh 一样把 HOME 与状态目录指到临时目录，不碰真的 ~。
           TEST_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/lead-slow.XXXXXX")
+          trap 'rm -rf "$TEST_HOME"' EXIT
           env HOME="$TEST_HOME" \
             ORCBOARD_TEST_HOME="$TEST_HOME" \
             ORCBOARD_STATE="$TEST_HOME/.local/state/orcboard/state.json" \
-            python3 -m unittest discover -s tests/lead -t . -q
+            python3 tools/run_py_shards.py discover -s tests/lead -t . -q
 
   # 闲置上限检查（#2702、#2703）：后台一项真起一份看板在夹具世界热身后空转 180 秒，量状态目录写盘、board.db-wal 提交与子进程个数；
   # 页面一项另起一份，真页面停在首页，量可见 180 秒和切到后台 120 秒里的请求数。
