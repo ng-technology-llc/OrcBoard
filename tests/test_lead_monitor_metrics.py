@@ -395,6 +395,61 @@ class LeadMetricsCollectorTest(unittest.TestCase):
         self.assertTrue(sym_state["pause_merge"])
         self.assertIsNotNone(sym_state["error"])
 
+    def test_dispatch_paused_unreadable_redacts_local_path(self):
+        coord = self.tmp / "secret-coord-dir"
+        coord.mkdir()
+        pause_file = coord / "dispatch-paused.json"
+        pause_file.write_text(json.dumps({"paused": False}), encoding="utf-8")
+        if os.geteuid() != 0:
+            pause_file.chmod(0o000)
+            self.addCleanup(lambda: pause_file.exists() and pause_file.chmod(0o644))
+            state = lead_metrics.read_dispatch_paused(coord)
+            expected_exc = "PermissionError"
+        else:
+            with mock.patch.object(
+                Path,
+                "read_text",
+                side_effect=PermissionError(13, "Permission denied", str(pause_file)),
+            ):
+                state = lead_metrics.read_dispatch_paused(coord)
+            expected_exc = "PermissionError"
+
+        self.assertTrue(state["paused"])
+        self.assertTrue(state["pause_merge"])
+        self.assertEqual(state["error"], expected_exc)
+        self.assertIn(expected_exc, state["reason"])
+        self.assertIn("dispatch-paused.json", state["reason"])
+        self.assertNotIn(str(coord), state["reason"])
+        self.assertNotIn(str(coord), state["error"])
+        self.assertNotIn(str(self.tmp), state["reason"])
+        self.assertNotIn(str(self.tmp), state["error"])
+
+        evaluated = lead_monitor.evaluate(
+            {"project": "orc", "dispatch_paused": state},
+            now=1_764_600_000.0,
+        )
+        self.assertTrue(evaluated["dispatch_paused"])
+        self.assertTrue(evaluated["merge_paused"])
+        self.assertEqual(evaluated["pause_reason"], state["reason"])
+        self.assertNotIn(str(coord), evaluated["pause_reason"])
+        self.assertIn(expected_exc, evaluated["pause_reason"])
+
+        if os.geteuid() != 0:
+            pause_file.chmod(0o644)
+        for writer, exc_name in (
+            (lambda p: p.write_bytes(b"\xff\xfe\x00"), "UnicodeDecodeError"),
+            (lambda p: p.write_text("{bad json", encoding="utf-8"), "JSONDecodeError"),
+        ):
+            writer(pause_file)
+            bad_state = lead_metrics.read_dispatch_paused(coord)
+            self.assertTrue(bad_state["paused"])
+            self.assertTrue(bad_state["pause_merge"])
+            self.assertEqual(bad_state["error"], exc_name)
+            self.assertIn(exc_name, bad_state["reason"])
+            self.assertIn("dispatch-paused.json", bad_state["reason"])
+            self.assertNotIn(str(coord), bad_state["reason"])
+            self.assertNotIn(str(coord), bad_state["error"])
+
 
 class LeadMonitorStoreTest(unittest.TestCase):
     def setUp(self):

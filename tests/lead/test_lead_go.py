@@ -10,9 +10,12 @@
 """
 
 import json
+import os
 import shutil
 import sys
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from tests.lead.test_lead_roles import (
     HIGH_RISK_LINE,
@@ -28,6 +31,9 @@ from tests.support import fake_hc
 from tests.support.run import run
 
 LEAD = ROOT / "skills" / "lead"
+if str(LEAD / "scripts") not in sys.path:
+    sys.path.insert(0, str(LEAD / "scripts"))
+import go  # noqa: E402
 
 # 三张单各占一档风险；正文照工单的写法，开头几行是来源、风险、目标分支。
 NORMAL_ISSUE = 46
@@ -267,6 +273,38 @@ class GoDispatchPausedBrakeTest(WorldCase):
         self.assertEqual(code, 0, text)
         self.assertTrue((world.worktrees / f"orc-x{NORMAL_ISSUE}").is_dir())
         self.assertTrue(world.started())
+
+    def test_read_dispatch_paused_unreadable_redacts_coord_dir(self):
+        world = GoWorld(self, real_roles=False)
+        pause_file = world.coord / "dispatch-paused.json"
+        world.write(pause_file, json.dumps({"paused": False}))
+        if os.geteuid() != 0:
+            pause_file.chmod(0o000)
+            self.addCleanup(lambda: pause_file.exists() and pause_file.chmod(0o644))
+            state = go.read_dispatch_paused(world.coord)
+        else:
+            with mock.patch.object(
+                Path,
+                "read_text",
+                side_effect=PermissionError(13, "Permission denied", str(pause_file)),
+            ):
+                state = go.read_dispatch_paused(world.coord)
+        self.assertTrue(state["paused"])
+        self.assertTrue(state["pause_merge"])
+        self.assertEqual(state["error"], "PermissionError")
+        self.assertIn("PermissionError", state["reason"])
+        self.assertIn("dispatch-paused.json", state["reason"])
+        self.assertNotIn(str(world.coord), state["reason"])
+        self.assertNotIn(str(world.coord), state["error"])
+        self.assertNotIn(str(world.tmp), state["reason"])
+        self.assertNotIn(str(world.tmp), state["error"])
+
+        if os.geteuid() != 0:
+            code, text = world.start(NORMAL_ISSUE)
+            self.assertEqual(code, 4, text)
+            self.assertIn("dispatch_paused", text)
+            self.assertIn("PermissionError", text)
+            self.assertNotIn(str(world.coord), text)
 
 
 if __name__ == "__main__":

@@ -70,6 +70,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import _product  # noqa: E402
+from common.dispatch_pause import read_dispatch_paused  # noqa: E402
 from orc.base import github  # noqa: E402
 
 SKILL_DIR = SCRIPT_DIR.parent
@@ -88,7 +89,6 @@ TERMINAL_STEPS = ("merged", "woken")
 NO_RELAY_TIMEOUT = 300.0
 GATE_FORWARD_PREFIXES = ("startable:", "review-needed:", "wait:", "missing:")
 DECISIONS_FILE = "decisions.md"
-DISPATCH_PAUSED_FILE = "dispatch-paused.json"
 
 
 def default_coord_dir() -> Path:
@@ -329,81 +329,6 @@ def link_request(request_id: str, issue: int, coord_dir: Path) -> None:
         return
     if output_says_unplanned(request_id, result.stdout, result.stderr):
         print(f"request-still-unplanned: {request_id}")
-
-
-def read_dispatch_paused(coord_dir: Path) -> dict[str, Any]:
-    """Read <coord-dir>/dispatch-paused.json; malformed or unreadable files fail closed."""
-    path = Path(coord_dir) / DISPATCH_PAUSED_FILE
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        if path.is_symlink():
-            return {
-                "paused": True,
-                "pause_merge": True,
-                "reason": "dispatch-paused.json broken symlink",
-                "paused_at": "",
-                "by": "",
-                "error": "broken symlink",
-            }
-        return {
-            "paused": False,
-            "pause_merge": False,
-            "reason": "",
-            "paused_at": "",
-            "by": "",
-            "error": None,
-        }
-    except (OSError, UnicodeDecodeError) as exc:
-        return {
-            "paused": True,
-            "pause_merge": True,
-            "reason": f"dispatch-paused.json unreadable: {exc}",
-            "paused_at": "",
-            "by": "",
-            "error": str(exc),
-        }
-
-    try:
-        data = json.loads(raw_text)
-    except ValueError as exc:
-        return {
-            "paused": True,
-            "pause_merge": True,
-            "reason": f"dispatch-paused.json malformed: {exc}",
-            "paused_at": "",
-            "by": "",
-            "error": str(exc),
-        }
-    if not isinstance(data, dict):
-        return {
-            "paused": True,
-            "pause_merge": True,
-            "reason": "dispatch-paused.json must be a JSON object",
-            "paused_at": "",
-            "by": "",
-            "error": "not an object",
-        }
-
-    paused = data.get("paused", False)
-    pause_merge = data.get("pause_merge", False)
-    if not isinstance(paused, bool) or not isinstance(pause_merge, bool):
-        return {
-            "paused": True,
-            "pause_merge": True,
-            "reason": "dispatch-paused.json paused flags must be booleans",
-            "paused_at": "",
-            "by": "",
-            "error": "invalid boolean",
-        }
-    return {
-        "paused": paused,
-        "pause_merge": pause_merge,
-        "reason": str(data.get("reason") or "").strip(),
-        "paused_at": str(data.get("paused_at") or "").strip(),
-        "by": str(data.get("by") or "").strip(),
-        "error": None,
-    }
 
 
 def command_start(
