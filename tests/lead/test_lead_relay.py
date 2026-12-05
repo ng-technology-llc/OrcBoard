@@ -315,5 +315,105 @@ class FailCategoryParseTest(unittest.TestCase):
                 self.assertEqual(relay.parse_review_fail_categories(body), expected)
 
 
+class CheckOutcomeTest(unittest.TestCase):
+    """#205：conclusion 非空时只按 conclusion 判，不再因 status 仍写着在跑而返回 pending。"""
+
+    def setUp(self):
+        self.runner = relay.Relay.__new__(relay.Relay)
+
+    def test_01_in_progress_with_success_conclusion_passes(self):
+        cases = (
+            ("大写", {"name": "test", "status": "IN_PROGRESS", "conclusion": "SUCCESS"}),
+            ("小写", {"name": "test", "status": "in_progress", "conclusion": "success"}),
+        )
+        for label, check in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), ("passed", "test"))
+
+    def test_02_in_progress_with_empty_conclusion_is_pending(self):
+        cases = (
+            ("空串", {"name": "test", "status": "IN_PROGRESS", "conclusion": ""}, ("pending", "test:IN_PROGRESS")),
+            ("None", {"name": "test", "status": "IN_PROGRESS", "conclusion": None}, ("pending", "test:IN_PROGRESS")),
+            ("缺字段", {"name": "test", "status": "IN_PROGRESS"}, ("pending", "test:IN_PROGRESS")),
+            ("空白串", {"name": "test", "status": "QUEUED", "conclusion": "   "}, ("pending", "test:QUEUED")),
+        )
+        for label, check, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), expected)
+
+    def test_03_in_progress_with_failure_conclusion_fails(self):
+        cases = (
+            ("FAILURE", {"name": "test", "status": "IN_PROGRESS", "conclusion": "FAILURE"}, ("failed", "test:FAILURE")),
+            ("CANCELLED", {"name": "test", "status": "QUEUED", "conclusion": "CANCELLED"}, ("failed", "test:CANCELLED")),
+            ("TIMED_OUT", {"name": "test", "status": "IN_PROGRESS", "conclusion": "TIMED_OUT"}, ("failed", "test:TIMED_OUT")),
+        )
+        for label, check, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), expected)
+
+    def test_04_skipped_conclusion_rules(self):
+        check = {"name": "lead-slow", "status": "COMPLETED", "conclusion": "SKIPPED"}
+        cases = (
+            ("required_checks 为 None", None, None, ("passed", "lead-slow")),
+            ("required_checks 为空列表", [], [], ("passed", "lead-slow")),
+            ("在必需里且不在可跳过里", ["lead-slow"], [], ("failed", "lead-slow:SKIPPED")),
+            ("配置了必需项且可跳过为 None", ["test"], None, ("failed", "lead-slow:SKIPPED")),
+            ("在可跳过里", ["test"], ["lead-slow"], ("passed", "lead-slow")),
+        )
+        for label, req, skip, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(
+                    self.runner._check_outcome(check, required_checks=req, skippable_checks=skip),
+                    expected,
+                )
+
+    def test_05_legacy_state_only(self):
+        cases = (
+            ("PENDING", {"context": "ci/legacy", "state": "PENDING"}, ("pending", "ci/legacy:PENDING")),
+            ("SUCCESS", {"context": "ci/legacy", "state": "SUCCESS"}, ("passed", "ci/legacy")),
+            ("ERROR", {"context": "ci/legacy", "state": "ERROR"}, ("failed", "ci/legacy:ERROR")),
+            ("失败 state 优先于在跑 status", {"context": "ci/legacy", "status": "IN_PROGRESS", "state": "ERROR"}, ("failed", "ci/legacy:ERROR")),
+        )
+        for label, check, expected in cases:
+            with self.subTest(情形=label):
+                self.assertEqual(self.runner._check_outcome(check), expected)
+
+    def test_06_non_dict_input_fails(self):
+        for bad in (None, "not-a-dict", 42, ["check"]):
+            with self.subTest(输入=bad):
+                self.assertEqual(self.runner._check_outcome(bad), ("failed", "unreadable"))
+
+    def test_07_non_empty_conclusions_ignore_status_and_empty_completed_fails(self):
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "IN_PROGRESS", "conclusion": "NEUTRAL"}),
+            ("passed", "test"),
+        )
+        skipped_in_progress = {"name": "lead-slow", "status": "IN_PROGRESS", "conclusion": "SKIPPED"}
+        self.assertEqual(
+            self.runner._check_outcome(skipped_in_progress, required_checks=[]),
+            ("passed", "lead-slow"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome(skipped_in_progress, required_checks=["lead-slow"], skippable_checks=[]),
+            ("failed", "lead-slow:SKIPPED"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "IN_PROGRESS", "conclusion": "UNKNOWN_NEW"}),
+            ("failed", "test:UNKNOWN_NEW"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "COMPLETED", "conclusion": "UNKNOWN_NEW"}),
+            ("failed", "test:UNKNOWN_NEW"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({"name": "test", "status": "COMPLETED", "conclusion": ""}),
+            ("failed", "test:COMPLETED"),
+        )
+        self.assertEqual(
+            self.runner._check_outcome({}),
+            ("failed", "check:unknown"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
