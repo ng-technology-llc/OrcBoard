@@ -2,13 +2,14 @@
 """逐字显示钩子：Claude Code 的 MessageDisplay 同步钩子（#2591 / #2589）。
 
 MessageDisplay 是同步钩子：终端等钩子返回才显示这一批字，async 对它不起作用。
-父进程只读完标准输入（最多 4 MiB，超出的丢掉不发）、校验 HERDR_PANE_ID 非空后立即
-os.fork() 并 os._exit(0)，且不 import json、http.client。
+父进程只读完标准输入（最多 4 MiB，超出的丢掉不发）后立即 os.fork() 并 os._exit(0)，
+且不 import json、http.client 与 orc.base.terminal。
 
-子进程 os.setsid()，把 0、1、2 号描述符换成 /dev/null，解析 JSON 后只转发规定的 9 个键，
+子进程 os.setsid()，把 0、1、2 号描述符换成 /dev/null，经底座 terminal.current_ref() 读当前
+窗格（读不到就结束，不连网络），解析 JSON 后只转发规定的 9 个键，
 携带 Content-Type: application/json 与 X-Herdr-Pane（不带 Origin）POST 到 /api/hook/event；
 看板地址在运行时读取（ORCBOARD_URL，没有就 http://127.0.0.1:${ORCBOARD_PORT:-7788}）；
-整个请求 1 秒超时，任何出错都静默退出 0，绝不往标准输出或标准错误写字。只用标准库。
+整个请求 1 秒超时，任何出错都静默退出 0，绝不往标准输出或标准错误写字。只依赖标准库和仓库里的底座。
 """
 
 import os
@@ -46,6 +47,16 @@ def _detach_stdio():
     finally:
         if fd > 2:
             os.close(fd)
+
+
+def _current_pane():
+    """经底座读当前窗格。只在 fork 出的子进程里调用：导入底座太慢，不能放进父进程。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from orc.base import terminal
+
+    return (terminal.current_ref() or "").strip()
 
 
 def _board_base_url():
@@ -100,8 +111,11 @@ def _post_event(base, pane, payload):
         conn.close()
 
 
-def _deliver_in_child(pane, raw_bytes):
+def _deliver_in_child(raw_bytes):
     _detach_stdio()
+    pane = _current_pane()
+    if not pane:
+        return
     import json
 
     raw = raw_bytes.decode("utf-8")
@@ -121,9 +135,6 @@ def main():
         raw_bytes = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
         if not raw_bytes or len(raw_bytes) > MAX_STDIN_BYTES or not raw_bytes.strip():
             os._exit(0)
-        pane = os.environ.get("HERDR_PANE_ID", "").strip()
-        if not pane:
-            os._exit(0)
         try:
             pid = os.fork()
         except OSError:
@@ -134,7 +145,7 @@ def main():
         os._exit(0)
 
     try:
-        _deliver_in_child(pane, raw_bytes)
+        _deliver_in_child(raw_bytes)
     except BaseException:
         pass
     finally:

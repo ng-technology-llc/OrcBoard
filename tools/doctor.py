@@ -155,27 +155,40 @@ def check_python(version_info):
     return missing("python", f"{version} 太旧，需要 3.11 以上（用到 tomllib）；装 3.11 后重开终端")
 
 
-def check_herdr(which_fn, runner, platform="darwin"):
-    """herdr present, new enough, and its server reachable."""
+def _terminal():
+    """Import orc.base.terminal on demand so standalone copies without orc/ can still run other checks."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from orc.base import terminal
+    return terminal
+
+
+def check_herdr(which_fn, runner=None, platform="darwin", *, health_fn=None):
+    """herdr present, new enough, and its server reachable. `runner` is unused: the base runs herdr."""
     path = which_fn("herdr")
     if not path:
         return [missing("herdr", HERDR_HINT[platform])]
-    out = _call(runner, [path, "--version"])
-    if out is None:
-        return [missing("herdr", f"{path} --version 跑不起来；重装 herdr 0.9.5 以上")]
-    if out.returncode != 0:
-        return [missing("herdr", f"{path} --version 退出码 {out.returncode}；重装 herdr 0.9.5 以上")]
-    version = _version(_text(out))
+    try:
+        terminal = _terminal()
+    except ImportError:
+        return [missing("herdr", "底座导入失败，无法检查 herdr")]
+    health = (terminal.health if health_fn is None else health_fn)()
+    version = _version(health.version)
     if version is None:
-        return [missing("herdr", f"读不出版本（{path} --version 没有 x.y.z）；需要 0.9.5 以上")]
+        if health.detail == "readonly":
+            return [warn("herdr", "只读开关开着，没有查 herdr 版本和服务")]
+        reason = f"{path} --version：{health.detail}" if health.detail else f"{path} --version 没有 x.y.z"
+        return [missing("herdr", f"读不出版本（{reason}）；需要 0.9.5 以上，跑不起来就重装")]
     if version < MIN_HERDR:
         return [missing("herdr", f"{_join(version)} 太旧，需要 0.9.5 以上；运行 herdr update")]
-    status = _call(runner, [path, "status"])
-    if status is None or status.returncode != 0:
-        code = "跑不起来" if status is None else f"退出码 {status.returncode}"
-        return [ok("herdr", _join(version)),
-                missing("herdr server", f"herdr status {code}，连不上服务；先启动 Herdr（docs/setup.md 第 1 步）")]
-    return [ok("herdr", _join(version)), ok("herdr server", "herdr status 连上了")]
+    found = ok("herdr", _join(version))
+    if health.server_ok:
+        return [found, ok("herdr server", "herdr status 连上了")]
+    if health.detail == "readonly":
+        return [found, warn("herdr server", "只读开关开着，没有查 herdr 服务")]
+    return [found, missing("herdr server",
+                           f"herdr status 失败（{health.detail or '连不上'}），连不上服务；先启动 Herdr（docs/setup.md 第 1 步）")]
 
 
 def check_commands(which_fn, platform="darwin"):
@@ -674,7 +687,7 @@ def check_all(*, home, repo, which_fn, runner, python, version_info, quiet_runne
               platform=None):
     platform = platform or PLATFORM
     results = [check_python(version_info)]
-    results += check_herdr(which_fn, runner, platform)
+    results += check_herdr(which_fn, platform=platform)
     results += check_commands(which_fn, platform)
     results += check_gh_auth(which_fn)
     results += check_link(home, repo, runner)

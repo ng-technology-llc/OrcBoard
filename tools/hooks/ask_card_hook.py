@@ -6,7 +6,7 @@
 其余一切情况（出错、看板不在、不是领队窗格、终端先答……）都是「退出 0、不输出」，
 把提问还给终端。接口约定见 docs/contract/hook-ask.md。
 
-只用标准库。底线：除了看板明确给的答案或 decline，任何路径都不往 stdout 写一个字。
+只依赖标准库和仓库里的底座。底线：除了看板明确给的答案或 decline，任何路径都不往 stdout 写一个字。
 """
 
 import http.client
@@ -18,6 +18,7 @@ import time
 import urllib.parse
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 ASK_TOOL = "AskUserQuestion"
 DEFAULT_PORT = "7788"
@@ -29,6 +30,16 @@ CLOSE_ATTEMPTS = 5
 CANCEL_CLOSE_ATTEMPTS = 2  # Claude Code may not wait long after it cancelled the hook
 CANCEL_SIGNALS = ("SIGTERM", "SIGINT", "SIGHUP")
 MAX_RESPONSE_BYTES = 1 << 20
+
+
+def current_pane():
+    """经底座读当前窗格。脚本按路径启动（可带 -I），仓库根目录要自己放进 sys.path。"""
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from orc.base import terminal
+
+    return (terminal.current_ref() or "").strip()
 
 
 class Stop(Exception):
@@ -228,7 +239,7 @@ def run():
         return
     if not isinstance(event, dict) or event.get("tool_name") != ASK_TOOL:
         return
-    pane = os.environ.get("HERDR_PANE_ID", "")
+    pane = current_pane()
     if not pane:
         return
     tool_input = event.get("tool_input")

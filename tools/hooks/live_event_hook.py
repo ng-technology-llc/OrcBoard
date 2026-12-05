@@ -6,7 +6,7 @@ PostToolUseFailure、Stop、StopFailure）。从标准输入读事件，只转�
 X-Herdr-Pane 与 X-Hook-Sent-At 发往 POST /api/hook/event。
 
 底线：请求 0.5 秒超时；绝不往标准输出或标准错误写任何内容（async 钩子输出会被塞回会话）；
-缺少 HERDR_PANE_ID 时不发请求；任何出错都静默退出 0。只用标准库。
+底座读不到当前窗格时不发请求；任何出错都静默退出 0。只依赖标准库和仓库里的底座。
 """
 
 import http.client
@@ -15,6 +15,7 @@ import os
 import sys
 import time
 import urllib.parse
+from pathlib import Path
 
 START_TIME = time.time()
 
@@ -41,6 +42,16 @@ TOOL_INPUT_KEYS = (
     "url",
     "query",
 )
+
+
+def current_pane():
+    """经底座读当前窗格。脚本按路径启动（可带 -I），仓库根目录要自己放进 sys.path。"""
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from orc.base import terminal
+
+    return (terminal.current_ref() or "").strip()
 
 
 def board_base_url():
@@ -106,7 +117,7 @@ def post_event(base, pane, sent_at, payload):
 def run(sent_at=None):
     if sent_at is None:
         sent_at = time.time()
-    pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    pane = current_pane()
     if not pane:
         return
     raw = sys.stdin.buffer.read().decode("utf-8")
