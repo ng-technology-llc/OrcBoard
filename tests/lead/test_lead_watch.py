@@ -4,10 +4,16 @@
 协作目录里的 `watch.json` 和假 GitHub 调用记录；不碰禁止修改的 `tests/lead/test_base_watch.py`。
 """
 
+import contextlib
 from datetime import timedelta
+import io
 import json
+import os
+from pathlib import Path
 import shutil
+import sys
 import unittest
+from unittest import mock
 
 from orc.base import terminal
 from tests.lead.test_base_watch import (
@@ -23,7 +29,12 @@ from tests.lead.test_base_watch import (
 from tests.support import fake_github as fg
 from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
-from tests.support.run import lead, run
+from tests.support.run import fake_env, lead, run
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "lead" / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import watch  # noqa: E402
 
 HERDR_UNAVAILABLE_LINE = "stuck: watch herdr 调不通，本轮没查工人"
 UNHANDLED_9001_LINE = f"stuck: relay-9001 BLOCKED 未答：{BLOCKED_TEXT}"
@@ -287,6 +298,114 @@ class SelfInstalledSkillSyncCase(BaseCase):
         self.assertEqual(len(lines), 2, lines)
         self.assertTrue(any(line.startswith(self.full_gate_line) for line in lines), lines)
         self.assertTrue(any(line.startswith(self.smoke_line) for line in lines), lines)
+
+
+class MergeBatchRemovedCase(BaseCase):
+    """watch.py 去掉 90 秒合入等批窗口：MERGE_BATCH_SECONDS == 0.0、零睡眠返回且连续 scan_seen 不重复唤醒（#265）。"""
+
+    def test_merge_batch_seconds_zero_and_wait_returns_without_sleeping(self):
+        self.assertEqual(watch.MERGE_BATCH_SECONDS, 0.0)
+        first = [("relay-9001", "merged_event", "merged: #9001 012345678")]
+        sleep_calls = []
+        clock_calls = []
+        scan_calls = []
+
+        def fake_scan():
+            scan_calls.append(1)
+            return []
+
+        result = watch.wait_for_merge_batch(
+            first,
+            fake_scan,
+            step=45.0,
+            sleep=sleep_calls.append,
+            clock=lambda: clock_calls.append(1) or 100.0,
+        )
+        self.assertEqual(result, first)
+        self.assertIsNot(result, first)
+        self.assertEqual(sleep_calls, [])
+        self.assertEqual(clock_calls, [])
+        self.assertEqual(scan_calls, [])
+
+    def test_wait_for_merge_batch_keeps_positive_window_compatibility(self):
+        first = [("relay-9001", "merged_event", "merged: #9001 012345678")]
+        now = [0.0]
+        sleeps = []
+        more = [("relay-9002", "merged_event", "merged: #9002 abcdef012")]
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            now[0] += sec
+
+        result = watch.wait_for_merge_batch(
+            first,
+            lambda: list(more) if len(sleeps) == 1 else [],
+            step=10.0,
+            window=15.0,
+            sleep=fake_sleep,
+            clock=lambda: now[0],
+        )
+        self.assertEqual(sleeps, [10.0, 5.0])
+        self.assertEqual(result, [*first, *more])
+
+    def test_consecutive_scan_seen_emits_merged_event_once(self):
+        # 首次 scan_seen 建立 watch.json 基线。
+        self.assertEqual(watch.scan_seen(str(self.coord), frozenset()), [])
+        self.write_relay(9001, {"issue": 9001, "step": "merged", "merged_sha": "0123456789abcdef"})
+
+        first = watch.scan_seen(str(self.coord), frozenset())
+        self.assertEqual(first, [("relay-9001", "merged_event", "merged: #9001 012345678")])
+
+        second = watch.scan_seen(str(self.coord), frozenset())
+        self.assertEqual(second, [])
+
+    def test_loop_mode_exits_immediately_on_merged_event_and_deduplicates_next_run(self):
+        self.assertEqual(watch.scan_seen(str(self.coord), frozenset()), [])
+        self.write_relay(9001, {"issue": 9001, "step": "merged", "merged_sha": "0123456789abcdef"})
+
+        sleeps = []
+        argv = [
+            "watch.py",
+            "--prefix",
+            "orc",
+            "--coord-dir",
+            str(self.coord),
+            "--interval",
+            "300",
+            "--quick-interval",
+            "45",
+        ]
+        env = {**self.env(), **fake_env()}
+        out1 = io.StringIO()
+        prev_cwd = os.getcwd()
+        os.chdir(self.project)
+        try:
+            with mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(watch, "orphan_reason", return_value=""), \
+                    mock.patch.object(watch.time, "sleep", side_effect=sleeps.append), \
+                    contextlib.redirect_stdout(out1):
+                code = watch.main()
+
+            self.assertEqual(code, 0)
+            self.assertEqual(sleeps, [])
+            self.assertEqual(out1.getvalue().splitlines(), ["merged: #9001 012345678"])
+
+            class _StopLoop(BaseException):
+                pass
+
+            out2 = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(watch, "orphan_reason", return_value=""), \
+                    mock.patch.object(watch.time, "sleep", side_effect=_StopLoop), \
+                    contextlib.redirect_stdout(out2):
+                with self.assertRaises(_StopLoop):
+                    watch.main()
+
+            self.assertEqual(out2.getvalue(), "")
+        finally:
+            os.chdir(prev_cwd)
 
 
 if __name__ == "__main__":
