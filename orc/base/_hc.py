@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shlex
 import threading
 import time
 from pathlib import Path
@@ -46,6 +49,8 @@ _KIND_ALIASES = {
     "agy-swap": "agy",
 }
 _SHELL_NAMES = procs.SHELL_NAMES | {"dash", "-dash"}
+_SEND_TIMEOUT = 20.0
+_POLL_INTERVAL = 0.02
 _ERROR_MESSAGES = {
     "blocked": "终端处于阻塞状态，等待确认或条件满足后重试",
     "status_mismatch": "终端状态与当前请求不匹配",
@@ -362,6 +367,10 @@ def _session_of(term: dict, kind: str) -> dict | None:
     return None
 
 
+def _tab_label_from(labels: Mapping[str, object]) -> str:
+    return str(
+        labels.get("orc.tab_label") or labels.get("herdr.tab") or labels.get("orc.tab") or ""
+    ).strip()
 def _agent_status_of(term: dict) -> str:
     if term.get("state") == "finished":
         return "unknown"
@@ -402,7 +411,7 @@ def _snapshot_from_list(terminals: list[dict], *, machine: str | None = None) ->
         fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else {}
         project = _project_for_term(term)
         ws_id = _workspace_id_for_name(project)
-        tab_label_raw = str(labels.get("herdr.tab") or labels.get("orc.tab") or "").strip()
+        tab_label_raw = _tab_label_from(labels)
         tab_id = f"{ws_id}:{tab_label_raw}" if tab_label_raw else local_addr
         cwd = str(term.get("cwd") or "")
         fg_cwd = str(fg.get("cwd") or cwd or "")
@@ -660,7 +669,7 @@ def _term_info_from_raw(term: dict, *, machine: str | None = None) -> terminal.T
     kind = _detect_kind(term)
     project = _project_for_term(term)
     raw_name = labels.get("orc.name") or term.get("name") or ""
-    tab_label = str(labels.get("herdr.tab") or labels.get("orc.tab") or "").strip()
+    tab_label = _tab_label_from(labels)
     ws_id = _workspace_id_for_name(project)
     tab_id = f"{ws_id}:{tab_label}" if tab_label else ref
     name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else (tab_label or "")
@@ -758,20 +767,25 @@ def list_terms(*, project: str | None = None, here: bool = False) -> list[termin
     return terms
 
 
-def get(target: str) -> terminal.TermInfo | None:
-    kind, machine, resolved = _resolve_target(target, allow_remote=True)
-    try:
-        raw = _run("get", resolved, "--json", remote=machine)
-    except terminal.TerminalError as exc:
-        if exc.kind == "gone":
-            return None
-        raise
+def _get_raw_term(target: str, *, allow_remote: bool) -> tuple[str | None, str, dict]:
+    _, machine, resolved = _resolve_target(target, allow_remote=allow_remote)
+    raw = _run("get", resolved, "--json", remote=machine)
     try:
         term = json.loads(raw)
         if not isinstance(term, dict):
             raise TypeError("terminal payload is not a dict")
     except (ValueError, TypeError) as exc:
         raise terminal.TerminalError(f"hc get {resolved}: {exc}", kind="error", remote=machine) from exc
+    return machine, resolved, term
+
+
+def get(target: str) -> terminal.TermInfo | None:
+    try:
+        machine, _, term = _get_raw_term(target, allow_remote=True)
+    except terminal.TerminalError as exc:
+        if exc.kind == "gone":
+            return None
+        raise
     return _term_info_from_raw(term, machine=machine)
 
 
@@ -879,6 +893,285 @@ def place_name(place: str) -> str | None:
     if orc_project and _workspace_id_for_name(orc_project) == place:
         return orc_project
     return None
+
+
+def _resolve_place_for_launch(
+    place: terminal.Place, snap: dict
+) -> tuple[str, bool]:
+    workspaces = [w for w in snap.get("workspaces") or () if isinstance(w, dict)]
+    if place.project is None:
+        place_id = current_place()
+        if place_id is None:
+            raise terminal.TerminalError("HC_TERMINAL_ID or HERDR_WORKSPACE_ID is not set", kind="invalid")
+        ws = next((w for w in workspaces if w.get("workspace_id") == place_id), None)
+        label = ws.get("label") if ws else None
+        if not isinstance(label, str) or not label.strip():
+            orc_project = os.environ.get("ORC_PROJECT", "").strip()
+            if orc_project and _workspace_id_for_name(orc_project) == place_id:
+                return orc_project, False
+            raise terminal.TerminalError(f"unknown place: {place_id!r}", kind="invalid")
+        return label, True
+
+    if _HC_WS_RE.match(place.project):
+        ws = next((w for w in workspaces if w.get("workspace_id") == place.project), None)
+        label = ws.get("label") if ws else None
+        if isinstance(label, str) and label.strip():
+            return label, True
+        orc_project = os.environ.get("ORC_PROJECT", "").strip()
+        if orc_project and _workspace_id_for_name(orc_project) == place.project:
+            return orc_project, False
+        raise terminal.TerminalError(f"unknown place: {place.project!r}", kind="invalid")
+
+    ws = next((w for w in workspaces if w.get("label") == place.project), None)
+    if ws is not None:
+        return str(ws["label"]), True
+    if place.create:
+        return place.project, False
+    raise terminal.TerminalError(f"unknown place: {place.project!r}", kind="invalid")
+
+
+def _build_launch_argv(spec: terminal.LaunchSpec) -> list[str]:
+    if spec.argv is None:
+        base_argv: list[str] | None = None
+    elif spec.kind is not None:
+        exe = _KIND_ALIASES.get(spec.kind, spec.kind)
+        if not spec.argv:
+            base_argv = [exe]
+        elif spec.argv[0].startswith("-"):
+            base_argv = [exe, *spec.argv]
+        else:
+            base_argv = list(spec.argv)
+    else:
+        base_argv = list(spec.argv)
+
+    if spec.prelude is not None:
+        if base_argv is None:
+            return ["sh", "-lc", f'{spec.prelude}\nexec "${{SHELL:-sh}}"']
+        return ["sh", "-lc", f"{spec.prelude}\nexec {shlex.join(base_argv)}"]
+    return base_argv if base_argv is not None else []
+
+
+def _rollback_launched(addr: str) -> None:
+    """启动后读回失败或已退出时，用 kill + rm 收走刚开的 hc 终端。"""
+    with contextlib.suppress(terminal.TerminalError):
+        _run("kill", addr, "--json")
+    with contextlib.suppress(terminal.TerminalError):
+        _run("rm", addr, "--json")
+
+
+def _launch_validated(spec: terminal.LaunchSpec) -> terminal.TermInfo:
+    if _is_readonly():
+        raise terminal.TerminalError("readonly: refused launch", kind="readonly")
+    snap = snapshot()
+    ws_label, ws_exists = _resolve_place_for_launch(spec.place, snap)
+    if ws_exists:
+        if any(term.name == spec.name for term in terminal._terms_from_snapshot(snap, project=ws_label)):
+            raise terminal.TerminalError(
+                f"term {spec.name!r} already exists in {ws_label!r}",
+                kind="invalid",
+            )
+
+    labels = dict(spec.labels)
+    labels.setdefault("orc.project", ws_label)
+    if spec.kind is not None:
+        labels.setdefault("orc.kind", spec.kind)
+    if spec.session_id is not None:
+        labels.setdefault("orc.session_id", spec.session_id)
+    labels.setdefault("orc.tab_label", spec.title or spec.name)
+
+    cmd_argv = _build_launch_argv(spec)
+    rpc_timeout = float(spec.start_timeout) if spec.start_timeout > 0 else 10.0
+    params: dict[str, Any] = {
+        "argv": cmd_argv,
+        "cwd": str(spec.cwd),
+        "env": dict(spec.env),
+        "labels": labels,
+        "name": spec.name,
+        "no_parent": True,
+        "wait": False,
+    }
+    res = _rpc_call("terminal.run", params, timeout=rpc_timeout)
+    addr = res.get("address")
+    if not isinstance(addr, str) or not addr:
+        raise terminal.TerminalError("hc terminal.run: missing address", kind="error")
+
+    try:
+        _, _, raw_term = _get_raw_term(addr, allow_remote=False)
+        if raw_term.get("state") == "finished":
+            raise terminal.TerminalError(f"launched terminal {addr} exited immediately", kind="gone")
+        return _term_info_from_raw(raw_term, machine=None)
+    except Exception:
+        _rollback_launched(addr)
+        raise
+
+
+def launch(spec: terminal.LaunchSpec) -> terminal.TermInfo:
+    """用一步 `terminal.run` 创建 hc 终端并查 `get(addr)` 存活即返，失败时回滚并遮罩环境变量。"""
+    terminal._validate_launch_spec(spec)
+    env_secrets = list(spec.env.values())
+    try:
+        return _launch_validated(spec)
+    except terminal.TerminalError as exc:
+        raise terminal._redact_error(exc, env_secrets, "<env>") from None
+
+
+def start_agent(
+    target: str,
+    *,
+    name: str,
+    kind: str,
+    argv: Sequence[str] = (),
+    timeout: float = 30,
+) -> terminal.TermInfo:
+    terminal._validate_name(name)
+    terminal._validate_kind(kind)
+    terminal._validate_argv(argv, allow_empty=True)
+    terminal._validate_timeout(timeout)
+    _resolve_target(target, allow_remote=False)
+    raise terminal.TerminalError("hc does not support start_agent", kind="unsupported")
+
+
+def run_line(target: str, line: str) -> None:
+    if not isinstance(line, str) or not line.strip():
+        raise terminal.TerminalError("line cannot be empty", kind="invalid")
+    _resolve_target(target, allow_remote=False)
+    raise terminal.TerminalError("hc does not support run_line", kind="unsupported")
+
+
+def send(
+    target: str,
+    text: str,
+    *,
+    confirm: bool = False,
+    timeout: float = 60,
+) -> None:
+    """向 hc 终端发话（不带 `--if idle` / `--wait`），可选轮询确认开始执行并遮罩正文。"""
+    clean_text = terminal._validate_send_text(text)
+    timeout_s = terminal._validate_timeout(timeout)
+    _, machine, resolved = _resolve_target(target, allow_remote=not confirm)
+
+    rpc_timeout = timeout_s if timeout_s > 0 else _SEND_TIMEOUT
+    try:
+        res = _rpc_call(
+            "terminal.send",
+            {"terminal": resolved, "text": clean_text},
+            timeout=rpc_timeout,
+            machine=machine,
+        )
+        if not confirm:
+            return
+        if res.get("started") is True:
+            return
+        raw_turn = res.get("turn")
+        base_turn = raw_turn if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) else 0
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                _, _, raw_term = _get_raw_term(resolved, allow_remote=False)
+            except terminal.TerminalError as exc:
+                if exc.kind == "gone":
+                    raise terminal.TerminalError(f"terminal {resolved} disappeared", kind="gone") from None
+                raise
+            if raw_term.get("state") == "finished":
+                raise terminal.TerminalError(f"terminal {resolved} finished", kind="gone", code="finished")
+            curr_turn = _int_or_none(raw_term.get("turn")) or 0
+            if _agent_status_of(raw_term) == "working" or curr_turn > base_turn:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise terminal.TerminalError(
+                    "timed out waiting for agent working",
+                    kind="timeout",
+                    code="timeout",
+                )
+            time.sleep(min(_POLL_INTERVAL, remaining))
+    except terminal.TerminalError as exc:
+        raise terminal._redact_error(exc, (clean_text,), "<text>") from None
+
+
+def press(target: str, *keys: str) -> None:
+    """通过 `terminal.keys` 按次序发送按键（拒绝含空白的键名）。"""
+    clean_keys = terminal._validate_keys(keys)
+    _, machine, resolved = _resolve_target(target, allow_remote=True)
+    _rpc_call("terminal.keys", {"terminal": resolved, "keys": clean_keys}, timeout=_SEND_TIMEOUT, machine=machine)
+
+
+def wait_status(
+    target: str,
+    *,
+    until: Sequence[str] = ("idle", "done", "blocked"),
+    timeout: float,
+) -> str | None:
+    """等待 hc 终端进入目标状态之一；含 `working` 时轮询 `get`，其余走 `terminal.wait`。"""
+    statuses = terminal._validate_until(until)
+    timeout_s = terminal._validate_timeout(timeout)
+    _, _, resolved = _resolve_target(target, allow_remote=False)
+    target_set = set(statuses)
+    deadline = time.monotonic() + timeout_s
+
+    def _read_live_status() -> str:
+        _, _, raw_term = _get_raw_term(resolved, allow_remote=False)
+        if raw_term.get("state") == "finished":
+            raise terminal.TerminalError(f"terminal {resolved} finished", kind="gone", code="finished")
+        return _agent_status_of(raw_term)
+
+    if "working" in target_set:
+        while True:
+            status = _read_live_status()
+            if status in target_set:
+                return status
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            time.sleep(min(_POLL_INTERVAL, remaining))
+
+    waited_once = False
+    while True:
+        remaining = deadline - time.monotonic()
+        if waited_once and remaining <= 0:
+            return None
+        wait_budget = max(remaining, 0.0)
+        res = _rpc_call(
+            "terminal.wait",
+            {"terminal": resolved, "timeout": wait_budget},
+            timeout=wait_budget + 10.0,
+        )
+        waited_once = True
+        if res.get("ended") is False:
+            return None
+        if res.get("reason") == "exit" or res.get("exit_code") is not None or res.get("signal") is not None:
+            raise terminal.TerminalError(f"terminal {resolved} finished", kind="gone", code="finished")
+        raw_status = res.get("status")
+        if isinstance(raw_status, str) and raw_status in terminal._WAIT_STATUSES_ALL:
+            status = raw_status
+        else:
+            status = _read_live_status()
+        if status in target_set:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(_POLL_INTERVAL, remaining))
+
+
+def set_labels(target: str, labels: Mapping[str, str]) -> None:
+    """通过 `terminal.label` 修改本机 hc 终端标签。"""
+    clean_labels = terminal._validate_labels(labels, allow_empty=False)
+    _, _, resolved = _resolve_target(target, allow_remote=False)
+    _rpc_call("terminal.label", {"terminal": resolved, "labels": clean_labels})
+
+
+def set_alias(target: str, alias: str) -> None:
+    terminal._validate_name(alias, what="alias")
+    _resolve_target(target, allow_remote=False)
+    raise terminal.TerminalError("hc does not support set_alias", kind="unsupported")
+
+
+def rename_place(place: str, label: str) -> None:
+    terminal._validate_place(place)
+    if not isinstance(label, str) or not label.strip():
+        raise terminal.TerminalError("label cannot be empty", kind="invalid")
+    raise terminal.TerminalError("hc does not support rename_place", kind="unsupported")
 
 
 def close(target: str, *, whole_group: bool = False) -> bool:

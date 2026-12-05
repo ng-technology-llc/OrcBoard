@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import json
+import math
 import os
+from pathlib import Path
 import re
+import shlex
 import shutil
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 
 TermRef = str
 
 _TYPED_NOTHING_KINDS = frozenset({"missing", "not_running", "invalid"})
+_AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_WAIT_STATUSES_ALL = frozenset({"idle", "working", "blocked", "done", "unknown"})
 
 
 @dataclass(frozen=True)
@@ -170,6 +176,229 @@ def _hc_in_cooldown() -> bool:
 
 def _has_hc_env() -> bool:
     return bool(os.environ.get("HC_TERMINAL_ID"))
+
+
+def _has_herdr_env() -> bool:
+    return bool(os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_WORKSPACE_ID"))
+
+
+def _prefer_hc() -> bool:
+    """无显式目标时判断当前是否优先走 hc；无 hc 一律保 `_herdr`。"""
+    if _has_hc_env():
+        return shutil.which("hc") is not None
+    if _has_herdr_env():
+        return False
+    if shutil.which("hc") is None or _hc_in_cooldown():
+        return False
+    if _herdr_health().server_ok:
+        return False
+    return _hc_health().server_ok
+
+
+def _hc_call(fn, *args, **kwargs):
+    if shutil.which("hc") is None:
+        raise TerminalError("hc is not installed", kind="missing")
+    try:
+        res = fn(*args, **kwargs)
+        _clear_hc_cooldown()
+        return res
+    except TerminalError as exc:
+        _record_hc_failure(exc)
+        raise
+
+
+def backend(target_or_place: str | Place | None = None) -> str:
+    """判断给定目标或工作区所属的活跃终端口子后端（`"hc"` 或 `"herdr"`）。"""
+    if isinstance(target_or_place, Place):
+        return _place_backend(target_or_place, strict=False)
+    if isinstance(target_or_place, str) and target_or_place:
+        if _is_hc_target(target_or_place) or _HC_PLACE_RE.match(target_or_place):
+            return "hc"
+        if _is_herdr_target(target_or_place):
+            return "herdr"
+        try:
+            term = get(target_or_place)
+        except TerminalError:
+            term = None
+        if term is not None:
+            return "hc" if _is_hc_target(term.ref) else "herdr"
+        return _place_backend(Place(project=target_or_place), strict=False)
+    return "hc" if _prefer_hc() else "herdr"
+
+
+def _validate_name(name: str, what: str = "name") -> str:
+    """校验 AI 或终端名字是否符合 `^[a-z][a-z0-9_-]{0,31}\\Z`。"""
+    if not isinstance(name, str) or not _AGENT_NAME_RE.match(name):
+        raise TerminalError(f"invalid {what}: {name!r}", kind="invalid")
+    return name
+
+
+def _validate_kind(kind: str) -> str:
+    """校验 AI 种类名非空且不含空白。"""
+    if not isinstance(kind, str) or not kind.strip() or any(c.isspace() for c in kind):
+        raise TerminalError(f"invalid kind: {kind!r}", kind="invalid")
+    return kind
+
+
+def _validate_argv(argv: Sequence[str], *, allow_empty: bool) -> list[str]:
+    """校验命令行参数列表为字符串序列（拒绝裸字符串）。"""
+    if isinstance(argv, (str, bytes)) or not isinstance(argv, Sequence):
+        raise TerminalError("argv must be a sequence of strings", kind="invalid")
+    argv_list = list(argv)
+    if not all(isinstance(arg, str) for arg in argv_list):
+        raise TerminalError("argv entries must be strings", kind="invalid")
+    if not allow_empty and not argv_list:
+        raise TerminalError("argv cannot be empty when kind is None", kind="invalid")
+    return argv_list
+
+
+def _validate_timeout(timeout: float) -> float:
+    """校验超时秒数为有限的非负数。"""
+    if (
+        not isinstance(timeout, (int, float))
+        or isinstance(timeout, bool)
+        or not math.isfinite(timeout)
+        or timeout < 0
+    ):
+        raise TerminalError(f"invalid timeout: {timeout!r}", kind="invalid")
+    return float(timeout)
+
+
+def _validate_place(value: str, what: str = "place") -> str:
+    """校验工作区标识或项目名（非空、单行、只认本机）。"""
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or "\n" in value
+        or "\r" in value
+        or _is_remote_target(value)
+    ):
+        raise TerminalError(f"invalid {what}: {value!r}", kind="invalid")
+    return value
+
+
+def _is_remote_target(target: str) -> bool:
+    return "/" in target
+
+
+def _validate_labels(labels: object, *, allow_empty: bool = True) -> dict[str, str]:
+    """校验终端标签映射：`str -> str`，键非空无空白与等号，键值均无换行或 NUL。"""
+    if not isinstance(labels, Mapping):
+        raise TerminalError("labels must be a mapping", kind="invalid")
+    if not allow_empty and not labels:
+        raise TerminalError("at least one label is required", kind="invalid")
+    out: dict[str, str] = {}
+    for key, value in labels.items():
+        if not isinstance(key, str) or not key or any(c.isspace() for c in key) or "=" in key or "\0" in key:
+            raise TerminalError(f"invalid label key: {key!r}", kind="invalid")
+        if not isinstance(value, str) or "\n" in value or "\r" in value or "\0" in value:
+            raise TerminalError(f"invalid label value for {key}", kind="invalid")
+        out[key] = value
+    return out
+
+
+def _validate_launch_spec(spec: LaunchSpec) -> None:
+    """在启动任何外部程序前校验 LaunchSpec 的全部字段。"""
+    if not isinstance(spec, LaunchSpec):
+        raise TerminalError("spec must be a LaunchSpec", kind="invalid")
+    _validate_name(spec.name)
+    if not isinstance(spec.place, Place):
+        raise TerminalError("invalid place", kind="invalid")
+    if spec.place.project is not None:
+        _validate_place(spec.place.project, what="project")
+    if not spec.cwd or not str(spec.cwd):
+        raise TerminalError("cwd cannot be empty", kind="invalid")
+    if spec.title is not None:
+        if not isinstance(spec.title, str) or "\n" in spec.title or "\r" in spec.title:
+            raise TerminalError(f"invalid title: {spec.title!r}", kind="invalid")
+    if spec.prelude is not None:
+        if not isinstance(spec.prelude, str) or not spec.prelude.strip():
+            raise TerminalError("prelude cannot be empty", kind="invalid")
+    if spec.kind is not None:
+        _validate_kind(spec.kind)
+    if spec.argv is not None:
+        _validate_argv(spec.argv, allow_empty=spec.kind is not None)
+    if not isinstance(spec.env, Mapping):
+        raise TerminalError("env must be a mapping", kind="invalid")
+    for key, value in spec.env.items():
+        if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
+            raise TerminalError(f"invalid env key: {key!r}", kind="invalid")
+        if not isinstance(value, str):
+            raise TerminalError(f"invalid env value for {key}", kind="invalid")
+    _validate_labels(spec.labels, allow_empty=True)
+    if spec.session_id is not None:
+        if (
+            not isinstance(spec.session_id, str)
+            or not spec.session_id.strip()
+            or "\n" in spec.session_id
+            or "\r" in spec.session_id
+        ):
+            raise TerminalError(f"invalid session_id: {spec.session_id!r}", kind="invalid")
+    _validate_timeout(spec.start_timeout)
+
+
+def _validate_send_text(text: str) -> str:
+    if not isinstance(text, str):
+        raise TerminalError("text must be a string", kind="invalid")
+    clean = text.strip()
+    if not clean:
+        raise TerminalError("text cannot be empty", kind="invalid")
+    return clean
+
+
+def _validate_keys(keys: tuple[str, ...]) -> list[str]:
+    if not keys:
+        raise TerminalError("at least one key is required", kind="invalid")
+    for key in keys:
+        if not isinstance(key, str) or not key or any(ch.isspace() for ch in key):
+            raise TerminalError(f"invalid key: {key!r}", kind="invalid")
+    return list(keys)
+
+
+def _validate_until(until: Sequence[str]) -> list[str]:
+    if isinstance(until, (str, bytes)) or not isinstance(until, Sequence) or not until:
+        raise TerminalError(f"invalid until: {until!r}", kind="invalid")
+    statuses = list(until)
+    for status in statuses:
+        if not isinstance(status, str) or status not in _WAIT_STATUSES_ALL:
+            raise TerminalError(f"invalid status in until: {status!r}", kind="invalid")
+    return statuses
+
+
+def _secret_variants(secret: str) -> tuple[str, ...]:
+    """生成敏感值可能的转义表示，避免多行或带引号内容经转义后残留。"""
+    variants = [secret]
+    raw_repr = repr(secret)
+    if len(raw_repr) >= 2:
+        variants.append(raw_repr[1:-1])
+    raw_json = json.dumps(secret, ensure_ascii=False)
+    if len(raw_json) >= 2:
+        variants.append(raw_json[1:-1])
+    variants.append(shlex.quote(secret))
+    return tuple(variants)
+
+
+def _redact_error(
+    exc: TerminalError,
+    secrets: Sequence[str],
+    placeholder: str,
+) -> TerminalError:
+    """将报错文本中的敏感内容替换为占位符，保留 kind、remote 与 code。"""
+    msg = str(exc)
+    tokens = sorted(
+        {
+            variant
+            for s in secrets
+            if isinstance(s, str) and s
+            for variant in _secret_variants(s)
+            if variant
+        },
+        key=len,
+        reverse=True,
+    )
+    for token in tokens:
+        msg = msg.replace(token, placeholder)
+    return TerminalError(msg, kind=exc.kind, remote=exc.remote, code=exc.code)
 
 
 def _is_hc_target(target: str) -> bool:
@@ -682,10 +911,115 @@ def events(**filters: object) -> Iterator[Ended]:
     raise TerminalError("events is not supported in this batch", kind="unsupported")
 
 
+def _route_target(
+    target: str,
+    *,
+    allow_remote: bool,
+    herdr_fn,
+    hc_fn,
+    require_hc: bool = True,
+    args: tuple[object, ...] = (),
+    kwargs: dict[str, object] | None = None,
+):
+    kw = kwargs or {}
+    if not isinstance(target, str) or not target:
+        raise TerminalError(f"invalid target: {target!r}", kind="invalid")
+    if not allow_remote and "/" in target:
+        raise TerminalError(f"remote target not supported here: {target!r}", kind="invalid")
+
+    def _call_hc(resolved_target: str):
+        if require_hc:
+            return _hc_call(hc_fn, resolved_target, *args, **kw)
+        return hc_fn(resolved_target, *args, **kw)
+
+    if _is_hc_target(target):
+        return _call_hc(target)
+    if _is_herdr_target(target):
+        return herdr_fn(target, *args, **kw)
+
+    term = get(target)
+    if term is not None:
+        if _is_hc_target(term.ref):
+            resolved = f"{term.machine}/{term.ref}" if term.machine else term.ref
+            if not allow_remote and term.machine:
+                raise TerminalError(f"remote target not supported here: {target!r}", kind="invalid")
+            return _call_hc(resolved)
+        return herdr_fn(target, *args, **kw)
+
+    if _prefer_hc():
+        return _call_hc(target)
+    return herdr_fn(target, *args, **kw)
+
+
+def _herdr_workspaces(*, strict: bool) -> list[dict]:
+    if shutil.which("herdr") is None:
+        return []
+    try:
+        if _hc._is_readonly():
+            snap = _herdr.snapshot()
+            return [w for w in (snap.get("workspaces") or ()) if isinstance(w, dict)]
+        return _herdr._list_workspaces()
+    except TerminalError as exc:
+        if strict and exc.kind not in ("missing", "not_running"):
+            raise
+        return []
+
+
+def _hc_workspaces(*, strict: bool) -> list[dict]:
+    if shutil.which("hc") is None:
+        return []
+    if not _has_hc_env() and _hc_in_cooldown():
+        return []
+    try:
+        snap = _hc.snapshot()
+        _clear_hc_cooldown()
+        return [w for w in (snap.get("workspaces") or ()) if isinstance(w, dict)]
+    except TerminalError as exc:
+        _record_hc_failure(exc)
+        if strict and not _is_tolerable_hc_fallback(exc):
+            raise
+        return []
+
+
+def _herdr_has_place(workspaces: Sequence[Mapping[str, object]], proj: str) -> bool:
+    return any(
+        ws.get("workspace_id") == proj or ws.get("label") == proj
+        for ws in workspaces
+        if isinstance(ws, Mapping)
+    )
+
+
+def _hc_has_place(workspaces: Sequence[Mapping[str, object]], proj: str) -> bool:
+    return any(
+        ws.get("label") == proj
+        for ws in workspaces
+        if isinstance(ws, Mapping)
+    )
+
+
+def _place_backend(place: Place, *, strict: bool = False) -> str:
+    """判断工作区位置应走哪个终端口子：已有工作区按实际所在后端，新建按环境倾向。"""
+    proj = place.project
+    if not isinstance(proj, str) or not proj:
+        return "hc" if _prefer_hc() else "herdr"
+    if _HC_PLACE_RE.match(proj):
+        return "hc"
+    herdr_spaces = _herdr_workspaces(strict=strict)
+    hc_spaces = _hc_workspaces(strict=strict)
+    in_herdr = _herdr_has_place(herdr_spaces, proj)
+    in_hc = _hc_has_place(hc_spaces, proj)
+    if in_herdr and not in_hc:
+        return "herdr"
+    if in_hc and not in_herdr:
+        return "hc"
+    return "hc" if _prefer_hc() else "herdr"
+
+
 def launch(spec: LaunchSpec) -> TermInfo:
     """按 LaunchSpec 创建工作区或标签页，并按需运行预设命令或启动 AI。"""
-    if isinstance(getattr(spec.place, "project", None), str) and _HC_PLACE_RE.match(spec.place.project or ""):
-        raise TerminalError("hc launch is not supported in this batch", kind="unsupported")
+    _validate_launch_spec(spec)
+    if _place_backend(spec.place, strict=True) == "hc":
+        return _hc_call(_hc.launch, spec)
     return _herdr.launch(spec)
 
 
@@ -698,16 +1032,32 @@ def start_agent(
     timeout: float = 30,
 ) -> TermInfo:
     """在已有本地窗格中启动 AI，失败时不关闭窗格。"""
-    if _is_hc_target(target):
-        raise TerminalError("hc start_agent is not supported in this batch", kind="unsupported")
-    return _herdr.start_agent(target, name=name, kind=kind, argv=argv, timeout=timeout)
+    _validate_name(name)
+    _validate_kind(kind)
+    _validate_argv(argv, allow_empty=True)
+    _validate_timeout(timeout)
+    return _route_target(
+        target,
+        allow_remote=False,
+        herdr_fn=_herdr.start_agent,
+        hc_fn=_hc.start_agent,
+        require_hc=False,
+        kwargs={"name": name, "kind": kind, "argv": argv, "timeout": timeout},
+    )
 
 
 def run_line(target: str, line: str) -> None:
     """在已有本地窗格中执行一行命令，失败时不关闭窗格。"""
-    if _is_hc_target(target):
-        raise TerminalError("hc run_line is not supported in this batch", kind="unsupported")
-    _herdr.run_line(target, line)
+    if not isinstance(line, str) or not line.strip():
+        raise TerminalError("line cannot be empty", kind="invalid")
+    _route_target(
+        target,
+        allow_remote=False,
+        herdr_fn=_herdr.run_line,
+        hc_fn=_hc.run_line,
+        require_hc=False,
+        args=(line,),
+    )
 
 
 def send(
@@ -718,16 +1068,28 @@ def send(
     timeout: float = 60,
 ) -> None:
     """向终端 AI 发送文本，支持可选地等待其进入 working 状态。"""
-    if _is_hc_target(target):
-        raise TerminalError("hc send is not supported in this batch", kind="unsupported")
-    _herdr.send(target, text, confirm=confirm, timeout=timeout)
+    _validate_send_text(text)
+    _validate_timeout(timeout)
+    _route_target(
+        target,
+        allow_remote=not confirm,
+        herdr_fn=_herdr.send,
+        hc_fn=_hc.send,
+        args=(text,),
+        kwargs={"confirm": confirm, "timeout": timeout},
+    )
 
 
 def press(target: str, *keys: str) -> None:
     """在单次调用中向终端依次发送按键。"""
-    if _is_hc_target(target):
-        raise TerminalError("hc press is not supported in this batch", kind="unsupported")
-    _herdr.press(target, *keys)
+    _validate_keys(keys)
+    _route_target(
+        target,
+        allow_remote=True,
+        herdr_fn=_herdr.press,
+        hc_fn=_hc.press,
+        args=keys,
+    )
 
 
 def wait_status(
@@ -737,69 +1099,88 @@ def wait_status(
     timeout: float,
 ) -> str | None:
     """等待本地终端 AI 达到目标状态之一，超时返回 None。"""
-    if _is_hc_target(target):
-        raise TerminalError("hc wait_status is not supported in this batch", kind="unsupported")
-    return _herdr.wait_status(target, until=until, timeout=timeout)
+    _validate_until(until)
+    _validate_timeout(timeout)
+    return _route_target(
+        target,
+        allow_remote=False,
+        herdr_fn=_herdr.wait_status,
+        hc_fn=_hc.wait_status,
+        kwargs={"until": until, "timeout": timeout},
+    )
 
 
 def close(target: str, *, whole_group: bool = False) -> bool:
     """关闭终端窗格或其所在整组标签页，目标不存在时返回 False。"""
     if _is_hc_target(target):
-        if shutil.which("hc") is None:
-            raise TerminalError("hc is not installed", kind="missing")
-        try:
-            closed = _hc.close(target, whole_group=whole_group)
-            _clear_hc_cooldown()
-            return closed
-        except TerminalError as exc:
-            _record_hc_failure(exc)
-            raise
+        return _hc_call(_hc.close, target, whole_group=whole_group)
     if _is_herdr_target(target):
         return _herdr.close(target, whole_group=whole_group)
 
     term = get(target)
     if term is not None and _is_hc_target(term.ref):
-        return _hc.close(term.ref, whole_group=whole_group)
+        return _hc_call(_hc.close, term.ref, whole_group=whole_group)
+    if term is None and _prefer_hc():
+        return _hc_call(_hc.close, target, whole_group=whole_group)
     return _herdr.close(target, whole_group=whole_group)
+
+
+def set_labels(target: str, labels: Mapping[str, str]) -> None:
+    """设置本机终端的标签（仅 hc 支持；herdr 报 unsupported）。"""
+    clean_labels = _validate_labels(labels, allow_empty=False)
+    _route_target(
+        target,
+        allow_remote=False,
+        herdr_fn=_herdr.set_labels,
+        hc_fn=_hc.set_labels,
+        args=(clean_labels,),
+    )
 
 
 def set_alias(target: str, alias: str) -> None:
     """修改本地终端 AI 的别名。"""
-    if _is_hc_target(target):
-        raise TerminalError("hc set_alias is not supported in this batch", kind="unsupported")
-    _herdr.set_alias(target, alias)
+    _validate_name(alias, what="alias")
+    _route_target(
+        target,
+        allow_remote=False,
+        herdr_fn=_herdr.set_alias,
+        hc_fn=_hc.set_alias,
+        require_hc=False,
+        args=(alias,),
+    )
 
 
 def focus(target: str) -> None:
     """将本地终端切到前台（hc 不支持）。"""
-    if _is_hc_target(target):
-        _hc.focus(target)
-    if _is_herdr_target(target):
-        _herdr.focus(target)
-        return
-    term = get(target)
-    if term is not None and _is_hc_target(term.ref):
-        _hc.focus(term.ref)
-    _herdr.focus(target)
+    _route_target(
+        target,
+        allow_remote=False,
+        herdr_fn=_herdr.focus,
+        hc_fn=_hc.focus,
+        require_hc=False,
+    )
 
 
 def place_name(place: str) -> str | None:
     """按工作区编号查询其名称，不存在时返回 None。"""
     if isinstance(place, str) and _HC_PLACE_RE.match(place):
-        if shutil.which("hc") is None:
-            raise TerminalError("hc is not installed", kind="missing")
-        try:
-            name = _hc.place_name(place)
-            _clear_hc_cooldown()
-            return name
-        except TerminalError as exc:
-            _record_hc_failure(exc)
-            raise
-    return _herdr.place_name(place)
+        return _hc_call(_hc.place_name, place)
+    try:
+        return _herdr.place_name(place)
+    except TerminalError as herdr_err:
+        if herdr_err.kind in ("missing", "not_running") and shutil.which("hc") is not None:
+            if _has_hc_env() or not _hc_in_cooldown():
+                if _hc_health().server_ok:
+                    return None
+        raise herdr_err from None
 
 
 def rename_place(place: str, label: str) -> None:
     """修改本地工作区的名称。"""
-    if isinstance(place, str) and _HC_PLACE_RE.match(place):
-        raise TerminalError("hc rename_place is not supported in this batch", kind="unsupported")
+    _validate_place(place)
+    if not isinstance(label, str) or not label.strip():
+        raise TerminalError("label cannot be empty", kind="invalid")
+    if _HC_PLACE_RE.match(place):
+        _hc.rename_place(place, label)
+        return
     _herdr.rename_place(place, label)

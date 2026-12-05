@@ -17,6 +17,9 @@ import contextlib
 import fcntl
 import json
 import os
+import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +29,8 @@ PID_MAX = 4194304
 
 TERMINAL_STATES = ("live", "finished")
 AGENT_STATUSES = ("idle", "working", "done", "blocked", "error")
+AGENT_EXES = frozenset({"claude", "codex", "gemini", "opencode", "agy", "agy-swap"})
+HC_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}\Z")
 READ_HOW = ("screen", "history", "stitched")
 MACHINE_STATES = ("connecting", "connected", "needs_login", "unreachable", "disabled")
 ERROR_CODES = {
@@ -37,6 +42,7 @@ ERROR_CODES = {
     "server_not_running": 1,
     "unreachable": 1,
     "invalid": 2,
+    "invalid_params": 2,
 }
 
 
@@ -59,6 +65,7 @@ def _default_state() -> dict:
         "live_pids": [],
         "server_status": {},
         "failures": [],
+        "reactions": [],
         "machines": {
             "": {
                 "terminals": {},
@@ -342,6 +349,405 @@ def _rm_terminal(state: dict, target: str) -> dict:
     return {"removed": addr}
 
 
+def _set_term_status(term: dict, status: str | None) -> None:
+    prev = term.get("status")
+    prev_state = prev.get("state") if isinstance(prev, dict) else None
+    if prev_state == "working" and status != "working":
+        term["turn"] = int(term.get("turn", 0)) + 1
+    if status is None:
+        term["status"] = None
+        term["reported"] = False
+        return
+    if status not in AGENT_STATUSES:
+        raise ValueError(f"unknown status: {status}")
+    existing = dict(prev) if isinstance(prev, dict) else {}
+    existing["state"] = status
+    term["status"] = existing
+    term["reported"] = True
+    term["status_ms"] = int(term.get("created_ms", 1700000000000)) + int(term.get("turn", 0))
+
+
+def _reaction_matches(who: str | None, machine: str, tid: str, term: dict) -> bool:
+    if who is None:
+        return True
+    addr = _address(machine, tid)
+    return who in (tid, addr, term.get("name"))
+
+
+def _react(
+    state: dict,
+    trigger: str,
+    machine: str,
+    tid: str,
+    execs: list[tuple[list[str], str]],
+    *,
+    key: str | None = None,
+    stdin_text: str = "",
+) -> dict:
+    world = state["machines"][machine]
+    term = world["terminals"].get(tid)
+    if term is None:
+        return {}
+    meta: dict = {}
+    for reaction in state.setdefault("reactions", []):
+        if reaction.get("on") != trigger:
+            continue
+        if reaction.get("machine", "") not in ("", machine):
+            continue
+        if not _reaction_matches(reaction.get("who"), machine, tid, term):
+            continue
+        if reaction.get("key") != key:
+            continue
+        step_no = int(reaction.get("done", 0))
+        steps = reaction.get("then") or ()
+        if step_no >= len(steps):
+            continue
+        reaction["done"] = step_no + 1
+        step = steps[step_no]
+        if "status" in step:
+            _set_term_status(term, step["status"])
+        if "turn" in step and step["turn"] is not None:
+            term["turn"] = int(step["turn"])
+        if "turn_delta" in step and step["turn_delta"] is not None:
+            term["turn"] = int(term.get("turn", 0)) + int(step["turn_delta"])
+        if "screen" in step and step["screen"] is not None:
+            term["screen_text"] = str(step["screen"])
+        if "history" in step and step["history"] is not None:
+            term["history_text"] = str(step["history"])
+        if "labels" in step and isinstance(step["labels"], dict):
+            lbl = term.setdefault("labels", {})
+            for k, v in step["labels"].items():
+                if v == "":
+                    lbl.pop(k, None)
+                else:
+                    lbl[str(k)] = str(v)
+        if "started" in step:
+            meta["started"] = step["started"]
+        if step.get("state") == "finished":
+            term["state"] = "finished"
+            term["foreground"] = None
+            term["status"] = None
+            term["reason"] = step.get("reason", "exited")
+            term["exit_code"] = step.get("exit_code", 0)
+            term["signal"] = step.get("signal")
+            term["finished_ms"] = int(term.get("created_ms", 1700000000000)) + 500
+            if term.get("rm"):
+                world["terminals"].pop(tid, None)
+        if step.get("exec"):
+            execs.append(([str(part) for part in step["exec"]], stdin_text))
+    return meta
+
+
+def _live_name_taken(world: dict, name: str) -> bool:
+    return any(t.get("state", "live") == "live" and t.get("name") == name for t in world["terminals"].values())
+
+
+def _is_agent_run(argv: list[str], labels: dict[str, str]) -> tuple[bool, str | None]:
+    kind = labels.get("orc.kind")
+    if isinstance(kind, str) and kind.strip():
+        return True, kind.strip()
+    if argv:
+        base = Path(argv[0]).name
+        if base.endswith(".exe"):
+            base = base[:-4]
+        if base in AGENT_EXES:
+            return True, ("agy" if base == "agy-swap" else base)
+    return False, None
+
+
+def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]]) -> dict:
+    machine = str(params.get("on") or "")
+    world = _ensure_remote_machine(state, machine)
+    raw_argv = params.get("argv")
+    if raw_argv is None:
+        argv = []
+    elif isinstance(raw_argv, list) and all(isinstance(x, str) for x in raw_argv):
+        argv = list(raw_argv)
+    else:
+        raise _CliError("invalid_params", "argv must be a list of strings", code=2)
+
+    line = params.get("line")
+    if line is not None and not isinstance(line, str):
+        raise _CliError("invalid_params", "line must be a string", code=2)
+
+    raw_labels = params.get("labels") or {}
+    if not isinstance(raw_labels, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw_labels.items()):
+        raise _CliError("invalid_params", "labels must be string->string", code=2)
+    labels = {k: v for k, v in raw_labels.items() if v != ""}
+
+    raw_env = params.get("env") or {}
+    if not isinstance(raw_env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw_env.items()):
+        raise _CliError("invalid_params", "env must be string->string", code=2)
+    env = dict(raw_env)
+
+    name = params.get("name")
+    if name is not None:
+        if not isinstance(name, str) or not HC_NAME_RE.match(name):
+            raise _CliError("invalid_params", f"invalid terminal name: {name!r}", code=2)
+        if _live_name_taken(world, name):
+            raise _CliError("name_taken", f"terminal name {name!r} is already taken", code=1)
+
+    cwd = str(params.get("cwd") or os.getcwd())
+    no_parent = bool(params.get("no_parent", False))
+    parent = None if no_parent else (params.get("parent") or params.get("caller") or os.environ.get("HC_TERMINAL_ID") or None)
+    no_notify = bool(params.get("no_notify", False))
+    outlive_parent = bool(params.get("outlive_parent", False))
+    keep = bool(params.get("keep", False))
+    rm = bool(params.get("rm", False))
+    wait = bool(params.get("wait", False))
+
+    while f"t{state['next_tid']}" in world["terminals"]:
+        state["next_tid"] = int(state["next_tid"]) + 1
+    tid = f"t{state['next_tid']}"
+    state["next_tid"] = int(state["next_tid"]) + 1
+    term_pid = _alloc_pid(state)
+    eff_argv = argv if argv else (["sh", "-c", line] if line else ["zsh"])
+    is_agent, detected_kind = _is_agent_run(eff_argv, labels)
+    status_obj = {"state": "idle"} if is_agent else None
+    fg_name = Path(eff_argv[0]).name if eff_argv else "zsh"
+    created_ms = 1700000000000 + int(state["next_tid"]) * 10
+
+    term = {
+        "argv": eff_argv,
+        "cols": 200,
+        "created_ms": created_ms,
+        "cwd": cwd,
+        "die_with_parent": False,
+        "env": env,
+        "exit_code": None,
+        "finished_ms": None,
+        "foreground": {
+            "pid": term_pid,
+            "name": fg_name,
+            "argv": list(eff_argv),
+            "cwd": cwd,
+        },
+        "identity": f"hc {state.get('version', VERSION)}",
+        "keep": keep,
+        "labels": labels,
+        "name": name,
+        "no_parent": no_parent,
+        "notify": not no_notify,
+        "outlive_parent": outlive_parent,
+        "parent": parent,
+        "pid": term_pid,
+        "reason": None,
+        "records": {},
+        "reported": is_agent,
+        "rm": rm,
+        "rows": 120,
+        "screen_mode": "exact",
+        "signal": None,
+        "state": "live",
+        "status": status_obj,
+        "status_ms": created_ms if status_obj else None,
+        "template": detected_kind,
+        "title": "",
+        "turn": 0,
+        "screen_text": "",
+        "history_text": "",
+        "read_how": "screen",
+        "read_complete": True,
+        "read_why": None,
+    }
+    world["terminals"][tid] = term
+    addr = _address(machine, tid)
+    state["records"].append(
+        {
+            "action": "run",
+            "machine": machine,
+            "tid": tid,
+            "address": addr,
+            "name": name,
+            "argv": list(argv),
+            "line": line,
+            "cwd": cwd,
+            "env": dict(env),
+            "labels": dict(labels),
+            "no_parent": no_parent,
+            "parent": parent,
+            "no_notify": no_notify,
+            "outlive_parent": outlive_parent,
+            "keep": keep,
+            "rm": rm,
+            "wait": wait,
+            "timeout": params.get("timeout"),
+        }
+    )
+    _react(state, "run", machine, tid, execs)
+    view = _terminal_view(machine, tid, term)
+    if wait:
+        view["output"] = _read_terminal(term, 0)["text"]
+    return view
+
+
+def _send_terminal(
+    state: dict,
+    target: str,
+    text: str,
+    *,
+    force: bool = False,
+    if_status: str | None = None,
+    wait: bool = False,
+    execs: list[tuple[list[str], str]],
+) -> dict:
+    if not isinstance(text, str):
+        raise _CliError("invalid_params", "text must be a string", code=2)
+    machine, tid, term = _resolve_terminal(state, target)
+    addr = _address(machine, tid)
+    if term.get("state") == "finished":
+        raise _CliError("finished", f"terminal {addr} has already finished", code=11)
+    status_obj = term.get("status") if isinstance(term.get("status"), dict) else None
+    cur_status = status_obj.get("state") if status_obj else None
+    if cur_status == "blocked" and not force:
+        raise _CliError("blocked", f"terminal {addr} is blocked", code=9)
+    if if_status is not None and cur_status != if_status:
+        raise _CliError("status_mismatch", f"terminal {addr} status is {cur_status!r}, not {if_status!r}", code=10)
+
+    turn_at_delivery = int(term.get("turn", 0))
+    state["records"].append(
+        {
+            "action": "send",
+            "machine": machine,
+            "tid": tid,
+            "address": addr,
+            "name": term.get("name"),
+            "text": text,
+            "force": bool(force),
+            "if": if_status,
+            "wait": bool(wait),
+        }
+    )
+    meta = _react(state, "send", machine, tid, execs, stdin_text=text)
+    after_obj = term.get("status") if isinstance(term.get("status"), dict) else None
+    after_status = after_obj.get("state") if after_obj else None
+    if "started" in meta:
+        started = meta["started"]
+    elif term.get("reported", after_obj is not None):
+        started = after_status == "working"
+    else:
+        started = None
+    return {
+        "started": started,
+        "status": cur_status,
+        "turn": turn_at_delivery,
+        "wait": None,
+    }
+
+
+def _keys_terminal(state: dict, target: str, keys: list[str], *, execs: list[tuple[list[str], str]]) -> dict:
+    if (
+        not isinstance(keys, list)
+        or not keys
+        or not all(isinstance(k, str) and k and not any(ch.isspace() for ch in k) for k in keys)
+    ):
+        raise _CliError("invalid_params", "invalid keys", code=2)
+    machine, tid, term = _resolve_terminal(state, target)
+    addr = _address(machine, tid)
+    if term.get("state") == "finished":
+        raise _CliError("finished", f"terminal {addr} has already finished", code=11)
+    state["records"].append(
+        {
+            "action": "keys",
+            "machine": machine,
+            "tid": tid,
+            "address": addr,
+            "name": term.get("name"),
+            "keys": list(keys),
+        }
+    )
+    for k in dict.fromkeys(keys):
+        _react(state, "keys", machine, tid, execs, key=k)
+    _react(state, "keys", machine, tid, execs, key=None)
+    status_obj = term.get("status") if isinstance(term.get("status"), dict) else None
+    return {
+        "status": status_obj.get("state") if status_obj else None,
+        "turn": int(term.get("turn", 0)),
+    }
+
+
+def _wait_terminal(
+    state: dict,
+    target: str,
+    *,
+    timeout: object = None,
+    execs: list[tuple[list[str], str]],
+) -> dict:
+    machine, tid, term = _resolve_terminal(state, target)
+    addr = _address(machine, tid)
+    state["records"].append(
+        {
+            "action": "wait",
+            "machine": machine,
+            "tid": tid,
+            "address": addr,
+            "name": term.get("name"),
+            "timeout": timeout,
+        }
+    )
+    _react(state, "wait", machine, tid, execs)
+    _react(state, "poll", machine, tid, execs)
+    if term.get("state") == "finished":
+        return {
+            "terminal": addr,
+            "ended": True,
+            "reason": "exit",
+            "status": None,
+            "exit_code": term.get("exit_code"),
+            "signal": term.get("signal"),
+            "turn": int(term.get("turn", 0)),
+            "children": [],
+        }
+    status_obj = term.get("status") if isinstance(term.get("status"), dict) else None
+    cur_status = status_obj.get("state") if status_obj else None
+    if cur_status == "working":
+        return {
+            "terminal": addr,
+            "ended": False,
+            "reason": "timeout",
+            "status": "working",
+            "turn": int(term.get("turn", 0)),
+            "children": [],
+        }
+    return {
+        "terminal": addr,
+        "ended": True,
+        "reason": "status",
+        "status": cur_status,
+        "turn": int(term.get("turn", 0)),
+        "children": [],
+    }
+
+
+def _label_terminal(state: dict, target: str, labels: dict) -> dict:
+    if not isinstance(labels, dict) or not labels:
+        raise _CliError("invalid_params", "labels must be a non-empty object", code=2)
+    for k, v in labels.items():
+        if not isinstance(k, str) or not k or any(ch.isspace() for ch in k) or "=" in k or "\n" in k or "\r" in k:
+            raise _CliError("invalid_params", f"invalid label key: {k!r}", code=2)
+        if not isinstance(v, str) or "\n" in v or "\r" in v:
+            raise _CliError("invalid_params", f"invalid label value for {k!r}", code=2)
+    machine, tid, term = _resolve_terminal(state, target)
+    addr = _address(machine, tid)
+    lbl = term.setdefault("labels", {})
+    for k, v in labels.items():
+        if v == "":
+            lbl.pop(k, None)
+        else:
+            lbl[k] = v
+    state["records"].append(
+        {
+            "action": "label",
+            "machine": machine,
+            "tid": tid,
+            "address": addr,
+            "name": term.get("name"),
+            "labels": dict(labels),
+        }
+    )
+    return _terminal_view(machine, tid, term)
+
+
 def _server_status(state: dict) -> dict:
     live = 0
     finished = 0
@@ -368,11 +774,15 @@ def _server_status(state: dict) -> dict:
     return out
 
 
-def _handle_rpc_request(state: dict, req: dict) -> dict:
+def _handle_rpc_request(state: dict, req: dict, execs: list[tuple[list[str], str]]) -> dict:
     req_id = req.get("id")
     method = req.get("method", "")
     params = req.get("params") or {}
-    rule = _match_failure(state, f"rpc:{method}", who=params.get("terminal"))
+    raw_target = params.get("terminal")
+    target_str = str(raw_target or "")
+    target_machine, _ = _split_target(target_str) if raw_target is not None else (str(params.get("on") or ""), "")
+    who = target_str if raw_target is not None else (params.get("name") if isinstance(params.get("name"), str) else None)
+    rule = _match_failure(state, f"rpc:{method}", who=who, machine=target_machine)
     if rule is not None:
         return {
             "jsonrpc": "2.0",
@@ -397,16 +807,35 @@ def _handle_rpc_request(state: dict, req: dict) -> dict:
                 "terminals": terminals,
             }
         elif method == "terminal.get":
-            m_name, tid, term = _resolve_terminal(state, str(params.get("terminal") or ""))
+            m_name, tid, term = _resolve_terminal(state, target_str)
+            _react(state, "poll", m_name, tid, execs)
             result = _terminal_view(m_name, tid, term)
         elif method == "terminal.read":
-            _, _, term = _resolve_terminal(state, str(params.get("terminal") or ""))
+            _, _, term = _resolve_terminal(state, target_str)
             lines = int(params.get("lines") or 0)
             result = _read_terminal(term, lines)
+        elif method == "terminal.run":
+            result = _run_terminal(state, params, execs)
+        elif method == "terminal.send":
+            result = _send_terminal(
+                state,
+                target_str,
+                params.get("text"),
+                force=bool(params.get("force", False)),
+                if_status=params.get("if"),
+                wait=bool(params.get("wait", False)),
+                execs=execs,
+            )
+        elif method == "terminal.keys":
+            result = _keys_terminal(state, target_str, params.get("keys"), execs=execs)
+        elif method == "terminal.wait":
+            result = _wait_terminal(state, target_str, timeout=params.get("timeout"), execs=execs)
+        elif method == "terminal.label":
+            result = _label_terminal(state, target_str, params.get("labels"))
         elif method == "terminal.kill":
-            result = _kill_terminal(state, str(params.get("terminal") or ""))
+            result = _kill_terminal(state, target_str)
         elif method == "terminal.rm":
-            result = _rm_terminal(state, str(params.get("terminal") or ""))
+            result = _rm_terminal(state, target_str)
         elif method == "machine.list":
             machines = [_machine_view(m, w) for m, w in state["machines"].items() if m != ""]
             result = {"machines": machines}
@@ -449,7 +878,65 @@ def _parse_flag_pairs(args: list[str], flag: str) -> tuple[list[str], list[str]]
     return values, rest
 
 
-def _run_cli(state: dict, argv: list[str]) -> tuple[int, str, str]:
+def _parse_kv_pairs(items: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise _CliError("invalid_params", f"expected KEY=VALUE, got {item!r}", code=2)
+        k, v = item.split("=", 1)
+        out[k] = v
+    return out
+
+
+def _parse_run_cli(sub: list[str]) -> dict:
+    labels: list[str] = []
+    pos: list[str] = []
+    opts: dict[str, object] = {}
+    i = 0
+    while i < len(sub):
+        arg = sub[i]
+        if arg == "--":
+            pos.extend(sub[i + 1 :])
+            break
+        if arg in ("--no-parent", "--no-notify", "--outlive-parent", "--rm", "--keep", "--bg"):
+            opts[arg[2:].replace("-", "_")] = True
+            i += 1
+        elif arg == "--label" and i + 1 < len(sub):
+            labels.append(sub[i + 1])
+            i += 2
+        elif arg.startswith("--label="):
+            labels.append(arg.split("=", 1)[1])
+            i += 1
+        elif arg in ("--name", "--cwd", "--on", "--parent", "--timeout") and i + 1 < len(sub):
+            opts[arg[2:]] = sub[i + 1]
+            i += 2
+        elif any(arg.startswith(p) for p in ("--name=", "--cwd=", "--on=", "--parent=", "--timeout=")):
+            k, v = arg.split("=", 1)
+            opts[k[2:]] = v
+            i += 1
+        else:
+            pos.extend(sub[i:])
+            break
+    timeout_raw = opts.get("timeout")
+    timeout_val = float(timeout_raw) if timeout_raw is not None else None
+    return {
+        "argv": pos,
+        "cwd": opts.get("cwd"),
+        "labels": _parse_kv_pairs(labels),
+        "name": opts.get("name"),
+        "no_notify": bool(opts.get("no_notify", False)),
+        "no_parent": bool(opts.get("no_parent", False)),
+        "on": opts.get("on"),
+        "outlive_parent": bool(opts.get("outlive_parent", False)),
+        "parent": opts.get("parent"),
+        "keep": bool(opts.get("keep", False)),
+        "rm": bool(opts.get("rm", False)),
+        "wait": not bool(opts.get("bg", False)),
+        "timeout": timeout_val,
+    }
+
+
+def _run_cli(state: dict, argv: list[str], execs: list[tuple[list[str], str]]) -> tuple[int, str, str]:
     if not argv:
         return 2, "", "Usage: hc [COMMAND]\n"
     if argv[0] in ("--version", "-V"):
@@ -487,7 +974,7 @@ def _run_cli(state: dict, argv: list[str]) -> tuple[int, str, str]:
             except json.JSONDecodeError as exc:
                 responses.append(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}))
                 continue
-            responses.append(json.dumps(_handle_rpc_request(state, req), ensure_ascii=False))
+            responses.append(json.dumps(_handle_rpc_request(state, req, execs), ensure_ascii=False))
         return 0, ("\n".join(responses) + ("\n" if responses else "")), ""
 
     _server_not_running_check(state)
@@ -538,6 +1025,7 @@ def _run_cli(state: dict, argv: list[str]) -> tuple[int, str, str]:
                 return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
             _raise_for_failure(rule)
         m_name, tid, term = _resolve_terminal(state, target)
+        _react(state, "poll", m_name, tid, execs)
         return 0, json.dumps(_terminal_view(m_name, tid, term), ensure_ascii=False) + "\n", ""
 
     if cmd == "read":
@@ -574,6 +1062,79 @@ def _run_cli(state: dict, argv: list[str]) -> tuple[int, str, str]:
         view = _rm_terminal(state, target)
         return 0, json.dumps(view, ensure_ascii=False) + "\n", ""
 
+    if cmd == "run":
+        params = _parse_run_cli(sub)
+        machine = str(params.get("on") or "")
+        rule = _match_failure(state, "run", who=params.get("name"), machine=machine)
+        if rule is not None:
+            if rule.get("stdout") is not None or rule.get("stderr") is not None:
+                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
+            _raise_for_failure(rule)
+        view = _run_terminal(state, params, execs)
+        if as_json:
+            return 0, json.dumps(view, ensure_ascii=False) + "\n", ""
+        return 0, f"{view['address']}\n", ""
+
+    if cmd == "send":
+        force = "--force" in sub
+        wait = "--wait" in sub
+        rest = [a for a in sub if a not in ("--force", "--wait")]
+        if_vals, rest = _parse_flag_pairs(rest, "--if")
+        timeout_vals, rest = _parse_flag_pairs(rest, "--timeout")
+        del timeout_vals
+        if_status = if_vals[-1] if if_vals else None
+        if if_status is not None and if_status not in ("idle", "working"):
+            raise _CliError("invalid_params", f"invalid --if value: {if_status!r}", code=2)
+        target = rest[0] if len(rest) >= 1 else ""
+        text = rest[1] if len(rest) >= 2 else ""
+        machine, _ = _split_target(target)
+        rule = _match_failure(state, "send", who=target, machine=machine)
+        if rule is not None:
+            if rule.get("stdout") is not None or rule.get("stderr") is not None:
+                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
+            _raise_for_failure(rule)
+        res = _send_terminal(state, target, text, force=force, if_status=if_status, wait=wait, execs=execs)
+        return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
+
+    if cmd == "keys":
+        target = sub[0] if len(sub) >= 1 else ""
+        keys = sub[1:]
+        machine, _ = _split_target(target)
+        rule = _match_failure(state, "keys", who=target, machine=machine)
+        if rule is not None:
+            if rule.get("stdout") is not None or rule.get("stderr") is not None:
+                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
+            _raise_for_failure(rule)
+        res = _keys_terminal(state, target, keys, execs=execs)
+        return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
+
+    if cmd == "wait":
+        timeout_vals, rest = _parse_flag_pairs(sub, "--timeout")
+        _children_vals, rest = _parse_flag_pairs(rest, "--children")
+        _output_vals, rest = _parse_flag_pairs(rest, "--output")
+        target = rest[0] if rest else ""
+        machine, _ = _split_target(target)
+        rule = _match_failure(state, "wait", who=target, machine=machine)
+        if rule is not None:
+            if rule.get("stdout") is not None or rule.get("stderr") is not None:
+                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
+            _raise_for_failure(rule)
+        timeout_val = float(timeout_vals[-1]) if timeout_vals else None
+        res = _wait_terminal(state, target, timeout=timeout_val, execs=execs)
+        return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
+
+    if cmd == "label":
+        target = sub[0] if len(sub) >= 1 else ""
+        pairs = _parse_kv_pairs(sub[1:])
+        machine, _ = _split_target(target)
+        rule = _match_failure(state, "label", who=target, machine=machine)
+        if rule is not None:
+            if rule.get("stdout") is not None or rule.get("stderr") is not None:
+                return int(rule.get("exit", 1)), str(rule.get("stdout") or ""), str(rule.get("stderr") or "")
+            _raise_for_failure(rule)
+        res = _label_terminal(state, target, pairs)
+        return 0, json.dumps(res, ensure_ascii=False) + "\n", ""
+
     raise _CliError("invalid", f"fake_hc: unsupported command {' '.join(argv)}", code=2)
 
 
@@ -583,14 +1144,27 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(json.dumps({"error": {"kind": "server_not_running", "message": f"missing {STATE_ENV}"}}) + "\n")
         return 1
     args = list(sys.argv[1:] if argv is None else argv)
+    execs: list[tuple[list[str], str]] = []
     with _locked(state_path) as state:
         try:
-            code, stdout, stderr = _run_cli(state, args)
+            code, stdout, stderr = _run_cli(state, args, execs)
         except _CliError as exc:
             err_obj = {"error": {"kind": exc.kind, "message": exc.message}}
             if exc.hint:
                 err_obj["error"]["hint"] = exc.hint
             code, stdout, stderr = exc.code, "", json.dumps(err_obj, ensure_ascii=False) + "\n"
+    if execs:
+        with open(Path(state_path).parent / "exec.log", "ab") as log:
+            for cmd_argv, exec_stdin in execs:
+                subprocess.run(
+                    cmd_argv,
+                    input=exec_stdin,
+                    text=True,
+                    stdout=log,
+                    stderr=log,
+                    env={**os.environ, STATE_ENV: str(state_path)},
+                    check=True,
+                )
     if stdout:
         sys.stdout.write(stdout)
     if stderr:
@@ -669,6 +1243,7 @@ def add_terminal(
     reason: str | None = None,
     rm: bool = False,
     keep: bool = False,
+    env: dict[str, str] | None = None,
     foreground_none: bool = False,
 ) -> str:
     """添加一台终端（本机或远端），返回完整地址（如 `t1` 或 `box/t1`）。"""
@@ -690,6 +1265,8 @@ def add_terminal(
         chosen_tid = tid or f"t{doc['next_tid']}"
         if tid is None:
             doc["next_tid"] = int(doc["next_tid"]) + 1
+        elif chosen_tid.startswith("t") and chosen_tid[1:].isdigit():
+            doc["next_tid"] = max(int(doc["next_tid"]), int(chosen_tid[1:]) + 1)
         term_pid = _check_pid(doc, pid) if pid is not None else _alloc_pid(doc)
         if state == "finished":
             foreground = None
@@ -721,6 +1298,8 @@ def add_terminal(
             "cols": 120,
             "created_ms": int(created_ms),
             "cwd": str(cwd),
+            "die_with_parent": False,
+            "env": {str(k): str(v) for k, v in (env or {}).items()},
             "exit_code": exit_code,
             "finished_ms": int(created_ms) + 1000 if state == "finished" else None,
             "foreground": foreground,
@@ -818,11 +1397,152 @@ def removed(path: str | Path) -> list[dict]:
         return [r for r in doc["records"] if r.get("action") == "rm"]
 
 
+def add_reaction(
+    path: str | Path,
+    *,
+    on: str,
+    who: str | None = None,
+    then: list[dict],
+    key: str | None = None,
+    machine: str = "",
+) -> None:
+    """添加规则：当某台终端发生 `on` 动作时依次执行 `then` 中的状态变更。"""
+    with _locked(path) as doc:
+        doc.setdefault("reactions", []).append(
+            {
+                "on": on,
+                "who": who,
+                "then": [dict(step) for step in then],
+                "key": key,
+                "machine": machine,
+                "done": 0,
+            }
+        )
+
+
+def set_status(path: str | Path, who: str, status: str | None, *, machine: str = "") -> None:
+    """直接修改终端当前报告的 AI 状态。"""
+    with _locked(path) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        _, _, term = _resolve_terminal(doc, target)
+        _set_term_status(term, status)
+
+
+def set_screen(
+    path: str | Path,
+    who: str,
+    text: str,
+    *,
+    history: str | None = None,
+    machine: str = "",
+) -> None:
+    """直接修改终端屏幕（与可选历史缓冲）文本。"""
+    with _locked(path) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        _, _, term = _resolve_terminal(doc, target)
+        term["screen_text"] = text
+        if history is not None:
+            term["history_text"] = history
+
+
+def set_labels(path: str | Path, who: str, labels: dict[str, str], *, machine: str = "") -> None:
+    """直接修改终端标签（空串删去对应键）。"""
+    with _locked(path) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        _, _, term = _resolve_terminal(doc, target)
+        lbl = term.setdefault("labels", {})
+        for k, v in labels.items():
+            if v == "":
+                lbl.pop(k, None)
+            else:
+                lbl[k] = v
+
+
+def _matching_records(path: str | Path, action: str | None, who: str | None, machine: str = "") -> list[dict]:
+    with _locked(path, write=False) as doc:
+        target_tid: str | None = None
+        target_name: str | None = who
+        if who is not None:
+            try:
+                m_resolved, tid_resolved, term = _resolve_terminal(doc, f"{machine}/{who}" if machine and "/" not in who else who)
+                if m_resolved == machine:
+                    target_tid = tid_resolved
+                    target_name = term.get("name")
+            except _CliError:
+                pass
+        out: list[dict] = []
+        for rec in doc.get("records") or ():
+            if action is not None and rec.get("action") != action:
+                continue
+            if rec.get("machine", "") != machine:
+                continue
+            if who is not None:
+                if target_tid is not None:
+                    if rec.get("tid") != target_tid:
+                        continue
+                elif rec.get("name") != target_name and rec.get("address") != who and rec.get("tid") != who:
+                    continue
+            out.append(rec)
+        return out
+
+
+def received(path: str | Path, who: str, *, machine: str = "") -> list[str]:
+    """返回指定终端经 `send` 收到的文本列表，依次。"""
+    return [str(r["text"]) for r in _matching_records(path, "send", who, machine=machine)]
+
+
+def keys(path: str | Path, who: str, *, machine: str = "") -> list[str]:
+    """返回指定终端经 `keys` 按过的键列表，依次展平。"""
+    out: list[str] = []
+    for r in _matching_records(path, "keys", who, machine=machine):
+        out.extend(str(k) for k in r.get("keys") or ())
+    return out
+
+
+def env_of(path: str | Path, who: str, *, machine: str = "") -> dict[str, str]:
+    """返回指定终端记录到的环境变量映射。"""
+    with _locked(path, write=False) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        _, _, term = _resolve_terminal(doc, target)
+        return dict(term.get("env") or {})
+
+
+def labels_of(path: str | Path, who: str, *, machine: str = "") -> dict[str, str]:
+    """返回指定终端当前的标签映射。"""
+    with _locked(path, write=False) as doc:
+        target = f"{machine}/{who}" if machine and "/" not in who else who
+        _, _, term = _resolve_terminal(doc, target)
+        return dict(term.get("labels") or {})
+
+
+def launched(path: str | Path, *, machine: str = "") -> list[dict]:
+    """返回经 `run` 记录的启动列表，依次。"""
+    return _matching_records(path, "run", None, machine=machine)
+
+
 def install_fake_hc(path: str | Path) -> Path:
-    """把假 `hc` 装到以后每次 `run` 的 PATH 上，返回装它的目录。"""
+    """把假 `hc` 装到以后每次 `run` 的 PATH 上，并放伴生 `herdr` 替身防落入 real/fake-bin。"""
     from . import run
 
-    return run.install_fake("hc", Path(__file__), STATE_ENV, path)
+    fake_dir = run.install_fake("hc", Path(__file__), STATE_ENV, path)
+    herdr_stub = fake_dir / "herdr"
+    fake_herdr_py = Path(__file__).resolve().with_name("fake_herdr.py")
+    herdr_stub.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                'if [ -n "${ORCBOARD_FAKE_HERDR_STATE:-}" ]; then',
+                f"  exec {shlex.quote(sys.executable)} -I {shlex.quote(str(fake_herdr_py))} \"$@\"",
+                "fi",
+                'echo \'{"error":{"code":"server_not_running","message":"herdr is unavailable"}}\' >&2',
+                "exit 127",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    herdr_stub.chmod(0o755)
+    return fake_dir
 
 
 if __name__ == "__main__":

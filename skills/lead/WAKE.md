@@ -39,16 +39,25 @@ Handle each printed line in order:
   (its hooks block, which a live session cannot reload) differs from
   `skill-hooks-baseline`. `--entry` hashes only that frontmatter block, so body
   edits and sync notice blocks never change it. When `content-changed` is
-  printed with it, handle only this line: the successor records both baselines
-  in preflight. Wait for a stable point (no pending PASS waiting for merge, and
-  all relays waiting for workers), then run
-  `python3 <skill-dir>/scripts/seat.py successor` in the background with
-  Claude Code's `run_in_background`; the script sends
-  `/lead succeed <current pane>` to the new session. Wait for `ok:` or
-  `failed:`. On `ok:`, stop the background successor task if it is still
-  listed, then handle the takeover prompt normally. When the takeover prompt
-  arrives, stop that background task before replying `HANDED-OFF`. On
-  `failed:`, report the entire line to the Owner.
+  printed with it, handle only this line: the restarted/successor session records
+  both baselines in preflight. Wait for a stable point (no pending PASS waiting
+  for merge, and all relays waiting for workers). Then follow the active mode:
+  - When `ORCBOARD_LEAD_LOOP=1` (in-place `lead-loop` session under hc): update
+    `HANDOFF.md` (`正在想：` and `下一步：`), stop `watch.py`, record the restart
+    in `decisions.md`, launch `python3 <skill-dir>/scripts/seat.py successor` in
+    the background with Claude Code's `run_in_background` (`cmd_successor` waits
+    until this pane reaches `idle`/`done`, sends `"/exit"`, and prints
+    `ok: in-place <pane>`), then finish this turn. When `lead-loop` restarts
+    `/lead` in place, step 1 runs `seat.py check` -> `seat.py claim`
+    to refresh `seat.json`.
+  - When `ORCBOARD_LEAD_LOOP` is not set (cross-tab succession): run
+    `python3 <skill-dir>/scripts/seat.py successor` in the background with
+    Claude Code's `run_in_background`; the script opens a new tab and sends
+    `/lead succeed <current pane>` to the new session. Wait for `ok:` or
+    `failed:`. On `ok:`, stop the background successor task if it is still
+    listed, then handle the takeover prompt normally. When the takeover prompt
+    arrives, stop that background task before replying `HANDED-OFF`.
+  On `failed:`, report the entire line to the Owner.
 - `watch: not running`: `watch.py` is not running for this project, yet the
   project still has work (an unmerged `relay-*.json`, or a worker of this prefix
   in this workspace). Restart it now as a background task with the command in

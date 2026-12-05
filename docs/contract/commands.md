@@ -8,7 +8,7 @@
 
 | 块 | 组 |
 |---|---|
-| 入口和安装 | 不带组，就是今天 `orcboard` 的老词：不带词、`start`、`stop`、`restart`、`status`、`open`、`logs`、`run`、`autostart`、`hooks`、`doctor`、`tunnel`、`ui-build`、`lead` |
+| 入口和安装 | 不带组，就是今天 `orcboard` 的老词：不带词、`start`、`stop`、`restart`、`status`、`open`、`logs`、`run`、`autostart`、`hooks`、`doctor`、`tunnel`、`ui-build`、`lead`、`lead-loop` |
 | 底座 | `term` / `ai` — 终端、各家 AI 的工具表 |
 | 防泄露 | `privacy` |
 | 派工 | `dispatch` |
@@ -150,3 +150,13 @@
 - `--json` 的 schema：`docs/contract/schemas/commands/term-open.schema.json`（失败时 `docs/contract/schemas/commands/term-error.schema.json`；例外：用法错不出 JSON，即使带了 `--json` 也只打标准错误，第一行 `usage:`，标准输出空，退出 2）。
 - 会用到的退出码：0、1（`gone`：新窗格打开后立即消失）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。
 - 会写哪些文件：无（只新建终端标签页并在需要时运行命令或启动 AI；失败时回滚关闭半截标签页）。
+
+### `orcboard lead-loop`
+
+- 命令：`orcboard lead-loop [-- <claude 参数>…]`
+- 做什么（一句）：在 hc 领队窗格内作为常驻外层循环运行 Claude Code：通过底座 `set_labels` 写入 `orc.session_id`，正常退出 `0` 时换新 UUID 更新标签并带 `"/lead"` 原地重启，非零退出或 60 秒内连续正常退出 3 次时熔断停止。
+- 参数：`--` 之后原样透传给 `claude` 的参数列表（首轮为 `claude --session-id <uid> <参数…>`；第 2 轮起追加 `"/lead"`）。
+- 文字输出的行首词：无（交互式会话输出直接透传 Claude Code；停止或熔断原因走标准错误 `lead-loop: …`）。
+- `--json` 的 schema：无（交互式监督循环，不设 `--json`）。
+- 会用到的退出码：0（正常结束）、1（60 秒内连续正常退出 3 次触发熔断或启动失败）、127（找不到 `claude`）或沿用 `claude` 的非零退出码。
+- 会写哪些文件：无本地文件（仅经 `terminal.set_labels` 更新当前终端的 `orc.session_id` 标签）。

@@ -31,6 +31,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
 from tests.support import run
 
@@ -224,6 +225,37 @@ class HerdrDownTest(LeadViaBaseCase):
         self.assertEqual(len(lines), 1, f"应当只打一行：\n{text}")
         self.assertIn("失败：", lines[-1])
         self.assertIn("herdr server is not running", lines[-1])
+
+
+class HcLeadViaBaseTest(LeadViaBaseCase):
+    """hc 端 `orcboard lead` 全程经底座 `_hc._run` 调 hc。"""
+
+    def test_every_hc_call_goes_through_the_base_and_down_prints_one_line(self):
+        run.clear_fakes()
+        hc_state = self.root / "hc" / "state.json"
+        fhc.init_state(hc_state)
+        fhc.install_fake_hc(hc_state)
+        cli = load_cli()
+        terminal_mod = importlib.import_module("orc.base.terminal")
+        terminal_mod._reset_hc_cooldown()
+        hc_backend = importlib.import_module("orc.base._hc")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {**run.fake_env(), **self.env()}), \
+                mock.patch.object(hc_backend, "_run", wraps=hc_backend._run) as via_hc, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            for name in DROPPED_ENV:
+                os.environ.pop(name, None)
+            code = cli.main(["lead", PROJECT])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.assertGreaterEqual(via_hc.call_count, 3)
+        self.assertEqual(fhc.received(hc_state, LEAD), ["/lead"])
+
+        fhc.set_down(hc_state, True)
+        down = run.orcboard("lead", PROJECT, cwd=self.root, env={**self.env(), "HC_TERMINAL_ID": "t1"})
+        text = down.out + down.err
+        self.assertEqual(down.code, 1, text)
+        self.assertNotIn("Traceback", text)
+        self.assertEqual(len([line for line in text.splitlines() if line.strip()]), 1, text)
 
 
 if __name__ == "__main__":

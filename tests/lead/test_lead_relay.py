@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import fake_herdr, run
+from tests.support import fake_hc, fake_herdr, run
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "skills" / "lead" / "scripts"
@@ -1183,6 +1183,120 @@ class RunCmdGuardEnvTest(unittest.TestCase):
                 self.assertTrue(json.loads(done.stdout) == ["required", mark, str(SHIM)],
                                 "子进程收到的不是调用方环境叠上拦截环境")
                 self.assertEqual([line.split()[0] for line in logged], ["RUN:", "EXIT"])
+
+
+class HcRelayUnitTest(unittest.TestCase):
+    """hc 下 Relay 行为（#244）：`Relay.open_tab` 两步不改、`_dispatch_worker_with_tab` 一步派工、`done` 兼容、`reclaim` 遇 `set_alias` unsupported 直恢复。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-hc-relay-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(run.clear_fakes)
+        self.repo = self.tmp / "storefront"
+        self.coord = self.tmp / "coord"
+        self.worktrees = self.tmp / "worktrees"
+        for directory in (self.repo, self.coord, self.worktrees / "orc-x7"):
+            directory.mkdir(parents=True)
+        (self.coord / "dispatch.json").write_text(json.dumps({"privacy": "off"}), encoding="utf-8")
+
+        self.hc = self.tmp / "hc" / "state.json"
+        fake_hc.init_state(self.hc)
+        fake_hc.add_terminal(
+            self.hc,
+            str(self.repo),
+            tid="t1",
+            name="lead-proj",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "proj", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "lead"},
+        )
+        fake_hc.add_terminal(
+            self.hc,
+            str(self.worktrees / "orc-x7"),
+            tid="t2",
+            name="orc-x7",
+            template="claude",
+            status="idle",
+            labels={"orc.project": "proj", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "orc-x7"},
+        )
+        fake_hc.install_fake_hc(self.hc)
+
+        env = {key: value for key, value in os.environ.items()
+               if key not in GIT_HOOK_VARS and not key.startswith(("LEAD_", "HERDR_"))}
+        env.update(run.fake_env())
+        env["HC_TERMINAL_ID"] = "t1"
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        args = argparse.Namespace(
+            issue=7, prefix="orc", repo=self.repo, target="dev", worktree_root=self.worktrees, risk="normal",
+            impl_agent="", impl_account="", impl_model="", impl_effort="", pin=None, pick=None,
+            start="implement", max_rounds=2, coord_dir=self.coord, workspace=None, poll_interval=1.0,
+            dispatch_max_retries=12,
+        )
+        self.runner = relay.Relay(args)
+
+    def test_open_tab_stays_unmanaged_and_wait_worker_accepts_done_and_finished(self):
+        info = self.runner.open_tab("orc-t7", self.worktrees / "orc-x7")
+        self.assertTrue(isinstance(info, terminal.TermInfo))
+        self.assertNotIn("orc.managed", fake_hc.labels_of(self.hc, info.ref))
+
+        fake_hc.set_status(self.hc, "orc-x7", "done")
+        status, _ = self.runner.wait_worker("orc-x7", "t2")
+        self.assertEqual(status, "done")
+
+        # 终端 state=finished 时 worker_status 报 alive=False，不再把已退出终端当成活着去发话。
+        fake_hc.add_terminal(
+            self.hc,
+            str(self.repo),
+            tid="t9",
+            name="orc-f7",
+            state="finished",
+            labels={"orc.project": "proj", "orc.managed": "1", "orc.kind": "claude", "orc.tab_label": "orc-f7"},
+        )
+        self.assertEqual(self.runner.worker_status("orc-f7"), (False, "", None))
+
+    def test_reclaim_agy_swap_worker_recovers_on_unsupported_set_alias(self):
+        agy_wt = self.tmp / "agy-wt"
+        agy_wt.mkdir()
+        subprocess.run(["git", "-C", str(agy_wt), "init", "-q"], check=True)
+        tid = fake_hc.add_terminal(
+            self.hc,
+            str(agy_wt),
+            name="orc-x7-hop",
+            template="agy",
+            status="idle",
+            screen="Do you trust this folder?\n1. Yes, I trust this folder\n",
+            labels={"orc.project": "proj", "orc.managed": "1", "orc.kind": "agy", "orc.tab_label": "orc-x7-hop"},
+        )
+        self.runner.state["workers"] = {"implement": {"name": "orc-x7-hop", "pane": tid}}
+        self.assertTrue(self.runner.reclaim_agy_swap_worker("implement", "orc-x7-hop", tid))
+        self.assertEqual(self.runner.state["workers"]["implement"]["pane"], tid)
+        self.assertEqual(fake_hc.keys(self.hc, "orc-x7-hop"), ["enter"])
+
+    def test_hc_backend_dispatches_via_dispatch_worker_new_tab(self):
+        self.assertTrue(self.runner._uses_hc_backend())
+        wt = self.worktrees / "orc-x7"
+        with mock.patch.object(self.runner, "open_tab", side_effect=AssertionError("hc 不应走 open_tab")), \
+             mock.patch.object(
+                 self.runner,
+                 "dispatch_worker_new_tab",
+                 return_value={"tab_id": "ws1:orc-t7", "pane": "t5", "name": "orc-t7", "agent": "sonnet"},
+             ) as new_tab_mock:
+            self.runner.state["workers"] = {"test-writer": {"name": "orc-t7", "session_id": "sid-tw-9"}}
+            name, pane, detail = self.runner.handoff_fixer_to_test_writer(
+                test_files=["tests/test_demo.py"],
+                old_worker_name="",
+                old_role="fixer",
+                worktree=wt,
+                review_link="https://example.invalid/pr/12",
+                curr_round=1,
+                post_note=False,
+            )
+        self.assertEqual((name, pane, detail), ("orc-t7", "t5", "t5"))
+        new_tab_mock.assert_called_once()
+        self.assertEqual(new_tab_mock.call_args.kwargs.get("resume_session"), "sid-tw-9")
 
 
 if __name__ == "__main__":
