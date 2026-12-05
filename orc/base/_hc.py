@@ -188,7 +188,10 @@ def _run(
         raise terminal.TerminalError(f"hc {cmd_label}: {exc}", kind="error", remote=remote) from exc
     except subprocess.TimeoutExpired:
         raise terminal.TerminalError(
-            f"hc {cmd_label}: timed out after {timeout}s", kind="timeout", remote=remote
+            f"hc {cmd_label}: timed out after {timeout}s",
+            kind="timeout",
+            remote=remote,
+            code="timeout",
         ) from None
 
     if out.returncode != 0:
