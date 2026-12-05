@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from act import outbox
+import act.lead_wake
 import act.owner_nudge
 import act.remote_send
 import act.web_push_runner
@@ -96,6 +97,7 @@ class Poller(BoardViews, OwnerActions, SendActions, LeadReads, PollLoop):
         self.auto_notify = auto_notify.AutoNotify(data=an_data)
         self.machines = jobs.machines.Machines(self)  # the remote Herdr machines (#2612); main() starts it
         self.remote_send = act.remote_send.RemoteSend(self)  # sends the remote outbox items (#2622); main() starts it
+        self.lead_wake = act.lead_wake.LeadWakeRunner(self)  # single-backend lead wake thread (#247); main() starts it
 
     def hook_ask(self, body):
         """POST /api/hook/ask (#1380): a question the Claude Code hook registers. Only a current lead's pane is
@@ -230,8 +232,10 @@ def main():
     poller.machines.start()  # read-only commands only, so a read-only board runs it too (#2612)
     if not readonly.ENABLED:
         poller.remote_send.start()  # it types on remote panes: a read-only board sends nothing (#2622)
+        poller.lead_wake.start()  # wakes leads via outbox: read-only board sends nothing (#247)
         jobs.ui_publish.start_publisher()
-    jobs.liveness.Liveness(poller).start()
+    liveness = jobs.liveness.Liveness(poller)
+    liveness.start()
     web.handler.Handler.poller = poller
     resource_board = resources.Resources(seen_path=resources.ready_seen_path())
     resource_board.start_background()  # the background check (#702): first 10 minutes after start, then every 2 hours
@@ -271,5 +275,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        liveness.stop()
+        poller.lead_wake.stop()
         web.events.close_all()
 

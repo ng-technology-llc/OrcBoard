@@ -337,6 +337,9 @@ class PollLoop(threading.Thread):
         beats.step("poll", "notify")
         self._notify_leads(snap, now)
         self._deliver_held(snap, now)
+        lead_wake = getattr(self, "lead_wake", None)
+        if lead_wake is not None and hasattr(lead_wake, "wake"):
+            lead_wake.wake()
 
 
     def _keep_poll_reads(self, found):

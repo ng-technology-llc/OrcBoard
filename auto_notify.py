@@ -101,7 +101,9 @@ def problems_of(project, busy=False):
         return []
     kinds = []
     watchdog = project.get("watchdog") or {}
-    if (watchdog.get("state") in ("stopped", "reported") and watchdog.get("has_live_work")
+    if (not watchdog.get("single_backend")
+            and watchdog.get("state") in ("stopped", "reported")
+            and watchdog.get("has_live_work")
             and not watchdog.get("unknown")):
         kinds.append("watchdog")
     if relay_issues(project, busy):
@@ -115,7 +117,10 @@ def held_of(project):
     lead = project.get("lead") if isinstance(project, dict) else None  # copy-ok: 接口字段
     if not isinstance(lead, dict):
         return []
-    return ["watchdog"] if (project.get("watchdog") or {}).get("unknown") else []
+    watchdog = project.get("watchdog") or {}
+    if watchdog.get("single_backend"):
+        return []
+    return ["watchdog"] if watchdog.get("unknown") else []
 
 
 def relay_notes(project):

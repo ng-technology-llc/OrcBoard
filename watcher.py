@@ -17,13 +17,15 @@ from datetime import datetime
 from pathlib import Path
 
 from domain.workers import NO_TOOL_SECONDS
-from orc.base import github, terminal
+from orc.base import github, projects, terminal
 from orc.base.terminal import TerminalError
 import infer
 import readonly
 import common.beats as beats
 from collect import transcript_locate, transcript_progress, transcript_reader
+from domain import lead_wake as domain_lead_wake
 from domain import question_text
+import store.db as store_db
 from collect import relays
 from common.names import is_lead_name
 from domain.screen import parse_model_arg, parse_stall_screen
@@ -935,6 +937,38 @@ class Watcher:
         _, running, known = self._watch_procs
         return running, known
 
+    def _single_backend_takeover(self, root, ws, coords):
+        """True when single-backend lead-wake takeover is active for this project and board is writable."""
+        if getattr(readonly, "ENABLED", False):
+            return False
+        coord_flag = None
+        for coord in coords:
+            cpath = Path(coord)
+            cfg = _read_json(cpath / "lead-wake.json")
+            if isinstance(cfg, dict) and isinstance(cfg.get("enabled"), bool):
+                coord_flag = bool(cfg["enabled"])
+                break
+            marker = cpath / "single-backend"
+            if marker.is_file():
+                try:
+                    raw = marker.read_text(encoding="utf-8").strip().lower()
+                except OSError:
+                    continue
+                if raw in ("", "1", "true", "on", "yes"):
+                    coord_flag = True
+                    break
+                if raw in ("0", "false", "off", "no"):
+                    coord_flag = False
+                    break
+        prefix = projects.charter_prefix(Path(root)) or Path(root).name
+        db_flags = store_db.lead_wake_takeover_get() if store_db.is_open() else {}
+        return domain_lead_wake.resolve_takeover_enabled(
+            [ws, Path(root).name, prefix],
+            db_flags=db_flags,
+            coord_flag=coord_flag,
+            env_value=os.environ.get("ORCBOARD_LEAD_WAKE"),
+        )
+
     def _watchdogs(self, repos, now):
         """{workspace id: {"running": bool or None, "watch": watch.json or None}} for each repository (#395).
         A watchdog belongs to a repository when its coord directory is <main checkout>/<COORD_DIRS>; the process
@@ -951,6 +985,31 @@ class Watcher:
                     continue
                 if watch is None or str(data.get("updated_at") or "") > str(watch.get("updated_at") or ""):
                     watch = data
+            if self._single_backend_takeover(root, ws, coords):
+                hb_info = store_db.lead_wake_heartbeat_info() if store_db.is_open() else None
+                lw_beat = beats.snapshot().get("lead-wake") or {}
+                beat_stalled = lw_beat.get("state") == "stalled"
+                sb_active = not beat_stalled
+                scan_ts = float(now)
+                if hb_info is not None:
+                    hb_at = float(hb_info["at"])
+                    hb_fresh = (now - hb_at) <= 300 and (hb_at - now) <= 60
+                    hb_projects = hb_info.get("projects")
+                    proj_ok = (
+                        True
+                        if not isinstance(hb_projects, list)
+                        else (os.path.realpath(root) in hb_projects or ws in hb_projects)
+                    )
+                    sb_active = sb_active and hb_fresh and proj_ok
+                    scan_ts = hb_at
+                if sb_active:
+                    watch_entry = dict(watch) if isinstance(watch, dict) else {}
+                    hb_iso = domain_lead_wake.format_utc_z(scan_ts)
+                    if not isinstance(watch_entry.get("updated_at"), str) or hb_iso > watch_entry["updated_at"]:
+                        watch_entry["updated_at"] = hb_iso
+                    watch_entry.setdefault("reported", {})
+                    found[ws] = {"running": True, "single_backend": True, "watch": watch_entry}
+                    continue
             entry = {"running": None if running is None else any(coord in running for coord in coords), "watch": watch}
             if not known:
                 entry["unknown"] = True

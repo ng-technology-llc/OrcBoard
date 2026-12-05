@@ -2,7 +2,6 @@
 
 import sys
 import threading
-import time
 import traceback
 
 import common.beats as beats
@@ -35,8 +34,13 @@ class Liveness(threading.Thread):
         self.poller = poller
         self.interval = interval
         self.running = True
+        self._stop_event = threading.Event()
         self._stalled: dict[str, dict] = {}
         self._lock_held_reported = False
+
+    def stop(self):
+        self.running = False
+        self._stop_event.set()
 
     def check_once(self):
         now = beats._clock()
@@ -92,8 +96,7 @@ class Liveness(threading.Thread):
                     dump_thread_stack(name)
 
     def run(self):
-        while self.running:
-            time.sleep(self.interval)
+        while self.running and not self._stop_event.wait(timeout=self.interval):
             try:
                 self.check_once()
             except Exception:

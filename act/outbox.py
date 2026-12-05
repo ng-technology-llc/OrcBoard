@@ -30,6 +30,7 @@ from common.remote_ids import is_remote, split_remote
 from domain.remote import machine_rows
 import domain.screen
 from orc.base.terminal import TerminalError
+import readonly
 import screen_dialog
 from act import sendlog, verify
 from act.errors import HeldGone
@@ -49,7 +50,7 @@ HOOK_PICKUP_SECONDS = 15  # a hook answer waits this long for the hook's heartbe
 ESC_CLOSE_SECONDS = 15  # how long after pressing Esc we wait for a bottom usage-limit dialog to close
 REMOTE_STALE_SECONDS = 60  # a remote item with no marker this old was left by a request thread that stopped (#2622)
 
-KINDS = ("answer", "chat", "dialog_key", "dialog_answer", "auto_notify", "resume")  # dialog_answer: a hook question's answer (#1380, #1381)
+KINDS = ("answer", "chat", "dialog_key", "dialog_answer", "auto_notify", "resume", "lead_wake")  # dialog_answer: a hook question's answer (#1380, #1381)
 WINDOW_KINDS = ("answer", "dialog_key", "dialog_answer")  # these start in the withdraw window
 HANDED = "钩子已交出"  # the evidence of a hook answer nothing in the transcript contradicted
 TERMINAL_FIRST = "终端已先回答"
@@ -61,7 +62,7 @@ REMOTE_NOT_SENT = "没有发出去"  # a remote item its request thread left beh
 QUESTION_CHANGED = "问题已更新"  # a remote key whose dialog is no longer on the screen (#2618)
 SCREEN_UNREADABLE = "读不到屏幕，没有按"  # a remote key whose screen could not be read before pressing (#2618)
 IDLE_KINDS = ("chat",)  # only these wait for a free lead
-AUTO_KINDS = ("auto_notify", "resume")  # the board's own messages: not shown to the Owner, never retried by hand
+AUTO_KINDS = ("auto_notify", "resume", "lead_wake")  # the board's own messages: not shown to the Owner, never retried by hand
 LIVE = ("withdraw_window", "held_for_idle", "sending", "pending_retry", "verifying")
 OPEN = LIVE + ("uncertain", "undelivered")
 FINISHED = ("delivered", "withdrawn", "abandoned")
@@ -147,6 +148,8 @@ def put_item(raw, now=None, status=None):
     kind = raw.get("kind")
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}")
+    if kind == "lead_wake" and getattr(readonly, "ENABLED", False):
+        raise TerminalError("只读实例不发送领队唤醒", kind="readonly")
     text = str(raw.get("text") or "").strip()
     if not text:
         raise ValueError("没有内容")
@@ -577,7 +580,11 @@ def deliver_project(project, now=None, lead_idle=False, poller=None, reader=None
     now = _clock(now)
     reader = reader or (sendlog.read_screen if poller is not None else None)  # the screen is read only where a Herdr is meant
     # A remote item is never sent from here: this runs in the fast poll, which never types on a remote pane (#2617).
-    items = [i for i in list_items(project, ("held_for_idle",)) if not is_remote(i["pane"])]
+    items = [
+        i for i in list_items(project, ("held_for_idle",))
+        if not is_remote(i["pane"])
+        and not (i.get("kind") == "lead_wake" and getattr(readonly, "ENABLED", False))
+    ]
     chat = [i for i in items if i["kind"] in IDLE_KINDS]
     others = [i for i in items if i["kind"] not in IDLE_KINDS]
     units = [[i] for i in others]
