@@ -207,7 +207,7 @@ class FastCheckLeadCase(unittest.TestCase):
         self.record = self.tmp / f"{name}-lead-runs.jsonl"
         self.git(repo, "init", "-q", "-b", "main")
         for key, value in (("user.name", "Fast Check Tester"), ("user.email", "fast-check-tester@example.invalid"),
-                           ("commit.gpgsign", "false")):
+                           ("commit.gpgsign", "false"), ("diff.renames", "true")):
             self.git(repo, "config", key, value)
         (repo / "tools").mkdir()
         for source in (CHECK_FAST, CHECK_ENV):
@@ -440,6 +440,48 @@ class WholeGroupTest(FastCheckLeadCase):
                 self.assertLeadRuns(res, ["badge_ledger", "shift_notes"], ordered=False)
                 self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
 
+    def test_renamed_support_file_falls_back_to_whole_group(self):
+        """改名 tests/support/*.py 后暂存区、工作树、提交范围都保留旧路径并回退整组 tests/lead。"""
+        for mode in ("staged", "worktree", "commit_range"):
+            with self.subTest(mode=mode):
+                repo = self.make_repo(f"support-rename-{mode}", with_deps=True, with_shards=True)
+                args = ()
+                if mode == "staged":
+                    self.git(repo, "mv", SUPPORT_CLOCK, "tests/support/timer.py")
+                elif mode == "worktree":
+                    shutil.move(repo / SUPPORT_CLOCK, repo / "tests/support/timer.py")
+                    self.git(repo, "add", "--", "tests/support/timer.py")
+                else:
+                    base = self.head(repo)
+                    self.git(repo, "mv", SUPPORT_CLOCK, "tests/support/timer.py")
+                    self.git(repo, "commit", "-q", "-m", "rename clock to timer")
+                    args = (f"{base}..{self.head(repo)}",)
+                res = self.check_fast(repo, *args)
+                self.assertLeadRuns(res, ["badge_ledger", "shift_notes"], ordered=False)
+                self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
+
+        with self.subTest(mode="staged_only_index"):
+            repo = self.make_repo("support-rename-index", with_deps=True, with_shards=True)
+            self.write(repo, SHIFT_TEST, "from tests.support import clock\n\n" + SHIFT_NOTES_TEST)
+            self.git(repo, "add", "--", SHIFT_TEST)
+            self.git(repo, "commit", "-q", "-m", "shift_notes imports clock")
+            self.git(repo, "mv", SUPPORT_CLOCK, "tests/support/timer.py")
+            self.write(repo, SUPPORT_CLOCK, BASELINE_FILES[SUPPORT_CLOCK])
+            res = self.check_fast(repo)
+            self.assertLeadRuns(res, ["shift_notes"])
+            self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
+
+        with self.subTest(mode="broken_importer"):
+            repo = self.make_repo("support-rename-broken", with_deps=True, with_shards=True)
+            self.write(repo, SHIFT_TEST, "from tests.support import clock\n\n" + SHIFT_NOTES_TEST)
+            self.git(repo, "add", "--", SHIFT_TEST)
+            self.git(repo, "commit", "-q", "-m", "shift_notes imports clock")
+            self.git(repo, "mv", SUPPORT_CLOCK, "tests/support/timer.py")
+            res = self.check_fast(repo)
+            self.assertNotEqual(res.returncode, 0, f"漏改引用方时快检应当失败{shown(res)}")
+            self.assertIn("ImportError", res.stdout + res.stderr)
+            self.assertLeadRuns(res, ["badge_ledger"])
+
     def test_shared_root_harness_files_run_the_whole_group_once(self):
         """改了 tests/__init__.py 或 tests/_*.py，同样跑整个 tests/lead 一遍。"""
         for index, (label, rel) in enumerate((("tests/__init__.py", "tests/__init__.py"), ("tests/_*.py", UNDERSCORE_GUARD))):
@@ -570,6 +612,32 @@ class LeadRunInvariantTest(FastCheckLeadCase):
                     )
                 self.assertLeadRuns(res, expected, ordered=False)
                 self.assertEqual(res.returncode, 0, f"快检应当通过{shown(res)}")
+
+    def test_failing_lead_test_in_shards_fails_the_check(self):
+        """走 run_py_shards.py 分片跑 2+ 份领队测试且其中一份失败时，check-fast.sh 必须退出非 0。"""
+        cases = (
+            ("两份显式领队测试走分片且一份失败", (SHIFT_SCRIPT,)),
+            ("整组领队测试走分片且一份失败", (SKILL_DOC,)),
+        )
+        for index, (label, extra_stage) in enumerate(cases):
+            with self.subTest(label):
+                repo = self.make_repo(f"lead-shards-fail-{index}", checkq=True, with_deps=True, with_shards=True)
+                log = self.tmp / f"checkq-shards-fail-{index}.log"
+                self.write(repo, BADGE_TEST, badge_ledger_test(total=6))
+                self.git(repo, "add", "--", BADGE_TEST)
+                self.stage(repo, *extra_stage)
+                res = self.check_fast(repo, LEAD_CHECKQ_LOG=str(log), PY_SHARDS_JOBS="2")
+                calls = self.checkq_calls(log)
+                self.assertEqual(len(calls), 1, f"应当经 checkq 调用 1 次，实际 {calls}{shown(res)}")
+                cmd_words = calls[0]
+                self.assertTrue(
+                    any("run_py_shards.py" in word for word in cmd_words),
+                    f"2+ 份领队测试应当调用 run_py_shards.py，实际命令：{cmd_words}{shown(res)}",
+                )
+                self.assertNotIn("unittest", cmd_words, f"走分片时不应直接调 -m unittest：{cmd_words}")
+                self.assertLeadRuns(res, ["badge_ledger", "shift_notes"], ordered=False)
+                self.assertNotEqual(res.returncode, 0, f"分片领队测试不过时快检应当退出非 0{shown(res)}")
+                self.assertEqual(res.returncode, 1, f"分片领队测试不过时快检应当以 1 退出{shown(res)}")
 
 
 class ReferencedLineTest(unittest.TestCase):

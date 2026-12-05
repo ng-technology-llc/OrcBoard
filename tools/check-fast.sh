@@ -33,9 +33,9 @@ fi
 # skills/lead/scripts/<x>.py 对到 tests/lead/test_lead_<x>.py；tests/support/* 按 AST 传递引用只跑相关测试；对不上的及 skills/lead/、tests/lead/*、tests/__init__.py、tests/_*.py 跑整个 tests/lead。
 # 快检的选择器（check_fast_runner.py）只认 tests/test_*.py，这组由这里补上；整套仍在 CI 上跑。
 if [ -n "$1" ]; then
-  LEAD_FILES=$(git diff --name-only "${1%%..*}" "${1#*..}" 2>/dev/null || true)
+  LEAD_FILES=$(git diff --name-only --no-renames "${1%%..*}" "${1#*..}" 2>/dev/null || true)
 else
-  LEAD_FILES=$({ git diff --name-only --cached; git diff --name-only HEAD; } 2>/dev/null || true)
+  LEAD_FILES=$({ git diff --name-only --no-renames --cached; git diff --name-only --no-renames HEAD; } 2>/dev/null || true)
 fi
 LEAD_TESTS=""
 LEAD_WHOLE=""

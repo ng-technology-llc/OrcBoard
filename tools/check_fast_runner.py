@@ -181,13 +181,13 @@ def changed_files(commit_range: str | None) -> list[str]:
             print(f"check-fast: 提交范围格式应为 <from>..<to>，收到 {commit_range!r}", file=sys.stderr)
             sys.exit(1)
         result = subprocess.run(
-            ["git", "diff", "--name-only", parts[0], parts[1]],
+            ["git", "diff", "--name-only", "--no-renames", parts[0], parts[1]],
             capture_output=True, text=True, cwd=ROOT,
         )
     else:
         # 提交前：读已暂存的文件
         result = subprocess.run(
-            ["git", "diff", "--name-only", "--cached"],
+            ["git", "diff", "--name-only", "--no-renames", "--cached"],
             capture_output=True, text=True, cwd=ROOT,
         )
         if result.returncode != 0:
@@ -196,7 +196,7 @@ def changed_files(commit_range: str | None) -> list[str]:
         staged = result.stdout.strip().splitlines()
         # 也检查未暂存但已修改的文件（工作树改动）
         result2 = subprocess.run(
-            ["git", "diff", "--name-only", "HEAD"],
+            ["git", "diff", "--name-only", "--no-renames", "HEAD"],
             capture_output=True, text=True, cwd=ROOT,
         )
         unstaged = result2.stdout.strip().splitlines() if result2.returncode == 0 else []

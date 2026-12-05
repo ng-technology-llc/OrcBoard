@@ -17,7 +17,19 @@ ROOT = Path(__file__).resolve().parent.parent
 TEST_DEPS = ROOT / "tools" / "test_deps.py"
 FAST_RUNNER = ROOT / "tools" / "check_fast_runner.py"
 RUN_PY_SHARDS = ROOT / "tools" / "run_py_shards.py"
+CHECK_FAST = ROOT / "tools" / "check-fast.sh"
+CHECK_ENV = ROOT / "tools" / "check-env.sh"
 TIMEOUT = 120
+
+GIT_HOOK_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_PREFIX",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
 
 ISOLATION_ENV_VARS = (
     "LEAD_GROUP_SKIP",
@@ -41,13 +53,20 @@ def _load_module(path: Path, name: str):
 
 def _clean_child_env(tmp: Path) -> dict[str, str]:
     env = dict(os.environ)
-    for key in ISOLATION_ENV_VARS:
+    for key in GIT_HOOK_VARS + ISOLATION_ENV_VARS:
         env.pop(key, None)
+    for key in [name for name in env if name.startswith("GIT_CONFIG")]:
+        env.pop(key)
     (tmp / "home").mkdir(exist_ok=True)
     (tmp / "tmp").mkdir(exist_ok=True)
     env.update({
         "HOME": str(tmp / "home"),
+        "XDG_CONFIG_HOME": str(tmp / "xdg-config"),
         "TMPDIR": str(tmp / "tmp"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "PYTHON": sys.executable,
         "PYTHONDONTWRITEBYTECODE": "1",
     })
     return env
@@ -455,6 +474,202 @@ class CheckFastRunnerRunTestsTest(TempRepoCase):
         single_cmd = [sys.executable, "-m", "unittest", "tests/test_alpha.py", "-v"]
         fallback_cmd = [sys.executable, "-m", "unittest", "tests/test_alpha.py", "tests/test_beta.py", "-v"]
         self.assertEqual(recorded, [shards_cmd, single_cmd, fallback_cmd])
+
+
+class CheckFastRunnerRenameFallbackTest(TempRepoCase):
+    """支撑文件改名后暂存区、工作树、提交范围都保留旧路径并回退整组（根测试与领队两边）。"""
+
+    CLOCK_MODULE = (
+        '"""虚构的共用测试帮手：时钟桩。"""\n\n\n'
+        "def tick():\n"
+        "    return 1\n\n\n"
+        "def tock():\n"
+        "    return 2\n"
+    )
+
+    def _git(self, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        res = subprocess.run(
+            ["git", *args],
+            cwd=str(repo),
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TIMEOUT,
+        )
+        self.assertEqual(res.returncode, 0, f"git {' '.join(args)} 失败：{res.stdout}\n{res.stderr}")
+        return res
+
+    def _test_body(self, suite: str, *, import_clock: bool) -> str:
+        imp = "from tests.support import clock\n" if import_clock else ""
+        check = "self.assertEqual(clock.tick(), 1)" if import_clock else "self.assertEqual(1 + 1, 2)"
+        return (
+            "import json\n"
+            "import os\n"
+            "import unittest\n"
+            f"{imp}\n\n"
+            "class SampleTest(unittest.TestCase):\n"
+            "    def test_sample(self):\n"
+            '        log_path = os.environ.get("RENAME_RUN_LOG")\n'
+            "        if log_path:\n"
+            '            with open(log_path, "a", encoding="utf-8") as fh:\n'
+            f'                fh.write(json.dumps({{"suite": {suite!r}, "module": __name__}}) + "\\n")\n'
+            f"        {check}\n"
+        )
+
+    def _make_rename_repo(
+        self,
+        name: str,
+        *,
+        import_clock_in_root: bool,
+        import_clock_in_lead: bool,
+    ) -> Path:
+        repo = self.tmp / name
+        repo.mkdir()
+        self._git(repo, "init", "-q", "-b", "main")
+        for key, value in (
+            ("user.name", "Fast Check Tester"),
+            ("user.email", "fast-check-tester@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("diff.renames", "true"),
+        ):
+            self._git(repo, "config", key, value)
+        (repo / "tools").mkdir()
+        for src in (CHECK_FAST, CHECK_ENV, FAST_RUNNER, TEST_DEPS, RUN_PY_SHARDS):
+            self.assertTrue(src.is_file(), f"缺少 {src}")
+            shutil.copyfile(src, repo / "tools" / src.name)
+        (repo / "tools" / CHECK_FAST.name).chmod(0o755)
+        self.write(repo, "tests/__init__.py", "")
+        self.write(repo, "tests/support/__init__.py", "")
+        self.write(repo, "tests/support/clock.py", self.CLOCK_MODULE)
+        self.write(repo, "tests/test_clock_user.py", self._test_body("root", import_clock=import_clock_in_root))
+        self.write(repo, "tests/test_plain.py", self._test_body("root", import_clock=False))
+        self.write(repo, "tests/lead/__init__.py", "")
+        self.write(repo, "tests/lead/test_lead_clock.py", self._test_body("lead", import_clock=import_clock_in_lead))
+        self.write(repo, "tests/lead/test_lead_plain.py", self._test_body("lead", import_clock=False))
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-q", "-m", "baseline")
+        return repo
+
+    def _run_check_fast(
+        self,
+        repo: Path,
+        *args: str,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [str(repo / "tools" / "check-fast.sh"), *args],
+            cwd=str(repo),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TIMEOUT,
+        )
+
+    def _read_suite_runs(self, log_path: Path) -> tuple[list[str], list[str]]:
+        if not log_path.is_file():
+            return [], []
+        rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        root_mods = sorted(str(r["module"]) for r in rows if r["suite"] == "root")
+        lead_mods = sorted(str(r["module"]) for r in rows if r["suite"] == "lead")
+        return root_mods, lead_mods
+
+    def test_changed_files_includes_old_path_on_support_rename_across_all_modes(self):
+        runner = _load_module(FAST_RUNNER, "check_fast_runner_rename_modes")
+        cases = (
+            ("staged", True, ["tests/test_clock_user.py", "tests/test_plain.py"]),
+            ("worktree", True, ["tests/test_clock_user.py", "tests/test_plain.py"]),
+            ("commit_range", True, ["tests/test_clock_user.py", "tests/test_plain.py"]),
+            ("staged_only_index", False, ["tests/test_clock_user.py"]),
+        )
+        for mode, expect_deleted, expected_root in cases:
+            with self.subTest(mode=mode):
+                repo = self._make_rename_repo(
+                    f"runner-rename-{mode}",
+                    import_clock_in_root=True,
+                    import_clock_in_lead=True,
+                )
+                commit_range = None
+                if mode == "staged":
+                    self._git(repo, "mv", "tests/support/clock.py", "tests/support/timer.py")
+                elif mode == "worktree":
+                    shutil.move(repo / "tests/support/clock.py", repo / "tests/support/timer.py")
+                    self._git(repo, "add", "--", "tests/support/timer.py")
+                elif mode == "commit_range":
+                    base = self._git(repo, "rev-parse", "HEAD").stdout.strip()
+                    self._git(repo, "mv", "tests/support/clock.py", "tests/support/timer.py")
+                    self._git(repo, "commit", "-q", "-m", "rename clock to timer")
+                    head = self._git(repo, "rev-parse", "HEAD").stdout.strip()
+                    commit_range = f"{base}..{head}"
+                elif mode == "staged_only_index":
+                    self._git(repo, "mv", "tests/support/clock.py", "tests/support/timer.py")
+                    self.write(repo, "tests/support/clock.py", self.CLOCK_MODULE)
+
+                with mock.patch.object(runner, "ROOT", repo):
+                    files = runner.changed_files(commit_range)
+                    selected, _ = runner.select_tests(files)
+                self.assertIn("tests/support/clock.py", files, f"{mode} 应当包含旧路径：{files}")
+                self.assertIn("tests/support/timer.py", files, f"{mode} 应当包含新路径：{files}")
+                self.assertEqual(selected, expected_root, f"{mode} 选测结果不对：{selected}")
+                if expect_deleted:
+                    self.assertFalse((repo / "tests/support/clock.py").exists())
+
+    def test_renamed_support_file_falls_back_to_whole_root_and_lead_groups(self):
+        for mode in ("staged", "worktree", "commit_range"):
+            with self.subTest(mode=mode):
+                repo = self._make_rename_repo(
+                    f"e2e-rename-{mode}",
+                    import_clock_in_root=False,
+                    import_clock_in_lead=False,
+                )
+                log_path = self.tmp / f"e2e-rename-{mode}.jsonl"
+                args: list[str] = []
+                if mode == "staged":
+                    self._git(repo, "mv", "tests/support/clock.py", "tests/support/timer.py")
+                elif mode == "worktree":
+                    shutil.move(repo / "tests/support/clock.py", repo / "tests/support/timer.py")
+                    self._git(repo, "add", "--", "tests/support/timer.py")
+                else:
+                    base = self._git(repo, "rev-parse", "HEAD").stdout.strip()
+                    self._git(repo, "mv", "tests/support/clock.py", "tests/support/timer.py")
+                    self._git(repo, "commit", "-q", "-m", "rename clock to timer")
+                    head = self._git(repo, "rev-parse", "HEAD").stdout.strip()
+                    args.append(f"{base}..{head}")
+
+                res = self._run_check_fast(
+                    repo,
+                    *args,
+                    extra_env={"RENAME_RUN_LOG": str(log_path), "PY_SHARDS_JOBS": "2"},
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                root_mods, lead_mods = self._read_suite_runs(log_path)
+                self.assertEqual(root_mods, ["tests.test_clock_user", "tests.test_plain"])
+                self.assertEqual(lead_mods, ["tests.lead.test_lead_clock", "tests.lead.test_lead_plain"])
+
+        broken_repo = self._make_rename_repo(
+            "e2e-rename-broken-import",
+            import_clock_in_root=True,
+            import_clock_in_lead=True,
+        )
+        broken_log = self.tmp / "e2e-rename-broken.jsonl"
+        self._git(broken_repo, "mv", "tests/support/clock.py", "tests/support/timer.py")
+        res_broken = self._run_check_fast(
+            broken_repo,
+            extra_env={"RENAME_RUN_LOG": str(broken_log), "PY_SHARDS_JOBS": "2"},
+        )
+        self.assertNotEqual(res_broken.returncode, 0, res_broken.stdout + res_broken.stderr)
+        self.assertIn("ImportError", res_broken.stdout + res_broken.stderr)
+        root_mods, lead_mods = self._read_suite_runs(broken_log)
+        self.assertIn("tests.test_plain", root_mods, "根测试应回退整组并跑未导入方")
+        self.assertIn("tests.lead.test_lead_plain", lead_mods, "领队测试应回退整组并跑未导入方")
 
 
 if __name__ == "__main__":
