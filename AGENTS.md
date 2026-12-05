@@ -74,5 +74,5 @@
 - 改了两边共用的测试工具和底座（`tests/support/`、`tests/__init__.py`、`tests/_*.py`、`orc/`）：两边都跑。
 - 领队路径和别的文件一起改：两边都跑（拿不准一律多跑）。
 - `main` 的 push 和每天的兜底整套：全跑；`dev`、`ui-a` 的 push 不跑 `lead-slow`（进 `dev` 的每个合并请求已经按改动跑过）。
-- 提交前快检：`skills/lead/scripts/<x>.py` 对到 `tests/lead/test_lead_<x>.py`，对不上的跑整个 `tests/lead`；改了 `tests/support/`、`tests/__init__.py`、`tests/_*.py` 的，也跑整个 `tests/lead`（改 `orc/` 的提交前不跑整组，由合并请求上的 CI 跑）。
+- 提交前快检：`skills/lead/scripts/<x>.py` 对到 `tests/lead/test_lead_<x>.py`，对不上的跑整个 `tests/lead`；`tests/support/*` 按传递引用只跑相关测试文件，改了 `tests/__init__.py`、`tests/_*.py` 的仍跑整组 `tests/test_*.py` 与 `tests/lead`（改 `orc/` 的提交前不跑整组，由合并请求上的 CI 跑）。
 - 清理沙盒（`tests/test_cleanup_sandbox*.py`）看板和领队两边的 PR 都跑：领队那边由 `test` 任务的 lead 分支跑（`tools/check.sh` 的 `LEAD_MODULES`），看板这边照常在根下的测试里跑；CI 上终端例也跑，不跳过。
