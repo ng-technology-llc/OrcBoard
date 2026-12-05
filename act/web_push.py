@@ -77,6 +77,11 @@ def _detect_instance_kind() -> str:
         return "copy"
 
 
+def is_live_instance() -> bool:
+    """Return True when this backend runs against the live state directory and is not read-only."""
+    return _detect_instance_kind() == "live"
+
+
 def load_key() -> dict | None:
     """Load and validate the local VAPID key file without exposing its private key."""
     path = _key_file_path()

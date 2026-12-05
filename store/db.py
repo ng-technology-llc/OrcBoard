@@ -49,6 +49,12 @@ _generation = 0
 _opened_lazily = False
 # While no database can be written (degraded), the outbox lives here and is lost on restart (E.9).
 _mem_outbox: dict[str, dict] = {}
+_mem_lead_wake_state: dict[str, tuple[object, float]] = {}
+_mem_lead_wake_dedup: dict[str, dict] = {}
+_mem_handover_suppression: dict[str, dict] = {}
+
+DEFAULT_HANDOVER_TTL_SECONDS = 300.0
+KEEP_LEAD_WAKE_DEDUP = 5000
 
 
 def get_db_path(custom_path: str | Path | None = None) -> Path:
@@ -164,6 +170,20 @@ def _init_tables(conn: sqlite3.Connection):
         "id TEXT PRIMARY KEY, project TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS outbox_status ON outbox (status)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lead_wake_state ("
+        "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lead_wake_dedup ("
+        "dedup_key TEXT PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL, "
+        "woken_at REAL NOT NULL, meta TEXT NOT NULL)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS lead_wake_dedup_at ON lead_wake_dedup (woken_at)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS handover_suppression ("
+        "project TEXT PRIMARY KEY, until_ts REAL NOT NULL, reason TEXT NOT NULL, started_at REAL NOT NULL)"
+    )
     # Default schema version
     conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')")
     conn.commit()
@@ -619,6 +639,9 @@ def close_db():
         _generation += 1
         _opened_lazily = False
         _mem_outbox.clear()
+        _mem_lead_wake_state.clear()
+        _mem_lead_wake_dedup.clear()
+        _mem_handover_suppression.clear()
         if _write_conn is not None:
             try:
                 _write_conn.close()
@@ -776,6 +799,422 @@ def outbox_prune(keep_seconds: float, now: float):
                 _write_conn.commit()
         except (sqlite3.OperationalError, OSError, ValueError) as e:
             LOG.warning("outbox prune failed: %s", e)
+
+
+# -- lead_wake persistence & handover suppression (#247)
+
+def _ro_query(sql: str, params: tuple = ()):
+    """Read rows from an existing board.db without opening or creating a new database file."""
+    db_path = get_db_path()
+    if not db_path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+        try:
+            return conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def _norm_project_key(project: str) -> str:
+    return str(project or "").strip()
+
+
+def begin_handover_suppression(
+    project: str,
+    ttl_seconds: float = DEFAULT_HANDOVER_TTL_SECONDS,
+    *,
+    reason: str = "",
+    now: float | None = None,
+) -> dict:
+    """Suppress unexpected-exit wake-ups for `project` until `now + ttl_seconds`."""
+    proj = _norm_project_key(project)
+    if not proj:
+        raise ValueError("project cannot be empty")
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or ttl_seconds <= 0:
+        raise ValueError(f"invalid ttl_seconds: {ttl_seconds!r}")
+    ts = float(time.time() if now is None else now)
+    until_ts = ts + float(ttl_seconds)
+    record = {
+        "project": proj,
+        "started_at": ts,
+        "until_ts": until_ts,
+        "reason": str(reason or ""),
+    }
+    ensure_open()
+    with _lock:
+        if _outbox_ready_locked():
+            try:
+                _write_conn.execute(
+                    "INSERT OR REPLACE INTO handover_suppression "
+                    "(project, until_ts, reason, started_at) VALUES (?, ?, ?, ?)",
+                    (proj, until_ts, record["reason"], ts),
+                )
+                _write_conn.commit()
+                _mem_handover_suppression.pop(proj, None)
+                return record
+            except (sqlite3.OperationalError, OSError) as e:
+                LOG.warning("handover_suppression write failed, keeping in memory: %s", e)
+        _mem_handover_suppression[proj] = record
+        return dict(record)
+
+
+def end_handover_suppression(project: str) -> bool:
+    """Clear active handover suppression for `project`; returns True if a record was removed."""
+    proj = _norm_project_key(project)
+    if not proj:
+        return False
+    removed = False
+    with _lock:
+        if proj in _mem_handover_suppression:
+            _mem_handover_suppression.pop(proj, None)
+            removed = True
+        if not is_open() and not get_db_path().is_file():
+            return removed
+        ensure_open()
+        if _outbox_ready_locked():
+            try:
+                cur = _write_conn.execute(
+                    "DELETE FROM handover_suppression WHERE project=?",
+                    (proj,),
+                )
+                _write_conn.commit()
+                if cur.rowcount:
+                    removed = True
+            except (sqlite3.OperationalError, OSError) as e:
+                LOG.warning("handover_suppression delete failed: %s", e)
+    return removed
+
+
+def is_handover_suppressed(project: str, *, now: float | None = None) -> bool:
+    """True when `project` has an active, unexpired handover suppression window."""
+    proj = _norm_project_key(project)
+    if not proj:
+        return False
+    ts = float(time.time() if now is None else now)
+    with _lock:
+        mem = _mem_handover_suppression.get(proj)
+        if mem is not None:
+            if ts < float(mem["until_ts"]):
+                return True
+            _mem_handover_suppression.pop(proj, None)
+            return False
+        if _outbox_ready_locked():
+            try:
+                row = _write_conn.execute(
+                    "SELECT until_ts FROM handover_suppression WHERE project=?",
+                    (proj,),
+                ).fetchone()
+                if not row:
+                    return False
+                if ts < float(row[0]):
+                    return True
+                _write_conn.execute("DELETE FROM handover_suppression WHERE project=?", (proj,))
+                _write_conn.commit()
+                return False
+            except (sqlite3.OperationalError, OSError, ValueError):
+                return False
+        rows = _ro_query("SELECT until_ts FROM handover_suppression WHERE project=?", (proj,))
+        if rows:
+            return ts < float(rows[0][0])
+        return False
+
+
+def lead_wake_record(
+    dedup_key: str,
+    *,
+    project: str = "",
+    kind: str = "",
+    woken_at: float | None = None,
+    meta: dict | None = None,
+) -> dict:
+    """Persist a lead wake entry in the deduplication ledger."""
+    key = str(dedup_key or "").strip()
+    if not key:
+        raise ValueError("dedup_key cannot be empty")
+    ts = float(time.time() if woken_at is None else woken_at)
+    meta_dict = dict(meta) if isinstance(meta, dict) else {}
+    entry = {
+        "dedup_key": key,
+        "project": str(project or ""),
+        "kind": str(kind or ""),
+        "woken_at": ts,
+        "meta": meta_dict,
+    }
+    meta_json = json.dumps(meta_dict, ensure_ascii=False)
+    ensure_open()
+    with _lock:
+        if _outbox_ready_locked():
+            try:
+                _write_conn.execute(
+                    "INSERT OR REPLACE INTO lead_wake_dedup "
+                    "(dedup_key, project, kind, woken_at, meta) VALUES (?, ?, ?, ?, ?)",
+                    (key, entry["project"], entry["kind"], ts, meta_json),
+                )
+                count_row = _write_conn.execute("SELECT COUNT(*) FROM lead_wake_dedup").fetchone()
+                total = int(count_row[0]) if count_row else 0
+                if total > KEEP_LEAD_WAKE_DEDUP:
+                    excess = total - KEEP_LEAD_WAKE_DEDUP
+                    _write_conn.execute(
+                        "DELETE FROM lead_wake_dedup WHERE dedup_key IN ("
+                        "SELECT dedup_key FROM lead_wake_dedup ORDER BY woken_at ASC LIMIT ?)",
+                        (excess,),
+                    )
+                _write_conn.commit()
+                _mem_lead_wake_dedup.pop(key, None)
+                return entry
+            except (sqlite3.OperationalError, OSError) as e:
+                LOG.warning("lead_wake_record failed, keeping in memory: %s", e)
+        _mem_lead_wake_dedup[key] = entry
+        if len(_mem_lead_wake_dedup) > KEEP_LEAD_WAKE_DEDUP:
+            oldest = sorted(_mem_lead_wake_dedup, key=lambda k: _mem_lead_wake_dedup[k]["woken_at"])
+            for old_key in oldest[: len(_mem_lead_wake_dedup) - KEEP_LEAD_WAKE_DEDUP]:
+                _mem_lead_wake_dedup.pop(old_key, None)
+        return dict(entry)
+
+
+def lead_wake_get(dedup_key: str) -> dict | None:
+    """Read one deduplication ledger entry without creating board.db if unopened."""
+    key = str(dedup_key or "").strip()
+    if not key:
+        return None
+    with _lock:
+        if key in _mem_lead_wake_dedup:
+            return dict(_mem_lead_wake_dedup[key])
+        if _outbox_ready_locked():
+            try:
+                row = _write_conn.execute(
+                    "SELECT dedup_key, project, kind, woken_at, meta FROM lead_wake_dedup WHERE dedup_key=?",
+                    (key,),
+                ).fetchone()
+                if row:
+                    return {
+                        "dedup_key": row[0],
+                        "project": row[1],
+                        "kind": row[2],
+                        "woken_at": float(row[3]),
+                        "meta": json.loads(row[4]) if row[4] else {},
+                    }
+            except (sqlite3.OperationalError, OSError, ValueError):
+                return None
+            return None
+        rows = _ro_query(
+            "SELECT dedup_key, project, kind, woken_at, meta FROM lead_wake_dedup WHERE dedup_key=?",
+            (key,),
+        )
+        if rows:
+            row = rows[0]
+            try:
+                parsed_meta = json.loads(row[4]) if row[4] else {}
+            except ValueError:
+                parsed_meta = {}
+            return {
+                "dedup_key": row[0],
+                "project": row[1],
+                "kind": row[2],
+                "woken_at": float(row[3]),
+                "meta": parsed_meta,
+            }
+        return None
+
+
+def lead_wake_was_woken(
+    dedup_key: str,
+    *,
+    within_seconds: float | None = None,
+    now: float | None = None,
+) -> bool:
+    """True when `dedup_key` was woken (optionally within `within_seconds` of `now`)."""
+    entry = lead_wake_get(dedup_key)
+    if entry is None:
+        return False
+    if within_seconds is None:
+        return True
+    ts = float(time.time() if now is None else now)
+    return 0.0 <= (ts - float(entry["woken_at"])) < float(within_seconds)
+
+
+def lead_wake_recent(
+    project: str,
+    *,
+    kinds: tuple[str, ...] | list[str] | None = None,
+    within_seconds: float | None = None,
+    now: float | None = None,
+) -> list[dict]:
+    """List recent lead_wake_dedup entries for one project without creating board.db if unopened."""
+    proj = str(project or "").strip()
+    if not proj:
+        return []
+    ts = float(time.time() if now is None else now)
+    kind_set = set(kinds) if kinds else None
+    by_key: dict[str, dict] = {}
+    with _lock:
+        if _outbox_ready_locked():
+            try:
+                rows = _write_conn.execute(
+                    "SELECT dedup_key, project, kind, woken_at, meta FROM lead_wake_dedup WHERE project=?",
+                    (proj,),
+                ).fetchall()
+            except (sqlite3.OperationalError, OSError):
+                rows = []
+            for r in rows:
+                try:
+                    parsed_meta = json.loads(r[4]) if r[4] else {}
+                except ValueError:
+                    parsed_meta = {}
+                by_key[r[0]] = {
+                    "dedup_key": r[0],
+                    "project": r[1],
+                    "kind": r[2],
+                    "woken_at": float(r[3]),
+                    "meta": parsed_meta,
+                }
+        else:
+            for r in _ro_query(
+                "SELECT dedup_key, project, kind, woken_at, meta FROM lead_wake_dedup WHERE project=?",
+                (proj,),
+            ):
+                try:
+                    parsed_meta = json.loads(r[4]) if r[4] else {}
+                except ValueError:
+                    parsed_meta = {}
+                by_key[r[0]] = {
+                    "dedup_key": r[0],
+                    "project": r[1],
+                    "kind": r[2],
+                    "woken_at": float(r[3]),
+                    "meta": parsed_meta,
+                }
+        for key, entry in _mem_lead_wake_dedup.items():
+            if entry.get("project") == proj:
+                by_key[key] = dict(entry)
+    results: list[dict] = []
+    for entry in by_key.values():
+        if kind_set is not None and entry.get("kind") not in kind_set:
+            continue
+        if within_seconds is not None:
+            age = ts - float(entry.get("woken_at") or 0.0)
+            if age < 0.0 or age >= float(within_seconds):
+                continue
+        results.append(entry)
+    return results
+
+
+def lead_wake_state_get(key: str, default=None):
+    """Read a persisted JSON state value for lead_wake without creating board.db."""
+    name = str(key or "").strip()
+    if not name:
+        return default
+    with _lock:
+        if name in _mem_lead_wake_state:
+            return _mem_lead_wake_state[name][0]
+        if _outbox_ready_locked():
+            try:
+                row = _write_conn.execute(
+                    "SELECT value FROM lead_wake_state WHERE key=?",
+                    (name,),
+                ).fetchone()
+                if row:
+                    return json.loads(row[0])
+            except (sqlite3.OperationalError, OSError, ValueError):
+                return default
+            return default
+        rows = _ro_query("SELECT value FROM lead_wake_state WHERE key=?", (name,))
+        if rows:
+            try:
+                return json.loads(rows[0][0])
+            except ValueError:
+                return default
+        return default
+
+
+def lead_wake_state_set(key: str, value, *, now: float | None = None) -> None:
+    """Persist a JSON state value for lead_wake."""
+    name = str(key or "").strip()
+    if not name:
+        raise ValueError("key cannot be empty")
+    ts = float(time.time() if now is None else now)
+    encoded = json.dumps(value, ensure_ascii=False)
+    ensure_open()
+    with _lock:
+        if _outbox_ready_locked():
+            try:
+                _write_conn.execute(
+                    "INSERT OR REPLACE INTO lead_wake_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (name, encoded, ts),
+                )
+                _write_conn.commit()
+                _mem_lead_wake_state.pop(name, None)
+                return
+            except (sqlite3.OperationalError, OSError) as e:
+                LOG.warning("lead_wake_state_set failed, keeping in memory: %s", e)
+        _mem_lead_wake_state[name] = (json.loads(encoded), ts)
+
+
+def lead_wake_state_delete(key: str) -> bool:
+    """Delete a persisted lead_wake state key."""
+    name = str(key or "").strip()
+    if not name:
+        return False
+    removed = False
+    with _lock:
+        if name in _mem_lead_wake_state:
+            _mem_lead_wake_state.pop(name, None)
+            removed = True
+        if not is_open() and not get_db_path().is_file():
+            return removed
+        ensure_open()
+        if _outbox_ready_locked():
+            try:
+                cur = _write_conn.execute("DELETE FROM lead_wake_state WHERE key=?", (name,))
+                _write_conn.commit()
+                if cur.rowcount:
+                    removed = True
+            except (sqlite3.OperationalError, OSError) as e:
+                LOG.warning("lead_wake_state_delete failed: %s", e)
+    return removed
+
+
+def lead_wake_heartbeat_get() -> float | None:
+    """Return the last persisted lead-wake heartbeat epoch seconds, or None."""
+    data = lead_wake_state_get("heartbeat")
+    if isinstance(data, dict):
+        at = data.get("at")
+        if isinstance(at, (int, float)) and not isinstance(at, bool):
+            return float(at)
+    return None
+
+
+def lead_wake_heartbeat_set(now: float | None = None) -> float:
+    """Persist the current lead-wake liveness heartbeat timestamp."""
+    ts = float(time.time() if now is None else now)
+    lead_wake_state_set("heartbeat", {"at": ts, "pid": os.getpid()}, now=ts)
+    return ts
+
+
+def lead_wake_takeover_get() -> dict:
+    """Return persisted single-backend takeover flags {target_key: bool}."""
+    data = lead_wake_state_get("takeover")
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k): bool(v)
+        for k, v in data.items()
+        if isinstance(k, str) and k and isinstance(v, bool)
+    }
+
+
+def lead_wake_takeover_set(target: str, enabled: bool, *, now: float | None = None) -> dict:
+    """Persist single-backend takeover flag for a project/coord target (or '*' for all)."""
+    key = str(target or "").strip()
+    if not key:
+        raise ValueError("target cannot be empty")
+    current = lead_wake_takeover_get()
+    current[key] = bool(enabled)
+    lead_wake_state_set("takeover", current, now=now)
+    return current
 
 
 atexit.register(close_db)

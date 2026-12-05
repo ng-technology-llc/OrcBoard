@@ -277,6 +277,8 @@ def health(*, seat, panes, handoff, now, watchdog, relays_stopped, questions, re
         problems.append(quota_problem)
 
     watch_state = (watchdog or {}).get("state") or "unknown"
+    if (watchdog or {}).get("single_backend"):
+        watch_state = "running"
     if watch_state == "stopped" and has_live_work:
         problems.append("看守没在跑，但还有在途工作")
     elif watch_state == "reported":

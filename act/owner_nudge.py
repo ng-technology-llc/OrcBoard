@@ -186,7 +186,7 @@ def _fetch_topic() -> str | None:
     return topic
 
 
-def _post_ntfy(topic: str, title: str, body: str) -> bool:
+def _post_ntfy(topic: str, title: str, body: str, *, priority: str = "low") -> bool:
     """POST to https://ntfy.sh/<topic> using stdlib urllib only; never log URL, topic, or exception text."""
     url = f"{NTFY_BASE_URL}{topic}"
     req = urllib.request.Request(
@@ -195,7 +195,7 @@ def _post_ntfy(topic: str, title: str, body: str) -> bool:
         method="POST",
         headers={
             "Title": _encode_header_value(title),
-            "Priority": "low",
+            "Priority": str(priority or "low"),
             "Content-Type": "text/plain; charset=utf-8",
         },
     )
@@ -214,6 +214,30 @@ def _post_ntfy(topic: str, title: str, body: str) -> bool:
     except Exception as exc:
         LOG.warning("owner-nudge: 推送失败（%s）", type(exc).__name__)
         return False
+
+
+def send_urgent_ntfy(
+    title: str,
+    body: str,
+    *,
+    priority: str = "high",
+    detect_kind=None,
+    fetch_topic=None,
+    post_ntfy=None,
+) -> bool:
+    """Send an urgent phone notification via ntfy immediately (live instances only)."""
+    kind = (detect_kind or _detect_instance_kind)()
+    if kind != "live":
+        LOG.info("owner-nudge: 不是线上实例（%s），跳过紧急推送", kind)
+        return False
+    topic = (fetch_topic or _fetch_topic)()
+    if not topic:
+        return False
+    poster = post_ntfy or _post_ntfy
+    try:
+        return bool(poster(topic, str(title or ""), str(body or ""), priority=priority))
+    except TypeError:
+        return bool(poster(topic, str(title or ""), str(body or "")))
 
 
 class OwnerNudge:
