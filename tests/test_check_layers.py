@@ -520,6 +520,7 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
         self.assertIn("check_layers: starts outside the base: herdr 0, gh 1", out)
+        self.assertNotIn("check_layers: note:", out)
 
     def test_starts_outside_base_fewer_than_baseline_passes_with_note(self):
         repo = self.make_repo(
