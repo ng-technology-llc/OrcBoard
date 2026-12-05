@@ -1376,16 +1376,22 @@ class RelayPauseBrakeTest(unittest.TestCase):
         env = {
             key: value
             for key, value in os.environ.items()
-            if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_"))
+            if key not in GIT_HOOK_VARS and not key.startswith(("HERDR_", "LEAD_", "HC_"))
         }
         env.update(run.fake_env())
         env["HERDR_WORKSPACE_ID"] = "w1"
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        table = mock.patch.object(relay.lead_cleanup, "get_process_table", return_value={})
+        table.start()
+        self.addCleanup(table.stop)
 
+        self.runner = self._make_runner(issue=7)
+
+    def _make_runner(self, issue: int = 7) -> relay.Relay:
         args = argparse.Namespace(
-            issue=7,
+            issue=issue,
             prefix="orc",
             repo=self.repo,
             target="dev",
@@ -1404,9 +1410,94 @@ class RelayPauseBrakeTest(unittest.TestCase):
             poll_interval=10.0,
             dispatch_max_retries=12,
         )
-        self.runner = relay.Relay(args)
-        self.runner.clock = lambda: 1000.0
-        self.runner.sleep = lambda _sec: None
+        runner = relay.Relay(args)
+        runner.clock = lambda: 1000.0
+        runner.sleep = lambda _sec: None
+        return runner
+
+    def _drive_step_merge_until_resumed(
+        self,
+        runner: relay.Relay,
+        head: str,
+        *,
+        clear_on_sleep: int,
+        clear_pause,
+        label: str = "pause_merge",
+    ) -> tuple[list[list[str]], list[str], int]:
+        from tools import contract_check
+
+        runner.state["pr"] = 12
+        runner.state["step"] = "merging"
+        runner.state["merge_update_done"] = True
+        runner.state["stage_times"] = {
+            "first_implement_dispatched_at": "2026-12-01T08:50:00Z",
+            "merging": {"entered_at": "2026-12-01T09:00:00Z"},
+        }
+        runner.save_state()
+
+        schema_validator = contract_check.load_validator("relay.schema.json")
+        pr_state = {"state": "OPEN"}
+        gh_calls = []
+        sleep_count = [0]
+        cleared = [False]
+
+        def fake_sleep(_seconds):
+            sleep_count[0] += 1
+            saved = json.loads(runner.state_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["step"], "merging", label)
+            findings = schema_validator.validate(saved)
+            self.assertEqual(findings, [], f"{label}: unexpected schema findings while paused: {findings}")
+            self.assertFalse(any(c[:2] == ["pr", "merge"] for c in gh_calls), label)
+            if sleep_count[0] >= clear_on_sleep:
+                clear_pause()
+                cleared[0] = True
+
+        def fake_gh(args, **_kwargs):
+            cmd = [str(x) for x in args]
+            gh_calls.append(cmd)
+            if cmd[:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps(
+                        {
+                            "state": pr_state["state"],
+                            "mergeable": "MERGEABLE",
+                            "mergeStateStatus": "CLEAN",
+                            "headRefOid": head,
+                        }
+                    ),
+                    "",
+                )
+            if cmd[:2] == ["pr", "merge"]:
+                self.assertTrue(cleared[0], f"{label}: must not call gh pr merge before pause clears")
+                paused_now = runner.read_dispatch_paused()["pause_merge"]
+                self.assertFalse(paused_now, "must never call gh pr merge while pause_merge=true")
+                pr_state["state"] = "MERGED"
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        runner.sleep = fake_sleep
+        runner.gh = fake_gh
+        runner.current_pr_head_and_state = lambda pr, rev: (head, pr_state["state"])
+        runner.get_trial_merge_conflicts = lambda *_a: []
+        runner.wait_for_checks = lambda *_a: False
+        post_merge_calls = []
+
+        def fake_post_merge():
+            post_merge_calls.append(runner.state.get("step"))
+            runner.state["step"] = "merged"
+            runner.save_state()
+            raise SystemExit(0)
+
+        runner.post_merge_check = fake_post_merge
+
+        with self.assertRaises(SystemExit) as stopped:
+            runner.step_merge(head)
+
+        self.assertEqual(stopped.exception.code, 0, label)
+        self.assertTrue(cleared[0], label)
+        return gh_calls, post_merge_calls, sleep_count[0]
 
     def test_dispatch_commands_include_coord_dir_and_abort_when_paused(self):
         seen_cmds = []
@@ -1464,89 +1555,106 @@ class RelayPauseBrakeTest(unittest.TestCase):
         self.assertEqual(sleep_calls, [])
         self.assertEqual({t["tab_id"] for t in fake_herdr.tabs(self.herdr)}, tabs_before)
 
-    def test_step_merge_holds_under_pause_merge_and_resumes_cleanly(self):
-        from tools import contract_check
+    def test_dispatch_worker_closes_unstarted_tab_when_paused(self):
+        """dispatch_worker 带 unstarted_tab_id 且刹车打开时，拒发并关掉刚开的空标签。"""
+        fake_herdr.add_tab(self.herdr, "w1:t2", ws="w1", label="orc-r7")
+        fake_herdr.add_pane(self.herdr, "w1:p2", tab="w1:t2", cwd=self.worktrees / "orc-x7")
+        (self.coord / "dispatch-paused.json").write_text(
+            json.dumps({"paused": True, "pause_merge": False, "reason": "lead unresponsive"}),
+            encoding="utf-8",
+        )
+        sleep_calls = []
+        self.runner.sleep = lambda sec: sleep_calls.append(sec)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), mock.patch.dict(
+            os.environ,
+            {
+                **os.environ,
+                "LEAD_ROLES_LOCAL": str(self.tmp / "no-local.json"),
+                "LEAD_STATE_DIR": str(self.tmp / "lead-state"),
+            },
+        ):
+            with self.assertRaises(SystemExit) as stopped:
+                self.runner.dispatch_worker(
+                    "review",
+                    "orc-r7",
+                    "w1:p2",
+                    "normal",
+                    "review prompt",
+                    [],
+                    unstarted_tab_id="w1:t2",
+                )
 
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("wake: no-start", printed.getvalue())
+        self.assertIn("dispatch_paused", printed.getvalue())
+        self.assertEqual(sleep_calls, [])
+        closed_tabs = [r["tab"] for r in fake_herdr.closed(self.herdr) if r["what"] == "tab"]
+        self.assertIn("w1:t2", closed_tabs)
+        self.assertEqual({t["tab_id"] for t in fake_herdr.tabs(self.herdr)}, {"w1:t1"})
+
+    def test_step_merge_holds_under_pause_merge_and_resumes_cleanly(self):
         head = "a" * 40
         pause_file = self.coord / "dispatch-paused.json"
         pause_file.write_text(
             json.dumps({"paused": False, "pause_merge": True, "reason": "owner pause merge"}),
             encoding="utf-8",
         )
-        self.runner.state["pr"] = 12
-        self.runner.state["step"] = "merging"
-        self.runner.state["merge_update_done"] = True
-        self.runner.state["stage_times"] = {
-            "first_implement_dispatched_at": "2026-12-01T08:50:00Z",
-            "merging": {"entered_at": "2026-12-01T09:00:00Z"},
-        }
-        self.runner.save_state()
+        gh_calls, post_merge_calls, sleeps = self._drive_step_merge_until_resumed(
+            self.runner,
+            head,
+            clear_on_sleep=2,
+            clear_pause=lambda: pause_file.write_text(
+                json.dumps({"paused": False, "pause_merge": False, "reason": ""}),
+                encoding="utf-8",
+            ),
+        )
 
-        schema_validator = contract_check.load_validator("relay.schema.json")
-        pr_state = {"state": "OPEN"}
-        gh_calls = []
-        sleep_count = [0]
-
-        def fake_sleep(seconds):
-            sleep_count[0] += 1
-            if sleep_count[0] == 1:
-                saved = json.loads(self.runner.state_file.read_text(encoding="utf-8"))
-                self.assertEqual(saved["step"], "merging")
-                findings = schema_validator.validate(saved)
-                self.assertEqual(findings, [], f"unexpected schema findings while paused: {findings}")
-                self.assertFalse(any(c[:2] == ["pr", "merge"] for c in gh_calls))
-            if sleep_count[0] >= 2:
-                pause_file.write_text(
-                    json.dumps({"paused": False, "pause_merge": False, "reason": ""}),
-                    encoding="utf-8",
-                )
-
-        def fake_gh(args, **_kwargs):
-            cmd = [str(x) for x in args]
-            gh_calls.append(cmd)
-            if cmd[:2] == ["pr", "view"]:
-                return subprocess.CompletedProcess(
-                    cmd,
-                    0,
-                    json.dumps(
-                        {
-                            "state": pr_state["state"],
-                            "mergeable": "MERGEABLE",
-                            "mergeStateStatus": "CLEAN",
-                            "headRefOid": head,
-                        }
-                    ),
-                    "",
-                )
-            if cmd[:2] == ["pr", "merge"]:
-                paused_now = self.runner.read_dispatch_paused()["pause_merge"]
-                self.assertFalse(paused_now, "must never call gh pr merge while pause_merge=true")
-                pr_state["state"] = "MERGED"
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        self.runner.sleep = fake_sleep
-        self.runner.gh = fake_gh
-        self.runner.current_pr_head_and_state = lambda pr, rev: (head, pr_state["state"])
-        self.runner.get_trial_merge_conflicts = lambda *_a: []
-        self.runner.wait_for_checks = lambda *_a: False
-        post_merge_calls = []
-
-        def fake_post_merge():
-            post_merge_calls.append(self.runner.state.get("step"))
-            self.runner.state["step"] = "merged"
-            self.runner.save_state()
-            raise SystemExit(0)
-
-        self.runner.post_merge_check = fake_post_merge
-
-        with self.assertRaises(SystemExit) as stopped:
-            self.runner.step_merge(head)
-
-        self.assertEqual(stopped.exception.code, 0)
-        self.assertGreaterEqual(sleep_count[0], 2)
+        self.assertGreaterEqual(sleeps, 2)
         self.assertTrue(any(c[:2] == ["pr", "merge"] for c in gh_calls))
         self.assertEqual(post_merge_calls, ["post_merge_check"])
+
+    def test_step_merge_holds_on_corrupt_dispatch_paused_file(self):
+        """刹车文件损坏（坏 JSON、非对象、非布尔标志、断掉的软链、非法字节）时，step_merge 按暂停处理、不调 gh pr merge。"""
+        pause_file = self.coord / "dispatch-paused.json"
+        cases = (
+            ("invalid-json", lambda p: p.write_text("{bad json", encoding="utf-8")),
+            ("non-object-json", lambda p: p.write_text("[1, 2]", encoding="utf-8")),
+            (
+                "non-bool-pause-merge",
+                lambda p: p.write_text(json.dumps({"paused": False, "pause_merge": "yes"}), encoding="utf-8"),
+            ),
+            (
+                "non-bool-paused",
+                lambda p: p.write_text(json.dumps({"paused": "yes", "pause_merge": False}), encoding="utf-8"),
+            ),
+            ("broken-symlink", lambda p: p.symlink_to(p.parent / "nonexistent.json")),
+            ("invalid-utf8", lambda p: p.write_bytes(b"\xff\xfe\x00")),
+        )
+        for idx, (label, writer) in enumerate(cases, start=100):
+            with self.subTest(case=label):
+                if pause_file.is_symlink() or pause_file.exists():
+                    pause_file.unlink()
+                writer(pause_file)
+                runner = self._make_runner(issue=idx)
+                pause_state = runner.read_dispatch_paused()
+                self.assertTrue(pause_state["pause_merge"], f"{label}: {pause_state}")
+                self.assertTrue(pause_state["paused"], f"{label}: {pause_state}")
+
+                def clear_pause():
+                    if pause_file.is_symlink() or pause_file.exists():
+                        pause_file.unlink()
+
+                gh_calls, post_merge_calls, sleeps = self._drive_step_merge_until_resumed(
+                    runner,
+                    "c" * 40,
+                    clear_on_sleep=1,
+                    clear_pause=clear_pause,
+                    label=label,
+                )
+                self.assertGreaterEqual(sleeps, 1, label)
+                self.assertTrue(any(c[:2] == ["pr", "merge"] for c in gh_calls), label)
+                self.assertEqual(post_merge_calls, ["post_merge_check"], label)
 
     def test_step_merge_transitions_when_pr_merged_externally_during_pause(self):
         head = "b" * 40
