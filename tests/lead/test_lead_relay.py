@@ -906,6 +906,74 @@ class RelayReadsTest(unittest.TestCase):
                     runner2.step_merge(head)
             self.assertEqual(seen, [(head, "orc-m7", "w1:p3")])
 
+    def test_heal_prompt_arrives(self):
+        self.runner._send_heal_prompt("orc-x7", "继续")
+        self.assertEqual(fake_herdr.received(self.herdr, "orc-x7")[-1], "继续")
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("send orc-x7: 继续", log_text)
+        self.assertIn("send orc-x7: ok", log_text)
+
+    def test_send_reports_failure(self):
+        self.assertFalse(self.runner._send("orc-z7", "继续"))
+        log_text = self.runner.log_file.read_text(encoding="utf-8")
+        self.assertIn("send orc-z7: failed", log_text)
+        with self.subTest("AI 被权限弹窗拦住时 _send 返回假不抛"):
+            fake_herdr.set_status(self.herdr, "orc-x7", "blocked")
+            self.assertFalse(self.runner._send("orc-x7", "继续"))
+
+    def test_wait_reports_done(self):
+        fake_herdr.set_status(self.herdr, "orc-x7", "done")
+        self.runner.poll_interval = 1.0
+        status, pane_text = self.runner.wait_worker("orc-x7", "w1:p1")
+        self.assertEqual(status, "done")
+        self.assertIn(self.SCREEN_LINE, pane_text)
+        with self.subTest("blocked 与 idle 状态原样返回"):
+            for wanted in ("blocked", "idle"):
+                fake_herdr.set_status(self.herdr, "orc-x7", wanted)
+                got_status, got_pane = self.runner.wait_worker("orc-x7", "w1:p1")
+                self.assertEqual(got_status, wanted)
+                self.assertIn(self.SCREEN_LINE, got_pane)
+
+    def test_wait_times_out_while_working(self):
+        self.runner.poll_interval = 0.5
+        status, pane_text = self.runner.wait_worker("orc-x7", "w1:p1")
+        self.assertEqual(status, "working")
+        self.assertIn(self.SCREEN_LINE, pane_text)
+
+    def test_wait_gone_worker(self):
+        status, pane_text = self.runner.wait_worker("orc-z7", None)
+        self.assertEqual(status, "timeout")
+        self.assertEqual(pane_text, "")
+
+    def test_leave_working(self):
+        fake_herdr.set_status(self.herdr, "orc-x7", "idle")
+        self.runner.worker_loop_esc_timeout = 0.5
+        status, _elapsed = self.runner.wait_worker_leave_working("orc-x7")
+        self.assertEqual(status, "idle")
+        with self.subTest("仍在 working 或已不在时返回 working"):
+            fake_herdr.set_status(self.herdr, "orc-x7", "working")
+            self.assertEqual(self.runner.wait_worker_leave_working("orc-x7")[0], "working")
+            self.assertEqual(self.runner.wait_worker_leave_working("orc-z7")[0], "working")
+
+    def test_rename_after_agy_hop(self):
+        fake_herdr.add_tab(self.herdr, "w1:t3", ws="w1", label="orc-m7")
+        fake_herdr.add_pane(self.herdr, "w1:p3", tab="w1:t3", cwd=self.worktrees / "orc-m7")
+        fake_herdr.add_agent(self.herdr, "w1:p3", name="agy-tmp", kind="agy", status="idle")
+        self.runner.state["workers"]["merge-main"] = {"name": "orc-m7", "pane": "w1:p3"}
+        self.assertTrue(self.runner.reclaim_agy_swap_worker("merge-main", "orc-m7", "w1:p3"))
+        self.assertEqual(self.runner.worker_agent_kind("orc-m7"), "agy")
+        with self.subTest("改名失败时记错并在宽限期满后返回假"):
+            self.assertFalse(self.runner.reclaim_agy_swap_worker("merge-main", "orc-x7", "w1:p3"))
+            log_text = self.runner.log_file.read_text(encoding="utf-8")
+            self.assertIn("already taken", log_text)
+
+    def test_interrupt_presses_esc(self):
+        self.runner._interrupt("orc-x7")
+        self.assertEqual(fake_herdr.keys(self.herdr, "orc-x7")[-1], "esc")
+        with self.subTest("目标不存在时记日志且不抛"):
+            self.runner._interrupt("orc-z7")
+            self.assertIn("interrupt orc-z7: failed", self.runner.log_file.read_text(encoding="utf-8"))
+
 
 class CheckOutcomeTest(unittest.TestCase):
     """#205：conclusion 非空时只按 conclusion 判，不再因 status 仍写着在跑而返回 pending。"""

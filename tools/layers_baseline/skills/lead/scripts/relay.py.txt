@@ -1,2 +1,1 @@
-skills/lead/scripts/relay.py -> run herdr | 次数：12 | 清零：B14a | 接力管理工人与窗格起 herdr
 skills/lead/scripts/relay.py -> run gh | 次数：4 | 清零：B17b3 | 模块级共用函数收调用方的 run_cmd，和 rerun.py 一起改
