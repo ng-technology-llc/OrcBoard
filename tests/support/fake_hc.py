@@ -583,15 +583,14 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(json.dumps({"error": {"kind": "server_not_running", "message": f"missing {STATE_ENV}"}}) + "\n")
         return 1
     args = list(sys.argv[1:] if argv is None else argv)
-    try:
-        with _locked(state_path) as state:
+    with _locked(state_path) as state:
+        try:
             code, stdout, stderr = _run_cli(state, args)
-    except _CliError as exc:
-        err_obj = {"error": {"kind": exc.kind, "message": exc.message}}
-        if exc.hint:
-            err_obj["error"]["hint"] = exc.hint
-        sys.stderr.write(json.dumps(err_obj, ensure_ascii=False) + "\n")
-        return exc.code
+        except _CliError as exc:
+            err_obj = {"error": {"kind": exc.kind, "message": exc.message}}
+            if exc.hint:
+                err_obj["error"]["hint"] = exc.hint
+            code, stdout, stderr = exc.code, "", json.dumps(err_obj, ensure_ascii=False) + "\n"
     if stdout:
         sys.stdout.write(stdout)
     if stderr:

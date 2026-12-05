@@ -478,6 +478,12 @@ def _snapshot_remote(machine: str, timeout: float) -> dict:
         raise herdr_err from None
 
 
+def _is_tolerable_hc_fallback(exc: TerminalError) -> bool:
+    return exc.kind in ("missing", "not_running") or (
+        not _has_hc_env() and exc.kind == "error" and exc.code is None
+    )
+
+
 def snapshot(*, machine: str | None = None, timeout: float = 10) -> dict:
     """返回标准化后的终端快照字典（供看板过渡期使用）。"""
     if machine is not None:
@@ -488,6 +494,8 @@ def snapshot(*, machine: str | None = None, timeout: float = 10) -> dict:
     try:
         herdr_snap = _herdr.snapshot(timeout=timeout)
     except TerminalError as exc:
+        if exc.kind not in ("missing", "not_running"):
+            raise
         herdr_err = exc
 
     hc_snap: dict | None = None
@@ -507,6 +515,8 @@ def snapshot(*, machine: str | None = None, timeout: float = 10) -> dict:
     if herdr_snap is not None and hc_snap is not None:
         return _merge_snapshots(herdr_snap, hc_snap)
     if herdr_snap is not None:
+        if hc_err is not None and not _is_tolerable_hc_fallback(hc_err):
+            raise hc_err
         return herdr_snap
     if hc_snap is not None:
         return hc_snap
@@ -523,6 +533,8 @@ def machines() -> list[dict]:
     try:
         herdr_rows = _herdr.machines()
     except TerminalError as exc:
+        if exc.kind not in ("missing", "not_running"):
+            raise
         herdr_err = exc
 
     hc_rows: list[dict] | None = None
@@ -538,6 +550,9 @@ def machines() -> list[dict]:
         except TerminalError as exc:
             _record_hc_failure(exc)
             hc_err = exc
+
+    if herdr_rows is not None and hc_rows is None and hc_err is not None and not _is_tolerable_hc_fallback(hc_err):
+        raise hc_err
 
     if herdr_rows is None and hc_rows is None:
         if _has_hc_env() and hc_err is not None:
@@ -657,7 +672,7 @@ def health() -> Health:
         hc_res = _hc_health()
         if hc_res.server_ok:
             return hc_res
-        if herdr_res.detail == "missing" and hc_res.version is not None:
+        if herdr_res.detail == "missing" and (hc_res.version is not None or hc_res.detail != "missing"):
             return hc_res
     return herdr_res
 

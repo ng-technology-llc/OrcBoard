@@ -299,6 +299,10 @@ class DoctorHerdrTest(unittest.TestCase):
                     self.assertEqual(results_dual_down[0].line(), "ok: hc — 0.1.23")
                     self.assertEqual((results_dual_down[1].status, results_dual_down[1].name), ("missing", "hc server"))
 
+                with mock.patch.object(readonly, "ENABLED", True), contextlib.redirect_stdout(io.StringIO()):
+                    results_ro = doctor.check_herdr(lambda name: "/fake/bin/hc" if name == "hc" else None)
+                self.assertEqual([r.line() for r in results_ro], ["warn: hc — 只读开关开着，没有查 hc 版本和服务"])
+
         for name, flags, stdin in HOOK_CASES:
             with self.subTest(hook=name):
                 board = _Board()

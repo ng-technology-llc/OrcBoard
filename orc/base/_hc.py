@@ -42,6 +42,13 @@ _KIND_ALIASES = {
     "gemini-cli": "gemini",
     "opencode": "opencode",
     "agy": "agy",
+    "antigravity": "agy",
+    "agy-swap": "agy",
+}
+_SHELL_NAMES = procs.SHELL_NAMES | {"dash", "-dash"}
+_ERROR_MESSAGES = {
+    "blocked": "终端处于阻塞状态，等待确认或条件满足后重试",
+    "status_mismatch": "终端状态与当前请求不匹配",
 }
 
 REMOTE_READ_TIMEOUT = 8
@@ -89,17 +96,35 @@ def _workspace_id_for_name(project_name: str) -> str:
 
 def _classify_hc_error(hc_kind: str | None, msg: str, returncode: int, remote: str | None) -> str:
     lowered = msg.lower()
-    if hc_kind in ("server_not_running", "not_running") or returncode == 127:
+    if hc_kind == "readonly":
+        return "readonly"
+    if hc_kind == "timeout":
+        return "timeout"
+    if hc_kind in ("unavailable", "server_not_running", "not_running") or returncode == 127:
         return "not_running"
     if "not running" in lowered or "connection refused" in lowered or "no server" in lowered:
         return "not_running"
     if hc_kind in ("not_found", "finished") or returncode in (3, 11):
         return "gone"
-    if hc_kind in ("needs_target", "invalid") or returncode in (2, 7):
+    if hc_kind in ("invalid_params", "needs_target", "invalid") or returncode in (2, 7):
         return "invalid"
-    if hc_kind in ("unreachable", "not_connected", "needs_login") or remote:
+    if hc_kind in ("blocked", "status_mismatch", "unreachable", "not_connected", "needs_login") or remote:
         return "error"
     return "error"
+
+
+def _format_hc_error(
+    hc_kind: str | None, raw_msg: str, returncode: int, remote: str | None
+) -> tuple[str, str, str | None]:
+    kind = _classify_hc_error(hc_kind, raw_msg, returncode, remote)
+    msg = raw_msg
+    zh_prefix = _ERROR_MESSAGES.get(hc_kind or "")
+    if zh_prefix:
+        if not msg or msg == hc_kind:
+            msg = zh_prefix
+        elif zh_prefix not in msg:
+            msg = f"{zh_prefix}：{msg}"
+    return kind, msg, hc_kind
 
 
 def _parse_hc_error(stderr: str, stdout: str, returncode: int, remote: str | None) -> tuple[str, str, str | None]:
@@ -123,8 +148,7 @@ def _parse_hc_error(stderr: str, stdout: str, returncode: int, remote: str | Non
                 break
         except (ValueError, TypeError):
             continue
-    kind = _classify_hc_error(hc_kind, msg, returncode, remote)
-    return kind, msg, hc_kind
+    return _format_hc_error(hc_kind, msg, returncode, remote)
 
 
 def _run(
@@ -190,9 +214,11 @@ def _rpc_call(method: str, params: dict | None = None, *, timeout: float = 10, m
     if isinstance(err, dict):
         data = err.get("data") if isinstance(err.get("data"), dict) else {}
         hc_kind = data.get("kind") if isinstance(data.get("kind"), str) else None
-        msg = str(err.get("message") or hc_kind or f"hc {method} failed")
-        kind = _classify_hc_error(hc_kind, msg, 1, machine)
-        raise terminal.TerminalError(msg, kind=kind, remote=machine, code=hc_kind)
+        if hc_kind is None and err.get("code") == -32602:
+            hc_kind = "invalid_params"
+        raw_msg = str(err.get("message") or hc_kind or f"hc {method} failed")
+        kind, msg, code = _format_hc_error(hc_kind, raw_msg, 1, machine)
+        raise terminal.TerminalError(msg, kind=kind, remote=machine, code=code)
     result = resp.get("result")
     if not isinstance(result, dict):
         raise terminal.TerminalError(f"hc {method}: missing result object", kind="error", remote=machine)
@@ -261,9 +287,9 @@ def _detect_kind(term: dict) -> str | None:
     argv = term.get("argv") if isinstance(term.get("argv"), list) else []
 
     candidates: list[object] = [
+        status.get("app"),
         labels.get("orc.kind"),
         term.get("template"),
-        status.get("app"),
         fg.get("name"),
         fg_argv[0] if fg_argv else None,
         argv[0] if argv else None,
@@ -278,10 +304,14 @@ def _detect_kind(term: dict) -> str | None:
 
 def _project_for_term(term: dict) -> str:
     labels = term.get("labels") if isinstance(term.get("labels"), dict) else {}
-    for key in ("orc.project", "herdr.workspace"):
-        val = labels.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
+    orc_project = labels.get("orc.project")
+    if isinstance(orc_project, str) and orc_project.strip():
+        return orc_project.strip()
+    where = labels.get("where")
+    if isinstance(where, str) and where.strip():
+        parts = [part for part in where.strip().split("/") if part]
+        if parts:
+            return parts[0]
 
     fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else {}
     fg_cwd = str(fg.get("cwd") or "").strip()
@@ -353,6 +383,8 @@ def _snapshot_from_list(terminals: list[dict], *, machine: str | None = None) ->
     for term in terminals:
         if not isinstance(term, dict):
             continue
+        if term.get("state") not in (None, "live"):
+            continue
         addr = str(term.get("address") or "").strip()
         if not addr:
             continue
@@ -371,14 +403,14 @@ def _snapshot_from_list(terminals: list[dict], *, machine: str | None = None) ->
         project = _project_for_term(term)
         ws_id = _workspace_id_for_name(project)
         tab_label_raw = str(labels.get("herdr.tab") or labels.get("orc.tab") or "").strip()
-        tab_id = tab_label_raw or local_addr
+        tab_id = f"{ws_id}:{tab_label_raw}" if tab_label_raw else local_addr
         cwd = str(term.get("cwd") or "")
         fg_cwd = str(fg.get("cwd") or cwd or "")
         raw_title = str(term.get("title") or "")
         stripped_title = _strip_ansi(raw_title)
         turn = _int_or_none(term.get("turn")) or 0
         created_ms = _int_or_none(term.get("created_ms"))
-        managed = labels.get("orc.managed") in ("1", "true")
+        managed = labels.get("orc.managed") == "1"
 
         kind = _detect_kind(term)
         status = _agent_status_of(term) if kind is not None else None
@@ -488,7 +520,7 @@ def _check_remote_machine(machine: str, machine_rows: list[dict]) -> None:
     if not matched:
         raise terminal.TerminalError(f"unknown remote machine: {machine!r}", kind="invalid", remote=machine)
     row = matched[0]
-    if row.get("state") == "disabled" or row.get("enabled") is False:
+    if row.get("state") in ("needs_login", "disabled") or row.get("enabled") is False:
         raise terminal.TerminalError(f"disabled remote machine: {machine!r}", kind="invalid", remote=machine)
     if row.get("state") != "connected":
         raise terminal.TerminalError(
@@ -515,6 +547,8 @@ def _snapshot_via_cli(*, machine: str | None = None, timeout: float = 10) -> dic
     full_terms: list[dict] = []
     for item in summaries:
         if not isinstance(item, dict):
+            continue
+        if item.get("state") not in (None, "live"):
             continue
         addr = str(item.get("address") or "").strip()
         if not addr:
@@ -571,7 +605,7 @@ def machines() -> list[dict]:
         {
             "label": m["name"],
             "target": m.get("target") or "",
-            "enabled": m.get("state") != "disabled",
+            "enabled": m.get("state") not in ("needs_login", "disabled"),
             "state": m.get("state"),
         }
         for m in listed or []
@@ -627,6 +661,8 @@ def _term_info_from_raw(term: dict, *, machine: str | None = None) -> terminal.T
     project = _project_for_term(term)
     raw_name = labels.get("orc.name") or term.get("name") or ""
     tab_label = str(labels.get("herdr.tab") or labels.get("orc.tab") or "").strip()
+    ws_id = _workspace_id_for_name(project)
+    tab_id = f"{ws_id}:{tab_label}" if tab_label else ref
     name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else (tab_label or "")
     session = _session_of(term, kind) if kind is not None else None
     session_id = session["value"] if isinstance(session, dict) else None
@@ -647,7 +683,7 @@ def _term_info_from_raw(term: dict, *, machine: str | None = None) -> terminal.T
         focused=False,
         title=_strip_ansi(raw_title),
         machine=machine,
-        group=tab_label or ref,
+        group=tab_id,
         group_name=tab_label or name or ref,
         group_size=1,
     )
@@ -748,13 +784,15 @@ def read(
 ) -> str:
     if source not in _VALID_SOURCES:
         raise terminal.TerminalError(f"invalid source: {source!r}", kind="invalid")
-    if fmt is not None and fmt != "ansi":
+    if fmt == "ansi":
+        raise terminal.TerminalError("hc does not support ansi format", kind="unsupported")
+    if fmt is not None:
         raise terminal.TerminalError(f"invalid format: {fmt!r}", kind="invalid")
     if lines is not None and (_int_or_none(lines) is None or lines < 0):
         raise terminal.TerminalError(f"invalid lines: {lines!r}", kind="invalid")
 
     _, machine, resolved = _resolve_target(target, allow_remote=True)
-    eff_lines = lines if lines is not None else _READ_DEFAULT_LINES[source]
+    eff_lines = 0 if source == "visible" else (lines if lines is not None else _READ_DEFAULT_LINES[source])
     timeout = REMOTE_READ_TIMEOUT if machine else 10
     raw = _run("read", resolved, "--json", "--lines", str(eff_lines), timeout=timeout, remote=machine)
     try:
@@ -764,6 +802,10 @@ def read(
             raise TypeError("missing text string")
     except (ValueError, TypeError) as exc:
         raise terminal.TerminalError(f"hc read {resolved}: {exc}", kind="error", remote=machine) from exc
+    if source == "visible" and lines is not None:
+        if lines == 0:
+            return ""
+        return "".join(text.splitlines(keepends=True)[-lines:])
     return text
 
 
@@ -777,37 +819,32 @@ def processes(target: str) -> terminal.ProcInfo:
     except (ValueError, TypeError) as exc:
         raise terminal.TerminalError(f"hc get {resolved}: {exc}", kind="error", remote=machine) from exc
 
-    argv = [a for a in (term.get("argv") or []) if isinstance(a, str)]
-    root_name = os.path.basename(argv[0]) if argv else ""
+    is_live = term.get("state") == "live"
     root_pid = _int_or_none(term.get("pid"))
-    is_shell_root = root_name in procs.SHELL_NAMES
-    shell_pid = root_pid if (is_shell_root and term.get("state") == "live") else None
-
     foreground: list[terminal.Proc] = []
     fg = term.get("foreground")
-    if isinstance(fg, dict):
-        fg_pid = _int_or_none(fg.get("pid"))
-        if fg_pid is not None:
-            fg_argv = tuple(a for a in (fg.get("argv") or ()) if isinstance(a, str))
-            fg_cwd = fg.get("cwd") if isinstance(fg.get("cwd"), str) else None
-            foreground.append(
-                terminal.Proc(
-                    pid=fg_pid,
-                    name=str(fg.get("name") or ""),
-                    argv=fg_argv,
-                    cwd=fg_cwd,
-                )
-            )
-    elif not is_shell_root and term.get("state") == "live" and root_pid is not None:
-        raw_cwd = term.get("cwd")
+    fg_pid = _int_or_none(fg.get("pid")) if isinstance(fg, dict) else None
+
+    if fg_pid is not None:
+        fg_argv = tuple(a for a in (fg.get("argv") or ()) if isinstance(a, str))
+        fg_name = str(fg.get("name") or "")
+        fg_cwd = fg.get("cwd") if isinstance(fg.get("cwd"), str) else None
         foreground.append(
             terminal.Proc(
-                pid=root_pid,
-                name=root_name,
-                argv=tuple(argv),
-                cwd=raw_cwd if isinstance(raw_cwd, str) else None,
+                pid=fg_pid,
+                name=fg_name,
+                argv=fg_argv,
+                cwd=fg_cwd,
             )
         )
+        fg_name_base = os.path.basename(fg_name.strip())
+        fg_argv0_base = os.path.basename(fg_argv[0].strip()) if fg_argv else ""
+        fg_is_shell = (fg_name_base in _SHELL_NAMES) or (fg_argv0_base in _SHELL_NAMES)
+        has_shell = is_live and root_pid is not None and (root_pid != fg_pid or fg_is_shell)
+    else:
+        has_shell = is_live and root_pid is not None
+
+    shell_pid = root_pid if has_shell else None
     return terminal.ProcInfo(shell_pid=shell_pid, foreground=tuple(foreground))
 
 
