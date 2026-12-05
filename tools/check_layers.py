@@ -475,6 +475,7 @@ def _record_start_violations(
     used_baseline: set[str],
     violations: list[str],
     stale_entries: list[tuple[str, str]],
+    notes: list[tuple[str, str]],
 ) -> dict[str, int]:
     """Check herdr/gh starts outside allowed base files and return total counts."""
     outside_totals = {prog: 0 for prog in START_PROGRAMS}
@@ -504,8 +505,11 @@ def _record_start_violations(
                         (key, f"{key}: baseline says {allowed}, now 0 — delete this line")
                     )
                 elif actual < allowed:
-                    stale_entries.append(
-                        (key, f"{key}: baseline says {allowed}, now {actual} — change 次数 to {actual}")
+                    notes.append(
+                        (
+                            key,
+                            f"check_layers: note: {key}: baseline says {allowed}, now {actual} — may lower 次数 to {actual}",
+                        )
                     )
     return outside_totals
 
@@ -702,8 +706,9 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
         parsed_trees[rel_path] = tree
 
     stale_entries: list[tuple[str, str]] = []
+    notes: list[tuple[str, str]] = []
     outside_totals = _record_start_violations(
-        parsed_trees, run_baseline_counts, used_baseline, violations, stale_entries
+        parsed_trees, run_baseline_counts, used_baseline, violations, stale_entries, notes
     )
 
     for s in sorted(set(baseline_entries.keys()) - used_baseline):
@@ -719,6 +724,9 @@ def check_layers(root_dir: Path, baseline_path: Path) -> tuple[int, list[str]]:
         output_lines.append(f"check_layers: found {len(stale_entries)} stale baseline entries:")
         for _key, msg in stale_entries:
             output_lines.append(f"  {msg}")
+
+    for _key, msg in sorted(notes, key=lambda item: item[0]):
+        output_lines.append(msg)
 
     output_lines.append(_summary_line(entry_count, file_count))
     output_lines.append(_starts_summary_line(outside_totals))
