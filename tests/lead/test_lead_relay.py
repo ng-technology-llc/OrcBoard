@@ -1656,6 +1656,30 @@ class RelayPauseBrakeTest(unittest.TestCase):
                 self.assertTrue(any(c[:2] == ["pr", "merge"] for c in gh_calls), label)
                 self.assertEqual(post_merge_calls, ["post_merge_check"], label)
 
+    def test_read_dispatch_paused_unreadable_redacts_coord_dir(self):
+        pause_file = self.coord / "dispatch-paused.json"
+        pause_file.write_text(json.dumps({"paused": False}), encoding="utf-8")
+        if os.geteuid() != 0:
+            pause_file.chmod(0o000)
+            self.addCleanup(lambda: pause_file.exists() and pause_file.chmod(0o644))
+            state = self.runner.read_dispatch_paused()
+        else:
+            with mock.patch.object(
+                Path,
+                "read_text",
+                side_effect=PermissionError(13, "Permission denied", str(pause_file)),
+            ):
+                state = self.runner.read_dispatch_paused()
+        self.assertTrue(state["paused"])
+        self.assertTrue(state["pause_merge"])
+        self.assertEqual(state["error"], "PermissionError")
+        self.assertIn("PermissionError", state["reason"])
+        self.assertIn("dispatch-paused.json", state["reason"])
+        self.assertNotIn(str(self.coord), state["reason"])
+        self.assertNotIn(str(self.coord), state["error"])
+        self.assertNotIn(str(self.tmp), state["reason"])
+        self.assertNotIn(str(self.tmp), state["error"])
+
     def test_step_merge_transitions_when_pr_merged_externally_during_pause(self):
         head = "b" * 40
         pause_file = self.coord / "dispatch-paused.json"
