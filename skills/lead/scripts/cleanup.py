@@ -2636,7 +2636,7 @@ def _main() -> int:
     keep_set = KeepSet(keep_set, owner_names)
 
     if args.close_finished:
-        workspace_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
+        workspace_id = (terminal.current_place() or "").strip()
         if not workspace_id:
             print("missing: HERDR_WORKSPACE_ID")
             return 1
