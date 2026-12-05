@@ -8,7 +8,7 @@
 - orc/entry/** 与 orc/<块>/cli.py 登记为最顶层 orc.entry（高过 web），外壳可用 orc.entry 与下层公开模块，但不可用 orc.base._*，下层不可引用 orc.entry 或 cli.py；
 - 八个旧包保持跳过 _ 开头文件（跨层/禁用调用仍跳过，herdr/gh 起法照扫）；
 - orc.base._* 私有模块在 orc/base/ 外导入报错（含领队脚本、orcboard、web/），领队脚本与 orcboard 不查层号；
-- herdr 只许在 orc/base/ 下起、gh 只许在 orc/base/github.py 里起，按文件次数进基线（增减和缺次数都红）；
+- herdr 只许在 orc/base/ 下起、gh 只许在 orc/base/github.py 里起，按文件次数进基线（超基线、归零和缺次数都红，减少未归零给提示放行）；
 - tools/check.sh 在只改领队技能提前结束之前调用 tools/check_layers.py；
 - check_fast_runner.layers_check_needed 覆盖新旧触发路径，且只改基线文件时快检真的跑分层检查。
 """
@@ -520,8 +520,9 @@ class TempRepoCheckLayersTest(unittest.TestCase):
         rc, out, err = self.run_check(repo)
         self.assertEqual(rc, 0, out + err)
         self.assertIn("check_layers: starts outside the base: herdr 0, gh 1", out)
+        self.assertNotIn("check_layers: note:", out)
 
-    def test_starts_outside_base_fewer_than_baseline_fails(self):
+    def test_starts_outside_base_fewer_than_baseline_passes_with_note(self):
         repo = self.make_repo(
             "starts-baselined-fewer",
             {
@@ -530,9 +531,34 @@ class TempRepoCheckLayersTest(unittest.TestCase):
             },
         )
         rc, out, err = self.run_check(repo)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(
+            "check_layers: note: web/x.py -> run gh: baseline says 2, now 1 — may lower 次数 to 1",
+            out,
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(
+            out.splitlines()[-3:],
+            [
+                "check_layers: baseline 1 entries in 1 files",
+                "check_layers: starts outside the base: herdr 0, gh 1",
+                "check_layers: OK",
+            ],
+        )
+
+    def test_starts_outside_base_exceeding_baseline_fails(self):
+        repo = self.make_repo(
+            "starts-baselined-exceed",
+            {
+                "web/x.py": "import subprocess\nsubprocess.run(['gh', 'api', 'x'])\nsubprocess.run(['gh', 'api', 'y'])\n",
+                "tools/layers_baseline/web/x.py.txt": "web/x.py -> run gh | 次数：1 | 清零：B11b | 测试超标\n",
+            },
+        )
+        rc, out, err = self.run_check(repo)
         combined = out + err
         self.assertEqual(rc, 1, combined)
-        self.assertIn("change 次数 to 1", combined)
+        self.assertIn("web/x.py: starts gh 2 times outside the base, baseline allows 1 (lines 2, 3)", combined)
+        self.assertNotIn("stale baseline entries", combined)
 
     def test_starts_outside_base_zero_with_baseline_fails_with_delete_hint(self):
         repo = self.make_repo(
