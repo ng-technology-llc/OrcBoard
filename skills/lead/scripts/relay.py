@@ -2973,24 +2973,23 @@ class Relay:
             or "check"
         ).strip()
         status = str(check.get("status") or "").upper()
-        conclusion = str(check.get("conclusion") or "").upper()
+        conclusion = str(check.get("conclusion") or "").strip().upper()
         state = str(check.get("state") or "").upper()
-        if conclusion in CHECK_FAILURE_STATES or state in CHECK_FAILURE_STATES:
-            return "failed", f"{name}:{conclusion or state}"
+        # A written conclusion is final: status can still say IN_PROGRESS (#205).
+        if conclusion:
+            if conclusion == "SKIPPED" and required_checks:
+                if not skippable_checks or name not in skippable_checks:
+                    return "failed", f"{name}:SKIPPED"
+            if conclusion in CHECK_SUCCESS_CONCLUSIONS:
+                return "passed", name
+            return "failed", f"{name}:{conclusion}"
+        if state in CHECK_FAILURE_STATES:
+            return "failed", f"{name}:{state}"
         if status in CHECK_PENDING_STATES or state in CHECK_PENDING_STATES:
             return "pending", f"{name}:{status or state}"
-        if conclusion == "SKIPPED":
-            if required_checks:
-                if skippable_checks and name in skippable_checks:
-                    return "passed", name
-                return "failed", f"{name}:SKIPPED"
+        if state in CHECK_SUCCESS_STATES:
             return "passed", name
-        if (
-            conclusion in CHECK_SUCCESS_CONCLUSIONS
-            or state in CHECK_SUCCESS_STATES
-        ):
-            return "passed", name
-        return "failed", f"{name}:{status or conclusion or state or 'unknown'}"
+        return "failed", f"{name}:{status or state or 'unknown'}"
 
     def check_rollup_result(
         self,
