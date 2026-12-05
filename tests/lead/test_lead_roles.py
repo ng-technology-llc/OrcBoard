@@ -1628,5 +1628,333 @@ class DispatchAndRestartPathsViaBaseTest(unittest.TestCase):
         self.assertFalse(any(line.startswith("relay: ") for line in done.out.splitlines()), done.out)
 
 
+CODEX_HOOKS_SCREEN_148 = (
+    "Hooks need review\n"
+    "\n"
+    "1 hook from this project has not been trusted yet.\n"
+    "\n"
+    "> Continue without trusting (hooks won't run)\n"
+    "\n"
+    "esc skip\n"
+)
+CODEX_INPUT_SCREEN_148 = "\n› Ask Codex to do anything\n"
+
+SNAPSHOT_CWD_HERDR = """#!@PYTHON@
+import json
+import os
+import subprocess
+import sys
+
+args = sys.argv[1:]
+fake = @FAKE_HERDR@
+if args[:2] == ["api", "snapshot"]:
+    proc = subprocess.run([fake, *args], text=True, capture_output=True)
+    if proc.returncode != 0:
+        sys.stdout.write(proc.stdout)
+        sys.stderr.write(proc.stderr)
+        sys.exit(proc.returncode)
+    payload = json.loads(proc.stdout)
+    snap = payload["result"]["snapshot"]
+    target_pane = @TARGET_PANE@
+    pane_cwd = @PANE_CWD@
+    fg_cwd = @FG_CWD@
+    for collection in ("panes", "agents"):
+        for entry in snap.get(collection) or ():
+            if entry.get("pane_id") == target_pane:
+                entry["cwd"] = pane_cwd
+                entry["foreground_cwd"] = fg_cwd
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\\n")
+    sys.exit(0)
+os.execv(fake, [fake, *args])
+"""
+
+
+class DispatchWaitAndResendViaBaseTest(unittest.TestCase):
+    """#148：答完弹窗等 idle、发任务书遮罩与重发、等 working/done、读窗格目录优先序与 codex 关框重发。"""
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self._init_world()
+
+    def _init_world(self):
+        clear_fakes()
+        self.tmp = Path(tempfile.mkdtemp(prefix="roles-wait-resend-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = make_project(self.tmp)
+        self.worktree = self.tmp / "wt-7"
+        self.coord = self.project / ".scratch" / "coord"
+        self.table = make_roles(self.tmp)
+        path_before = run_support.fake_env()["PATH"].split(os.pathsep)
+        self.herdr = make_world(self.tmp)
+        added = [entry for entry in run_support.fake_env()["PATH"].split(os.pathsep) if entry not in path_before]
+        herdr_dirs = [entry for entry in added if (Path(entry) / "herdr").is_file()]
+        self.assertEqual(len(herdr_dirs), 1, "装假 herdr 以后 PATH 上多出来的目录里，有 herdr 的不是正好一项")
+        self.fake_herdr_dir = Path(herdr_dirs[0])
+        self.github = make_github(self.tmp)
+        codex_home = self.tmp / "codex-home"
+        codex_home.mkdir()
+        dialog_wait = str(max(1.0, 1.0 * clock.SCALE))
+        self.env = {
+            **base_env(self.tmp),
+            "LEAD_ROLES_LOCAL": str(self.tmp / "roles" / "local.json"),
+            "LEAD_STARTUP_DIALOG_POLL_SECONDS": dialog_wait,
+            "LEAD_CODEX_HOOKS_OPENING_SECONDS": dialog_wait,
+            "LEAD_CODEX_HOOKS_CLOSE_SECONDS": dialog_wait,
+            "CODEX_HOME": str(codex_home),
+        }
+
+    def update_roles_table(self, *, agents=None, implement=None):
+        table = json.loads(self.table.read_text(encoding="utf-8"))
+        if agents is not None:
+            table["agents"].update(agents)
+        if implement is not None:
+            table["roles"]["implement"].update(implement)
+        self.table.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def setup_trust_dialog(self):
+        fh.add_failure(
+            self.herdr, command="agent start", who=LAUNCH_WORKER, code="agent_not_ready", apply=True, times=1
+        )
+        fh.add_reaction(self.herdr, on="start", who=LAUNCH_WORKER, then=[{"screen": TRUST_DIALOG}])
+        fh.add_reaction(self.herdr, on="send-keys", who=LAUNCH_WORKER, key="enter", then=[{"screen": EMPTY_INPUT}])
+
+    def dispatch(self, *extra_args, path_first=()):
+        args = (
+            extra_args
+            if extra_args
+            else tuple(dispatch_args(self.project, self.worktree))
+        )
+        return run_support.lead(
+            "roles.py", *args, cwd=self.project, env=self.env, path_first=path_first
+        )
+
+    def failed_lines(self, out):
+        return [line for line in out.splitlines() if line.startswith("failed:")]
+
+    def test_startup_dialog_non_idle_wait_status_reports_timeout_and_fails(self):
+        self.setup_trust_dialog()
+        fh.add_failure(
+            self.herdr,
+            command="agent wait",
+            who=LAUNCH_WORKER,
+            stdout=json.dumps({"id": "cli:agent:wait", "result": {"agent": {"agent_status": "working"}}}) + "\n",
+            exit=0,
+            times=1,
+        )
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        self.assertEqual(self.failed_lines(done.out), ["failed: agent_not_ready timeout >"])
+        self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [])
+
+    def test_startup_dialog_wait_error_formats_code_only_when_present(self):
+        cases = (
+            (
+                "无码报错不拼 None",
+                {"stderr": "wait worker timed out\n", "exit": 1},
+                "failed: agent_not_ready wait worker timed out >",
+            ),
+            (
+                "有码报错保留错误码",
+                {"code": "server_not_running"},
+                "failed: agent_not_ready server_not_running: server not running >",
+            ),
+        )
+        for index, (label, failure_kwargs, expected_line) in enumerate(cases):
+            with self.subTest(情况=label):
+                if index:
+                    self._init_world()
+                self.setup_trust_dialog()
+                fh.add_failure(
+                    self.herdr, command="agent wait", who=LAUNCH_WORKER, times=1, **failure_kwargs
+                )
+
+                done = self.dispatch()
+
+                self.assertEqual(done.code, 4, done.out + done.err)
+                self.assertEqual(self.failed_lines(done.out), [expected_line])
+                self.assertNotIn("None:", done.out + done.err)
+                self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [])
+
+    def test_prompt_failure_redacts_brief_and_exits_4(self):
+        fh.add_failure(
+            self.herdr,
+            command="agent prompt",
+            who=LAUNCH_WORKER,
+            stderr=f"agent prompt {LAUNCH_WORKER} {BRIEF} failed\n",
+            exit=1,
+            times=1,
+        )
+
+        done = self.dispatch()
+
+        self.assertEqual(done.code, 4, done.out + done.err)
+        self.assertEqual(self.failed_lines(done.out), [f"failed: agent prompt {LAUNCH_WORKER} <text> failed"])
+        self.assertFalse(BRIEF in (done.out + done.err), "任务书内容不应出现在输出中")
+
+    def test_wait_working_recovers_after_non_working_status_and_transient_error(self):
+        cases = (
+            (
+                "首次等 working 退回 idle",
+                {
+                    "stdout": json.dumps({"id": "cli:agent:wait", "result": {"agent": {"agent_status": "idle"}}}) + "\n",
+                    "exit": 0,
+                },
+            ),
+            (
+                "首次等 working 抛 TerminalError",
+                {"code": "internal_error"},
+            ),
+        )
+        for index, (label, failure_kwargs) in enumerate(cases):
+            with self.subTest(情况=label):
+                if index:
+                    self._init_world()
+                fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{}, {"status": "working"}])
+                fh.add_failure(self.herdr, command="agent wait", who=LAUNCH_WORKER, times=1, **failure_kwargs)
+
+                done = self.dispatch()
+
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertTrue(
+                    any(line.startswith(f"started: name={LAUNCH_WORKER} ") for line in done.out.splitlines()),
+                    done.out,
+                )
+                self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [BRIEF, BRIEF])
+
+    def test_wait_done_detects_early_model_error_and_ignores_wait_error(self):
+        with self.subTest(情况="返回 done 且屏幕有模型报错时失败退出 4"):
+            fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+            fh.add_reaction(
+                self.herdr,
+                on="poll",
+                who=LAUNCH_WORKER,
+                then=[
+                    {},
+                    {"status": "done", "screen": "There's an issue with the selected model (m-test).\n"},
+                ],
+            )
+
+            done = self.dispatch()
+
+            self.assertEqual(done.code, 4, done.out + done.err)
+            self.assertEqual(
+                self.failed_lines(done.out),
+                ["failed: model error There's an issue with the selected model (m-test). agent=w account=none model=m-test"],
+            )
+
+        with self.subTest(情况="等 done 抛 TerminalError 时按未停继续成功"):
+            self._init_world()
+            fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+            fh.add_failure(self.herdr, command="agent wait", who=LAUNCH_WORKER, nth=2, code="internal_error", times=1)
+
+            done = self.dispatch()
+
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertTrue(
+                any(line.startswith(f"started: name={LAUNCH_WORKER} ") for line in done.out.splitlines()),
+                done.out,
+            )
+
+    def test_codex_hooks_dialog_appearing_after_prompt_resends_with_confirm(self):
+        self.update_roles_table(
+            agents={"v": {"kind": "codex", "args": ["-m", "m-test"], "family": "openai"}},
+            implement={"use": "v"},
+        )
+
+        with self.subTest(情况="关框后重发进入 working 并成功"):
+            fh.add_reaction(self.herdr, on="start", who=LAUNCH_WORKER, then=[{"screen": CODEX_INPUT_SCREEN_148}])
+            fh.add_reaction(
+                self.herdr,
+                on="prompt",
+                who=LAUNCH_WORKER,
+                then=[
+                    {"screen": CODEX_HOOKS_SCREEN_148},
+                    {"status": "working", "screen": f"› {BRIEF}\n"},
+                ],
+            )
+            fh.add_reaction(
+                self.herdr, on="send-keys", who=LAUNCH_WORKER, key="esc", then=[{"screen": CODEX_INPUT_SCREEN_148}]
+            )
+
+            done = self.dispatch()
+
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertEqual(fh.keys(self.herdr, LAUNCH_WORKER), ["esc"])
+            self.assertEqual(fh.received(self.herdr, LAUNCH_WORKER), [BRIEF, BRIEF])
+
+        with self.subTest(情况="关框后重发仍未进入 working 时被 confirm=True 拦下"):
+            self._init_world()
+            self.update_roles_table(
+                agents={"v": {"kind": "codex", "args": ["-m", "m-test"], "family": "openai"}},
+                implement={"use": "v"},
+            )
+            fh.add_reaction(self.herdr, on="start", who=LAUNCH_WORKER, then=[{"screen": CODEX_INPUT_SCREEN_148}])
+            fh.add_reaction(
+                self.herdr,
+                on="prompt",
+                who=LAUNCH_WORKER,
+                then=[
+                    {"screen": CODEX_HOOKS_SCREEN_148},
+                    {"screen": f"› {BRIEF}\n"},
+                ],
+            )
+            fh.add_reaction(
+                self.herdr, on="send-keys", who=LAUNCH_WORKER, key="esc", then=[{"screen": CODEX_INPUT_SCREEN_148}]
+            )
+
+            done = self.dispatch()
+
+            self.assertEqual(done.code, 4, done.out + done.err)
+            self.assertEqual(
+                self.failed_lines(done.out),
+                ["failed: codex hooks need review; prompt not accepted after closing the dialog"],
+            )
+
+    def test_existing_pane_trust_prefers_pane_cwd_over_foreground_cwd(self):
+        pane_id = "w1:p2"
+        cases = (
+            ("pane_cwd 非 git 而 foreground_cwd 是 worktree：不答信任框", False, 4, []),
+            ("pane_cwd 为空而 foreground_cwd 是 worktree：回退答信任框", True, 0, ["enter"]),
+        )
+        for index, (label, empty_pane_cwd, expected_code, expected_keys) in enumerate(cases):
+            with self.subTest(情况=label):
+                if index:
+                    self._init_world()
+                plain = self.tmp / "plain"
+                plain.mkdir()
+                pane_cwd = "" if empty_pane_cwd else str(plain)
+                fg_cwd = str(self.worktree)
+                existing_args = (
+                    "dispatch", "implement", "--name", LAUNCH_WORKER, "--pane", pane_id,
+                    "--issue", LAUNCH_ISSUE, "--prompt", BRIEF, "--coord-dir", str(self.coord), "--gate-passed",
+                )
+                fh.add_tab(self.herdr, "w1:t2", ws="w1", label=LAUNCH_WORKER)
+                fh.add_pane(self.herdr, pane_id, tab="w1:t2", cwd=plain)
+                self.setup_trust_dialog()
+                fh.add_reaction(self.herdr, on="prompt", who=LAUNCH_WORKER, then=[{"status": "working"}])
+
+                wrap_dir = self.tmp / "wrap-cwd"
+                wrap_dir.mkdir()
+                program = wrap_dir / "herdr"
+                fake = str(self.fake_herdr_dir / "herdr")
+                program.write_text(
+                    SNAPSHOT_CWD_HERDR
+                    .replace("@PYTHON@", sys.executable)
+                    .replace("@FAKE_HERDR@", repr(fake))
+                    .replace("@TARGET_PANE@", repr(pane_id))
+                    .replace("@PANE_CWD@", repr(pane_cwd))
+                    .replace("@FG_CWD@", repr(fg_cwd)),
+                    encoding="utf-8",
+                )
+                program.chmod(0o755)
+
+                done = self.dispatch(*existing_args, path_first=[wrap_dir])
+
+                self.assertEqual(done.code, expected_code, done.out + done.err)
+                self.assertEqual(fh.keys(self.herdr, LAUNCH_WORKER), expected_keys)
+
+
 if __name__ == "__main__":
     unittest.main()
