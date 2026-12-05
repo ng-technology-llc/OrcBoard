@@ -199,6 +199,45 @@ class LeadMonitorDomainTest(unittest.TestCase):
             [lead_monitor.REASON_FIRST_ROUND_FAIL_RATE],
         )
 
+    def test_first_round_fail_rate_excludes_invalid_timestamps_when_windowed(self):
+        now_ts = 1_764_600_000.0
+        records = [
+            {"project": "proj-a", "round": 1, "verdict": "FAIL", "issue": 1},
+            {"project": "proj-a", "round": 1, "verdict": "FAIL", "timestamp": "bad-ts", "issue": 2},
+        ]
+
+        windowed = lead_monitor.evaluate_review_stats(
+            records,
+            now=now_ts,
+            project="proj-a",
+            recent_window_seconds=3600,
+        )
+        self.assertEqual(windowed["first_round_total"], 0)
+        self.assertEqual(windowed["first_round_failed"], 0)
+        self.assertIsNone(windowed["first_round_fail_rate"])
+        self.assertFalse(windowed["first_round_fail_triggered"])
+
+        evaluated = lead_monitor.evaluate(
+            now=now_ts,
+            project="proj-a",
+            review_records=records,
+            recent_window_seconds=3600,
+        )
+        self.assertEqual(evaluated["metrics"]["first_round_total"], 0)
+        self.assertEqual(evaluated["metrics"]["first_round_failed"], 0)
+        self.assertEqual(evaluated["level"], "normal")
+
+        unwindowed = lead_monitor.evaluate_review_stats(
+            records,
+            now=now_ts,
+            project="proj-a",
+            recent_window_seconds=None,
+        )
+        self.assertEqual(unwindowed["first_round_total"], 2)
+        self.assertEqual(unwindowed["first_round_failed"], 2)
+        self.assertEqual(unwindowed["first_round_fail_rate"], 1.0)
+        self.assertTrue(unwindowed["first_round_fail_triggered"])
+
     def test_issue_expansion_boundaries_dedupe_and_ended_requests(self):
         now_ts = 1_764_600_000.0
         requests = [

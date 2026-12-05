@@ -110,16 +110,16 @@ class GoWorld(DispatchWorld):
         self.roles_log = self.tmp / "roles-calls.jsonl"
 
     def make_coord(self):
-        # go.py 不把 --coord-dir 转给 roles.py：协作目录放在仓库里两边默认都找得到的位置。
         directory = self.repo / ".scratch" / "coord"
         directory.mkdir(parents=True)
         return directory
 
-    def start(self, issue, *extra):
+    def start(self, issue, *extra, coord_dir=None):
         """跑一次 `go.py start --prefix orc --issue <N>`，返回（退出码, 两路输出合在一起）。"""
+        target_coord = self.coord if coord_dir is None else coord_dir
         done = run(
             [sys.executable, self.skill / "scripts" / "go.py", "start", "--prefix", "orc", "--issue", str(issue),
-             "--coord-dir", self.coord, *extra],
+             "--coord-dir", target_coord, *extra],
             cwd=self.repo, env={**self.env, "STUB_ROLES_LOG": str(self.roles_log)},
         )
         return done.code, done.out + done.err
@@ -305,6 +305,44 @@ class GoDispatchPausedBrakeTest(WorldCase):
             self.assertIn("dispatch_paused", text)
             self.assertIn("PermissionError", text)
             self.assertNotIn(str(world.coord), text)
+
+    def test_start_forwards_coord_dir_to_roles_and_ignores_paused_main_coord(self):
+        with self.subTest(mode="stub-roles"):
+            world = GoWorld(self, real_roles=False)
+            custom_coord = world.tmp / "custom-coord-stub"
+            custom_coord.mkdir(parents=True)
+            shutil.copy2(world.coord / "dispatch.json", custom_coord / "dispatch.json")
+            shutil.copy2(world.coord / "requests.json", custom_coord / "requests.json")
+            world.write(
+                world.coord / "dispatch-paused.json",
+                json.dumps({"paused": True, "pause_merge": False, "reason": "main coord paused"}),
+            )
+
+            code, text = world.start(NORMAL_ISSUE, coord_dir=custom_coord)
+
+            self.assertEqual(code, 0, text)
+            calls = world.roles_calls()
+            self.assertEqual(len(calls), 1, text)
+            self.assertEqual(option_values(calls[0], "--coord-dir"), [str(custom_coord)])
+
+        with self.subTest(mode="real-roles"):
+            world = GoWorld(self, real_roles=True)
+            custom_coord = world.tmp / "custom-coord-real"
+            custom_coord.mkdir(parents=True)
+            shutil.copy2(world.coord / "dispatch.json", custom_coord / "dispatch.json")
+            shutil.copy2(world.coord / "requests.json", custom_coord / "requests.json")
+            world.write(
+                world.coord / "dispatch-paused.json",
+                json.dumps({"paused": True, "pause_merge": False, "reason": "main coord paused"}),
+            )
+
+            code, text = world.start(NORMAL_ISSUE, coord_dir=custom_coord)
+
+            self.assertEqual(code, 0, text)
+            self.assertNotIn("dispatch_paused", text)
+            self.assertNotIn("kept worktree:", text)
+            self.assertTrue((world.worktrees / f"orc-x{NORMAL_ISSUE}").is_dir())
+            self.assertTrue(world.started())
 
 
 if __name__ == "__main__":

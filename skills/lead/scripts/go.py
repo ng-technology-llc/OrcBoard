@@ -451,6 +451,8 @@ def command_start(
         target,
         "--worktree-root",
         worktree_root,
+        "--coord-dir",
+        str(coord_dir),
         "--gate-passed",
     ]
     if effective_skip is not None:
