@@ -1620,10 +1620,17 @@ class HcRunEphemeralTest(HcActCase):
                 timeout=5,
             )
         self.assertEqual(res.output, "clean output\n")
-        self.assertEqual((res.exit_code, res.reason, res.timed_out, res.blocked, res.cleaned), (0, "exit", False, False, True))
+        self.assertEqual(
+            (res.exit_code, res.reason, res.timed_out, res.blocked, res.cleaned, res.complete, res.truncated),
+            (0, "exit", False, False, True, True, False),
+        )
 
         rec = fhc.launched(self.hc)[-1]
-        self.assertEqual(rec["argv"], ["git", "status", "--short"])
+        self.assertEqual(rec["argv"][:2], ["sh", "-c"])
+        self.assertEqual(rec["argv"][3:], ["sh", "git", "status", "--short"])
+        argv_joined = "\n".join(rec["argv"])
+        for secret_val in ("demo-value-1", "demo-value-2", "yes"):
+            self.assertNotIn(secret_val, argv_joined)
         self.assertTrue(rec["no_parent"])
         self.assertTrue(rec["no_notify"])
         self.assertFalse(rec["wait"])
@@ -1637,9 +1644,86 @@ class HcRunEphemeralTest(HcActCase):
         self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [rec["tid"]])
         self.assertNotIn(rec["tid"], fhc.load(self.hc)["machines"][""]["terminals"])
 
+    def test_run_ephemeral_scrubs_inherited_core_env_without_leaking_values_into_argv(self):
+        gh_var = "GITHUB_" + "TOKEN"
+        ak_var = "ANTHROPIC_" + "API_KEY"
+        fhc.set_core_env(
+            self.hc,
+            {
+                "R246_CANARY": "core-canary-demo-1",
+                gh_var: "demo-gh-val-1",
+                ak_var: "demo-ak-val-2",
+                "CUSTOM_FLAG": "from-core",
+                "HC_TERMINAL_ID": "t99",
+            },
+        )
+        fhc.set_exec_argv(self.hc, True)
+
+        probe_cmd = (
+            'for k in R246_CANARY "$1" "$2" HC_TERMINAL_ID CUSTOM_FLAG; do '
+            'eval "v=\\${$k:-absent}"; printf "%s|" "$v"; done; printf "\\n"'
+        )
+        res = self.t.run_ephemeral(
+            ["sh", "-c", probe_cmd, "sh", gh_var, ak_var],
+            cwd=self.tree,
+            env={"CUSTOM_FLAG": "caller-demo-val"},
+            timeout=5,
+        )
+        self.assertEqual(res.exit_code, 0)
+        self.assertEqual(res.output, "absent|absent|absent|absent|caller-demo-val|\n")
+        rec = fhc.launched(self.hc)[-1]
+        self.assertNotIn("caller-demo-val", "\n".join(rec["argv"]))
+        self.assertNotIn("core-canary-demo-1", "\n".join(rec["argv"]))
+
+        env_res = self.t.run_ephemeral(["env"], cwd=self.tree, env={"CUSTOM_FLAG": "caller-val-2"}, timeout=5)
+        self.assertEqual(env_res.exit_code, 0)
+        seen_keys = {line.split("=", 1)[0] for line in env_res.output.splitlines() if "=" in line}
+        allowed = set(hc_backend._SAFE_CHILD_ENV_KEYS) | {"GIT_TERMINAL_PROMPT", "CUSTOM_FLAG", "SHLVL"}
+        self.assertTrue(seen_keys <= allowed, f"unexpected env keys leaked into child: {seen_keys - allowed}")
+        self.assertIn("CUSTOM_FLAG", seen_keys)
+
+    def test_run_ephemeral_reads_full_history_by_default_and_marks_incomplete_when_truncated(self):
+        fhc.set_exec_argv(self.hc, True)
+        res_full = self.t.run_ephemeral(["seq", "1", "1000"], cwd=self.tree, timeout=5)
+        self.assertEqual(res_full.exit_code, 0)
+        self.assertTrue(res_full.complete)
+        self.assertFalse(res_full.truncated)
+        full_lines = res_full.output.splitlines()
+        self.assertEqual(len(full_lines), 1000)
+        self.assertEqual((full_lines[0], full_lines[-1]), ("1", "1000"))
+
+        res_clipped = self.t.run_ephemeral(["seq", "1", "1000"], cwd=self.tree, lines=50, timeout=5)
+        clipped_lines = res_clipped.output.splitlines()
+        self.assertEqual(len(clipped_lines), 170)
+        self.assertEqual((clipped_lines[0], clipped_lines[-1]), ("831", "1000"))
+
+        # Scrollback cap smaller than emitted history -> real hc marks complete=False.
+        fhc.set_exec_argv(self.hc, False)
+        history_500 = "\n".join(str(i) for i in range(1, 501)) + "\n"
+        screen_100 = "\n".join(str(i) for i in range(501, 601)) + "\n"
+        fhc.add_reaction(
+            self.hc,
+            on="run",
+            who=None,
+            then=[
+                {
+                    "history": history_500,
+                    "screen": screen_100,
+                    "history_limit": 200,
+                    "state": "finished",
+                    "exit_code": 0,
+                }
+            ],
+        )
+        res_trunc = self.t.run_ephemeral(["seq", "1", "600"], cwd=self.tree, timeout=5)
+        self.assertFalse(res_trunc.complete)
+        self.assertTrue(res_trunc.truncated)
+        trunc_lines = res_trunc.output.splitlines()
+        self.assertEqual((trunc_lines[0], trunc_lines[-1]), ("301", "600"))
+
     def test_run_ephemeral_kills_and_removes_in_finally_on_timeout_or_read_failure(self):
         # Live unreported terminal times out on wait -> finally explicitly kills + rms.
-        res = self.t.run_ephemeral(["sleep", "99"], cwd=self.tree, timeout=0.05)
+        res = self.t.run_ephemeral(["sleep", "99"], cwd=self.tree, timeout=5.0)
         self.assertTrue(res.timed_out)
         self.assertEqual(res.reason, "timeout")
         rec = fhc.launched(self.hc)[-1]
@@ -1648,7 +1732,7 @@ class HcRunEphemeralTest(HcActCase):
 
         # Read failure after launch -> exception propagates and finally still kills + rms.
         fhc.add_failure(self.hc, command="read", code="internal_error", times=1)
-        self.error("error", self.t.run_ephemeral, ["sleep", "99"], cwd=self.tree, timeout=0.05)
+        self.error("error", self.t.run_ephemeral, ["sleep", "99"], cwd=self.tree, timeout=5.0)
         rec2 = fhc.launched(self.hc)[-1]
         self.assertIn(rec2["tid"], [r["tid"] for r in fhc.killed(self.hc)])
         self.assertIn(rec2["tid"], [r["tid"] for r in fhc.removed(self.hc)])

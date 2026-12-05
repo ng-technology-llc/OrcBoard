@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 import contextlib
 import hashlib
 import json
@@ -52,6 +52,8 @@ _KIND_ALIASES = {
 _SHELL_NAMES = procs.SHELL_NAMES | {"dash", "-dash"}
 _SEND_TIMEOUT = 20.0
 _POLL_INTERVAL = 0.02
+_EPHEMERAL_POLL_INTERVAL = 0.25
+_EPHEMERAL_ALL_LINES = 10_000_000
 _ERROR_MESSAGES = {
     "blocked": "终端处于阻塞状态，等待确认或条件满足后重试",
     "status_mismatch": "终端状态与当前请求不匹配",
@@ -166,6 +168,10 @@ class _StreamProcess:
         self.remote = remote
         self.stdout = proc.stdout
         self.stderr = proc.stderr
+        self._reader_thread: threading.Thread | None = None
+
+    def attach_reader(self, thread: threading.Thread) -> None:
+        self._reader_thread = thread
 
     def poll(self) -> int | None:
         return self._proc.poll()
@@ -184,6 +190,8 @@ class _StreamProcess:
                 if rc is None:
                     self._proc.kill()
                     self._proc.wait()
+            if self._reader_thread is not None and self._reader_thread.is_alive():
+                self._reader_thread.join(timeout=1.0)
             if self.stderr is not None:
                 with contextlib.suppress(OSError, ValueError):
                     err_text = self.stderr.read() or ""
@@ -193,10 +201,12 @@ class _StreamProcess:
                     rc = self._proc.wait()
             return rc, err_text
         finally:
-            for pipe in (self.stdout, self.stderr):
-                if pipe is not None:
-                    with contextlib.suppress(OSError, ValueError):
-                        pipe.close()
+            if self.stderr is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    self.stderr.close()
+            if self.stdout is not None and (self._reader_thread is None or not self._reader_thread.is_alive()):
+                with contextlib.suppress(OSError, ValueError):
+                    self.stdout.close()
 
 
 def _run(
@@ -1320,13 +1330,60 @@ def _minimal_hc_env() -> dict[str, str]:
     return {k: os.environ[k] for k in _SAFE_HC_ENV_KEYS if k in os.environ and os.environ[k]}
 
 
-def _minimal_child_env(extra_env: Mapping[str, str] | None = None) -> dict[str, str]:
+def _minimal_child_env(
+    extra_env: Mapping[str, str] | None = None,
+    *,
+    remote: bool = False,
+) -> dict[str, str]:
     """为一次性子命令构造最小环境并合并调用方显式传入的键值。"""
-    env = {k: os.environ[k] for k in _SAFE_CHILD_ENV_KEYS if k in os.environ and os.environ[k]}
+    if remote:
+        keys = ("LANG", "LC_ALL", "LC_CTYPE", "TERM")
+    else:
+        keys = _SAFE_CHILD_ENV_KEYS
+    env = {k: os.environ[k] for k in keys if k in os.environ and os.environ[k]}
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     if extra_env:
         env.update(extra_env)
     return env
+
+
+def _build_ephemeral_argv(argv: Sequence[str], keep_keys: Iterable[str]) -> list[str]:
+    """用 POSIX shell 在子进程侧按变量名清掉白名单外的核心继承变量，不把变量值放进 argv。"""
+    allowed = "|".join(sorted(set(keep_keys)))
+    script = (
+        "set -f; "
+        "_orc_s=$(export -p); "
+        "_orc_i=$IFS; "
+        "IFS='\n'; "
+        "for _orc_l in $_orc_s; do "
+        'case "$_orc_l" in '
+        '"export "*) _orc_l=${_orc_l#export } ;; '
+        '"declare -x "*) _orc_l=${_orc_l#declare -x } ;; '
+        '"typeset -x "*) _orc_l=${_orc_l#typeset -x } ;; '
+        "*) continue ;; "
+        "esac; "
+        'case "$_orc_l" in '
+        "*=*) _orc_v=${_orc_l%%=*} ;; "
+        "*) _orc_v=$_orc_l ;; "
+        "esac; "
+        'case "$_orc_v" in '
+        f"{allowed}) ;; "
+        '[A-Za-z_][A-Za-z0-9_]*) unset "$_orc_v" 2>/dev/null || true ;; '
+        "esac; "
+        "done; "
+        'if [ -n "${BASH_VERSION:-}" ]; then '
+        'for _orc_l in $(export -fp 2>/dev/null); do '
+        'case "$_orc_l" in '
+        '"declare -fx "*) _orc_v=${_orc_l#declare -fx }; _orc_v=${_orc_v%%=*}; unset -f "$_orc_v" 2>/dev/null || true ;; '
+        "esac; "
+        "done; "
+        "fi; "
+        "IFS=$_orc_i; "
+        "unset _orc_s _orc_i _orc_l _orc_v; "
+        "set +f; "
+        'exec "$@"'
+    )
+    return ["sh", "-c", script, "sh", *argv]
 
 
 def run_ephemeral(
@@ -1336,18 +1393,20 @@ def run_ephemeral(
     env: Mapping[str, str],
     labels: Mapping[str, str],
     timeout: float,
-    lines: int,
+    lines: int | None,
     machine: str | None = None,
 ) -> terminal.EphemeralResult:
-    """在 `--bg --no-parent`（不带 `--rm`）隔离终端里跑一次性命令，等待结束并读输出，finally 显式 kill+rm。"""
+    """在 `--bg --no-parent`（不带 `--rm`）隔离终端里跑一次性命令，等待结束并读全量输出，finally 显式 kill+rm。"""
     if _is_readonly():
         raise terminal.TerminalError("readonly: refused run_ephemeral", kind="readonly", remote=machine)
     hc_env = _minimal_hc_env()
-    child_env = _minimal_child_env(env)
+    child_env = _minimal_child_env(env, remote=machine is not None)
+    keep_keys = set(_SAFE_CHILD_ENV_KEYS) | set(child_env.keys())
+    wrapped_argv = _build_ephemeral_argv(argv, keep_keys)
     env_secrets = list(env.values())
 
     params: dict[str, Any] = {
-        "argv": list(argv),
+        "argv": wrapped_argv,
         "cwd": cwd,
         "env": child_env,
         "labels": dict(labels),
@@ -1374,6 +1433,8 @@ def run_ephemeral(
     reason = "exit"
     output = ""
     cleaned = True
+    read_complete = True
+    read_why: str | None = None
     primary_exc: BaseException | None = None
     cleanup_err: terminal.TerminalError | None = None
 
@@ -1427,18 +1488,27 @@ def run_ephemeral(
                 timed_out = True
                 reason = "timeout"
                 break
-            time.sleep(min(_POLL_INTERVAL, remaining))
+            time.sleep(min(_EPHEMERAL_POLL_INTERVAL, remaining))
 
+        read_lines = _EPHEMERAL_ALL_LINES if lines is None else lines
         read_timeout = REMOTE_READ_TIMEOUT if machine else 10.0
-        raw_read = _run("read", ref, "--lines", str(lines), "--json", timeout=read_timeout, env=hc_env)
+        raw_read = _run("read", ref, "--lines", str(read_lines), "--json", timeout=read_timeout, env=hc_env)
         try:
             payload = json.loads(raw_read)
             raw_text = payload.get("text") if isinstance(payload, dict) else None
             if not isinstance(raw_text, str):
                 raise TypeError("missing text string")
+            raw_complete = payload.get("complete")
+            read_complete = raw_complete if isinstance(raw_complete, bool) else True
+            raw_why = payload.get("why")
+            read_why = raw_why if isinstance(raw_why, str) and raw_why else None
         except (ValueError, TypeError) as exc:
             raise terminal.TerminalError(f"hc read {ref}: {exc}", kind="error", remote=machine) from exc
         output = _strip_ansi(raw_text)
+    except terminal.TerminalError as exc:
+        redacted = terminal._redact_error(exc, env_secrets, "<env>")
+        primary_exc = redacted
+        raise redacted from None
     except BaseException as exc:
         primary_exc = exc
         raise
@@ -1471,6 +1541,8 @@ def run_ephemeral(
         blocked=blocked,
         ref=ref,
         cleaned=cleaned,
+        complete=read_complete,
+        read_why=read_why,
     )
 
 
@@ -1661,7 +1733,7 @@ def _reconcile_snapshot(
                 )
             continue
 
-        if cur["labels"] != prev.get("labels"):
+        if "labels" in raw and cur["labels"] != prev.get("labels"):
             emitted.append(
                 _make_event(
                     ev_type="labels",
@@ -1677,6 +1749,8 @@ def _reconcile_snapshot(
                     data={"labels": cur["labels"]},
                 )
             )
+        elif "labels" not in raw and prev.get("labels"):
+            cur["labels"] = dict(prev["labels"])
         if prev.get("state") != "finished" and cur["state"] == "finished":
             emitted.append(
                 _make_event(
@@ -1751,13 +1825,24 @@ def _normalize_event_params(
     params: Mapping[str, Any],
     term_cache: dict[str, dict[str, Any]],
 ) -> terminal.TerminalEvent | None:
-    ref = str(params.get("terminal") or "")
     raw_type = str(params.get("type") or "")
-    if not ref or not raw_type:
-        return None
     seq = _int_or_none(params.get("seq"))
     raw_data = params.get("data")
     data: dict[str, Any] = dict(raw_data) if isinstance(raw_data, Mapping) else {}
+    if raw_type == "doc":
+        doc_name = data.get("name") if isinstance(data.get("name"), str) else None
+        ts_ms = _extract_ts_ms(data) or _now_ms()
+        return _make_event(
+            ev_type="doc",
+            ref=doc_name or "",
+            seq=seq,
+            changed_at_ms=ts_ms,
+            name=doc_name,
+            data=data,
+        )
+    ref = str(params.get("terminal") or "")
+    if not ref or not raw_type:
+        return None
     cached = term_cache.setdefault(ref, {"ref": ref, "labels": {}})
 
     labels, project, name = _resolve_event_term_meta(ref, data, term_cache)
@@ -1972,6 +2057,7 @@ def _read_lines_queued(
     proc: _StreamProcess,
     *,
     deadline: float | None,
+    timed_out_flag: list[bool] | None = None,
 ):
     q: queue.Queue[str | None] = queue.Queue()
 
@@ -1986,23 +2072,34 @@ def _read_lines_queued(
             q.put(None)
 
     worker = threading.Thread(target=_pump, name="hc-events-reader", daemon=True)
+    if hasattr(proc, "attach_reader"):
+        proc.attach_reader(worker)
     worker.start()
     while True:
         wait_for: float | None = None
         if deadline is not None:
             wait_for = deadline - time.monotonic()
             if wait_for <= 0:
+                if timed_out_flag is not None:
+                    timed_out_flag[0] = True
                 return
         try:
             line = q.get(timeout=wait_for)
         except queue.Empty:
+            if timed_out_flag is not None:
+                timed_out_flag[0] = True
             return
         if line is None:
             return
         yield line
 
 
-def _fetch_ls_snapshot(label_pairs: Sequence[str], terminal_target: str | None) -> list[dict[str, Any]]:
+def _fetch_ls_snapshot(
+    label_pairs: Sequence[str],
+    terminal_target: str | None,
+    *,
+    children_of: str | None = None,
+) -> list[dict[str, Any]]:
     args = ["ls", "--all", "--json"]
     for pair in label_pairs:
         args.extend(["--label", pair])
@@ -2014,11 +2111,37 @@ def _fetch_ls_snapshot(label_pairs: Sequence[str], terminal_target: str | None) 
             return []
     except (ValueError, TypeError):
         return []
+    parent_ids: set[str] = set()
+    if children_of is not None:
+        parent_ids.add(children_of)
+        for row in rows:
+            if isinstance(row, dict) and row.get("name") == children_of and isinstance(row.get("address"), str):
+                parent_ids.add(row["address"])
     out: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
-        if terminal_target is not None and row.get("address") != terminal_target and row.get("name") != terminal_target:
+        addr = row.get("address")
+        if terminal_target is not None and addr != terminal_target and row.get("name") != terminal_target:
+            continue
+        if children_of is not None and "parent" in row and row.get("parent") not in parent_ids:
+            continue
+        if isinstance(addr, str) and addr and ("labels" not in row or "status" not in row or (children_of is not None and "parent" not in row)):
+            try:
+                detail_raw = _run("get", addr, "--json", timeout=10)
+                detail = json.loads(detail_raw)
+            except terminal.TerminalError as exc:
+                if exc.kind == "gone":
+                    continue
+                detail = None
+            except (ValueError, TypeError):
+                detail = None
+            if isinstance(detail, dict):
+                if children_of is not None and detail.get("parent") not in parent_ids:
+                    continue
+                out.append(detail)
+                continue
+        if children_of is not None and row.get("parent") not in parent_ids:
             continue
         out.append(row)
     return out
@@ -2036,11 +2159,15 @@ def events(
     projects_filter: tuple[str, ...] | None = None,
     names: tuple[str, ...] | None = None,
     reconnect: bool = True,
-    max_reconnects: int = 3,
-    reconnect_delay: float = 0.05,
+    max_reconnects: int = 10,
+    reconnect_delay: float = 0.5,
     timeout: float | None = None,
 ):
-    """包装 `hc events --json`：客户端过滤状态/类型/项目，支持断流重连与快照对齐。"""
+    """包装 `hc events --json`：客户端过滤状态/类型/项目，支持断流重连与快照对齐。
+
+    首次订阅快照仅初始化 `term_cache`，不产出 `created`；此后任何流结束（本端 `timeout` 到点除外）均按
+    断流重连并在重连耗尽后抛出 `TerminalError`。
+    """
     resolved_terminal: str | None = None
     if terminal_target is not None:
         _, _, resolved_terminal = _resolve_target(terminal_target, allow_remote=True)
@@ -2064,12 +2191,15 @@ def events(
         if deadline is not None and time.monotonic() >= deadline:
             return
         proc = _run(*cli_args, stream=True)
+        timed_out_flag = [False]
         timed_out_exit = False
         saw_subscribe = False
+        got_stream_activity = False
+        stream_started_at = time.monotonic()
         rc: int | None = None
         err_text = ""
         try:
-            for raw_line in _read_lines_queued(proc, deadline=deadline):
+            for raw_line in _read_lines_queued(proc, deadline=deadline, timed_out_flag=timed_out_flag):
                 text = raw_line.strip()
                 if not text:
                     continue
@@ -2104,6 +2234,9 @@ def events(
                     else:
                         new_cache, reconciled = _reconcile_snapshot(term_cache, term_list, seq=snap_seq)
                         term_cache = new_cache
+                        if reconciled:
+                            got_stream_activity = True
+                            reconnects_used = 0
                         for ev in reconciled:
                             if _event_matches(
                                 ev,
@@ -2122,9 +2255,19 @@ def events(
                 if p_seq is not None:
                     last_seq = p_seq
                 if method == "heartbeat":
+                    got_stream_activity = True
+                    reconnects_used = 0
                     continue
                 if method == "missed":
-                    latest_rows = _fetch_ls_snapshot(label_pairs, resolved_terminal)
+                    got_stream_activity = True
+                    reconnects_used = 0
+                    raw_missed_terms = params.get("terminals")
+                    if isinstance(raw_missed_terms, list):
+                        latest_rows = [row for row in raw_missed_terms if isinstance(row, Mapping)]
+                    else:
+                        latest_rows = _fetch_ls_snapshot(
+                            label_pairs, resolved_terminal, children_of=resolved_children
+                        )
                     new_cache, reconciled = _reconcile_snapshot(term_cache, latest_rows, seq=p_seq or last_seq)
                     term_cache = new_cache
                     for ev in reconciled:
@@ -2139,6 +2282,8 @@ def events(
                             yield ev
                     continue
                 if method == "event":
+                    got_stream_activity = True
+                    reconnects_used = 0
                     ev = _normalize_event_params(params, term_cache)
                     if ev is not None and _event_matches(
                         ev,
@@ -2150,7 +2295,7 @@ def events(
                     ):
                         yield ev
 
-            if deadline is not None and time.monotonic() >= deadline:
+            if timed_out_flag[0] or (deadline is not None and time.monotonic() >= deadline):
                 timed_out_exit = True
         finally:
             rc, err_text = proc.close()
@@ -2158,18 +2303,19 @@ def events(
         if timed_out_exit:
             return
 
-        if rc == 0 and saw_subscribe:
-            return
+        if saw_subscribe and (got_stream_activity or (time.monotonic() - stream_started_at) >= 0.5):
+            reconnects_used = 0
 
-        kind, msg_txt, code = _parse_hc_error(err_text, "", rc if rc is not None else 1, None)
+        if rc in (0, None) and not err_text.strip():
+            kind, msg_txt, code = "not_running", "hc events stream disconnected", "disconnected"
+        else:
+            kind, msg_txt, code = _parse_hc_error(err_text, "", rc if rc is not None else 1, None)
         if kind in ("missing", "invalid", "readonly"):
             raise terminal.TerminalError(msg_txt, kind=kind, code=code)
         if not saw_subscribe and not has_initialized:
             raise terminal.TerminalError(msg_txt, kind=kind, code=code)
         if not reconnect or reconnects_used >= max_reconnects:
-            if rc not in (0, None):
-                raise terminal.TerminalError(msg_txt, kind=kind, code=code)
-            return
+            raise terminal.TerminalError(msg_txt, kind=kind, code=code)
         reconnects_used += 1
         if reconnect_delay > 0:
             sleep_for = reconnect_delay

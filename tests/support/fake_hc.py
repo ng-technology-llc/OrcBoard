@@ -21,6 +21,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -61,6 +62,8 @@ def _default_state() -> dict:
         "version": VERSION,
         "core": {"id": "fake-core-1", "name": "fake-hc"},
         "down": False,
+        "core_env": {},
+        "exec_argv": False,
         "next_tid": 1,
         "next_pid": PID_MAX + 100,
         "event_seq": 0,
@@ -84,26 +87,32 @@ def _default_state() -> dict:
 @contextlib.contextmanager
 def _locked(path: str | Path, *, write: bool = True):
     p = Path(path)
-    if write:
-        p.parent.mkdir(parents=True, exist_ok=True)
-    mode = "r+" if p.exists() else ("w+" if write else "r")
     if not p.exists() and not write:
         yield _default_state()
         return
-    with p.open(mode, encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-        fh.seek(0)
-        raw = fh.read().strip()
-        state = json.loads(raw) if raw else _default_state()
+    if write:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = p.with_name(f"{p.name}.lock")
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         try:
+            raw = p.read_text(encoding="utf-8").strip() if p.exists() else ""
+            state = json.loads(raw) if raw else _default_state()
             yield state
             if write:
-                fh.seek(0)
-                fh.truncate()
-                fh.write(json.dumps(state, ensure_ascii=False, indent=2))
-                fh.flush()
+                payload = json.dumps(state, ensure_ascii=False, indent=2)
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
+                        tmp_fh.write(payload)
+                        tmp_fh.flush()
+                    os.replace(tmp_name, p)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_name)
+                    raise
         finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def _check_pid(state: dict, pid: int | None) -> int | None:
@@ -221,7 +230,7 @@ def _terminal_summary(machine: str, tid: str, term: dict) -> dict:
     status = term.get("status") if isinstance(term.get("status"), dict) else None
     fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else None
     agent = term.get("template") or (status.get("app") if status else None) or (fg.get("name") if fg else None)
-    return {
+    summary = {
         "address": _address(machine, tid),
         "agent": agent or "",
         "cwd": str(term.get("cwd") or ""),
@@ -229,6 +238,9 @@ def _terminal_summary(machine: str, tid: str, term: dict) -> dict:
         "state": str(term.get("state") or "live"),
         "turn": int(term.get("turn", 0)),
     }
+    if term.get("parent") is not None:
+        summary["parent"] = term.get("parent")
+    return summary
 
 
 def _machine_view(machine: str, world: dict) -> dict:
@@ -310,31 +322,41 @@ def _list_terminals_views(
 def _read_terminal(term: dict, lines: int) -> dict:
     screen = str(term.get("screen_text") or "")
     history = str(term.get("history_text") or "")
+    complete = bool(term.get("read_complete", True))
+    how = str(term.get("read_how") or "screen")
     if lines > 0 and history:
         hist_lines = history.splitlines()
+        history_limit = term.get("history_limit")
+        if history_limit is not None:
+            limit = max(0, int(history_limit))
+            if lines > limit and len(hist_lines) > limit:
+                complete = False
+            hist_lines = hist_lines[-limit:] if limit > 0 else []
         prefix = "\n".join(hist_lines[-lines:])
         text = f"{prefix}\n{screen}" if screen else prefix
+        if how == "screen":
+            how = "history"
     else:
         text = screen
     return {
-        "complete": bool(term.get("read_complete", True)),
-        "how": str(term.get("read_how") or "screen"),
+        "complete": complete,
+        "how": how,
         "text": text,
         "why": term.get("read_why"),
     }
 
 
-def _append_event(state: dict, *, ev_type: str, addr: str, data: dict | None = None) -> int:
+def _append_event(state: dict, *, ev_type: str, addr: str | None, data: dict | None = None) -> int:
     seq = int(state.get("event_seq", 0)) + 1
     state["event_seq"] = seq
-    state.setdefault("events", []).append(
-        {
-            "seq": seq,
-            "terminal": addr,
-            "type": ev_type,
-            "data": dict(data or {}),
-        }
-    )
+    entry: dict[str, object] = {
+        "seq": seq,
+        "type": ev_type,
+        "data": dict(data or {}),
+    }
+    if addr is not None:
+        entry["terminal"] = addr
+    state.setdefault("events", []).append(entry)
     return seq
 
 
@@ -479,6 +501,12 @@ def _react(
             term["screen_text"] = str(step["screen"])
         if "history" in step and step["history"] is not None:
             term["history_text"] = str(step["history"])
+        if "complete" in step and step["complete"] is not None:
+            term["read_complete"] = bool(step["complete"])
+        if "why" in step:
+            term["read_why"] = step["why"]
+        if "history_limit" in step:
+            term["history_limit"] = step["history_limit"]
         if "labels" in step and isinstance(step["labels"], dict):
             lbl = term.setdefault("labels", {})
             for k, v in step["labels"].items():
@@ -556,7 +584,8 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
     raw_env = params.get("env") or {}
     if not isinstance(raw_env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw_env.items()):
         raise _CliError("invalid_params", "env must be string->string", code=2)
-    env = dict(raw_env)
+    env = dict(state.get("core_env") or {})
+    env.update(raw_env)
 
     name = params.get("name")
     if name is not None:
@@ -624,6 +653,7 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
         "turn": 0,
         "screen_text": "",
         "history_text": "",
+        "history_limit": None,
         "read_how": "screen",
         "read_complete": True,
         "read_why": None,
@@ -641,7 +671,7 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
             "argv": list(argv),
             "line": line,
             "cwd": cwd,
-            "env": dict(env),
+            "env": dict(raw_env),
             "labels": dict(labels),
             "no_parent": no_parent,
             "parent": parent,
@@ -654,6 +684,47 @@ def _run_terminal(state: dict, params: dict, execs: list[tuple[list[str], str]])
         }
     )
     _react(state, "run", machine, tid, execs)
+    if state.get("exec_argv") and term.get("state") != "finished":
+        try:
+            proc = subprocess.run(
+                eff_argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            out_text = (proc.stdout or "") + (proc.stderr or "")
+            exit_code_run = proc.returncode
+        except OSError as exc:
+            out_text = str(exc) + "\n"
+            exit_code_run = 127
+        rows = int(term.get("rows", 120))
+        all_lines = out_text.splitlines()
+        if len(all_lines) > rows:
+            term["history_text"] = "\n".join(all_lines[:-rows]) + "\n"
+            term["screen_text"] = "\n".join(all_lines[-rows:]) + ("\n" if out_text.endswith("\n") else "")
+        else:
+            term["history_text"] = ""
+            term["screen_text"] = out_text
+        term["state"] = "finished"
+        term["foreground"] = None
+        term["status"] = None
+        term["exit_code"] = exit_code_run
+        term["reason"] = "exited"
+        term["finished_ms"] = created_ms + 50
+        _append_event(
+            state,
+            ev_type="finished",
+            addr=addr,
+            data={"exit_code": exit_code_run, "finished_ms": term["finished_ms"], "reason": "exited", "signal": None},
+        )
+        if term.get("rm"):
+            world["terminals"].pop(tid, None)
+            _append_event(state, ev_type="removed", addr=addr, data={})
     view = _terminal_view(machine, tid, term)
     if wait:
         view["output"] = _read_terminal(term, 0)["text"]
@@ -1096,6 +1167,9 @@ def _filter_terminals_for_events(state: dict, opts: dict) -> list[dict]:
     term_filter = opts.get("terminal")
     children_of = opts.get("children_of")
     label_filters = opts.get("labels") or {}
+    docs = opts.get("docs") or ()
+    if docs and not term_filter and not children_of and not label_filters:
+        return []
     out: list[dict] = []
     for m_name, world in state["machines"].items():
         if m_name != "" and world.get("state") != "connected":
@@ -1183,8 +1257,19 @@ def _apply_event_mutations(state: dict, mutations: list[dict]) -> None:
 
 
 def _event_matches_cli_opts(ev: dict, state: dict, opts: dict) -> bool:
-    addr = ev.get("terminal")
+    docs = opts.get("docs") or ()
     term_filter = opts.get("terminal")
+    children_of = opts.get("children_of")
+    label_filters = opts.get("labels") or {}
+    if ev.get("type") == "doc":
+        if not docs:
+            return not term_filter and not children_of and not label_filters
+        doc_name = str((ev.get("data") or {}).get("name") or "")
+        return any(doc_name.startswith(pat[:-1]) if pat.endswith("*") else doc_name == pat for pat in docs)
+    if docs and not term_filter and not children_of and not label_filters:
+        return False
+
+    addr = ev.get("terminal")
     if term_filter:
         _, tid = _split_target(str(addr or ""))
         if term_filter not in (addr, tid):
@@ -1197,7 +1282,11 @@ def _event_matches_cli_opts(ev: dict, state: dict, opts: dict) -> bool:
                     break
             if not matched:
                 return False
-    label_filters = opts.get("labels") or {}
+    if children_of:
+        m_name, tid = _split_target(str(addr or ""))
+        t = (state["machines"].get(m_name) or {}).get("terminals", {}).get(tid)
+        if not isinstance(t, dict) or t.get("parent") != children_of:
+            return False
     if label_filters:
         ev_labels = (ev.get("data") or {}).get("labels")
         term_labels = ev_labels if isinstance(ev_labels, dict) else None
@@ -1241,7 +1330,8 @@ def _prepare_events_plan(state: dict, raw_argv: list[str], sub: list[str], delay
             "subscribe": {"channel": None, "seq": snap_seq, "terminals": snap_terms},
             "items": list(script.get("events") or []),
             "disconnect": bool(script.get("disconnect", False)),
-            "exit_code": int(script.get("exit_code", 1 if script.get("disconnect") else 0)),
+            "stderr": script.get("stderr"),
+            "exit_code": int(script.get("exit_code", 0)),
             "apply_on_exit": list(script.get("apply_on_exit") or []),
             "follow": bool(script.get("follow", False)),
             "cursor": int(snap_seq),
@@ -1518,6 +1608,7 @@ def _execute_stream_plan(state_path: str, plan: dict) -> int:
     if plan.get("follow"):
         cursor = int(plan.get("cursor") or 0)
         opts = plan.get("opts") or {}
+        follow_pause = float(plan.get("follow_interval") or 0.015)
         while True:
             with _locked(state_path, write=False) as doc:
                 if doc.get("down"):
@@ -1528,17 +1619,17 @@ def _execute_stream_plan(state_path: str, plan: dict) -> int:
                     if _event_matches_cli_opts(ev, doc, opts):
                         if not _write_json_line({"jsonrpc": "2.0", "method": "event", "params": ev}):
                             return 0
-            time.sleep(0.015)
+            time.sleep(follow_pause)
 
     if plan.get("apply_on_exit"):
         with _locked(state_path) as doc:
             _apply_event_mutations(doc, list(plan["apply_on_exit"]))
 
     if plan.get("disconnect"):
-        err_obj = {"error": {"kind": "unavailable", "message": "stream disconnected"}}
-        sys.stderr.write(json.dumps(err_obj, ensure_ascii=False) + "\n")
-        sys.stderr.flush()
-        return int(plan.get("exit_code") or 1)
+        if plan.get("stderr"):
+            sys.stderr.write(str(plan["stderr"]))
+            sys.stderr.flush()
+        return int(plan.get("exit_code") or 0)
     return int(plan.get("exit_code") or 0)
 
 
@@ -1663,6 +1754,8 @@ def add_terminal(
     reason: str | None = None,
     rm: bool = False,
     keep: bool = False,
+    parent: str | None = None,
+    history_limit: int | None = None,
     env: dict[str, str] | None = None,
     foreground_none: bool = False,
 ) -> str:
@@ -1728,6 +1821,7 @@ def add_terminal(
             "labels": {str(k): str(v) for k, v in (labels or {}).items()},
             "name": name,
             "pid": term_pid if state == "live" else None,
+            "parent": parent,
             "reason": reason,
             "rm": rm,
             "rows": 40,
@@ -1739,6 +1833,7 @@ def add_terminal(
             "turn": int(turn),
             "screen_text": screen,
             "history_text": history,
+            "history_limit": history_limit,
             "read_how": how,
             "read_complete": complete,
             "read_why": why,
@@ -1859,6 +1954,9 @@ def set_screen(
     text: str,
     *,
     history: str | None = None,
+    complete: bool | None = None,
+    why: str | None = None,
+    history_limit: int | None = None,
     machine: str = "",
 ) -> None:
     """直接修改终端屏幕（与可选历史缓冲）文本。"""
@@ -1868,6 +1966,24 @@ def set_screen(
         term["screen_text"] = text
         if history is not None:
             term["history_text"] = history
+        if complete is not None:
+            term["read_complete"] = bool(complete)
+        if why is not None:
+            term["read_why"] = why
+        if history_limit is not None:
+            term["history_limit"] = history_limit
+
+
+def set_core_env(path: str | Path, env: dict[str, str]) -> None:
+    """设置假 `hc` 核心启动时继承给子终端的环境变量。"""
+    with _locked(path) as doc:
+        doc["core_env"] = {str(k): str(v) for k, v in env.items()}
+
+
+def set_exec_argv(path: str | Path, enabled: bool = True) -> None:
+    """开启/关闭假 `hc` 对 `run` 命令实际执行 argv 并回填输出。"""
+    with _locked(path) as doc:
+        doc["exec_argv"] = bool(enabled)
 
 
 def set_labels(path: str | Path, who: str, labels: dict[str, str], *, machine: str = "") -> None:
@@ -1955,13 +2071,15 @@ def events_calls(path: str | Path) -> list[dict]:
 def add_event(
     path: str | Path,
     ev_type: str,
-    who: str,
+    who: str | None,
     data: dict | None = None,
     *,
     machine: str = "",
 ) -> int:
     """向假 `hc` 的事件队列写入一条事件（按真实 `hc events` 形状）。"""
     with _locked(path) as doc:
+        if who is None:
+            return _append_event(doc, ev_type=ev_type, addr=None, data=data)
         target = f"{machine}/{who}" if machine and "/" not in who else who
         try:
             m_res, tid_res, _ = _resolve_terminal(doc, target)

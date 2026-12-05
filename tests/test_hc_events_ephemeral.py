@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -66,7 +65,7 @@ class HcEventsTest(unittest.TestCase):
         fhc.set_status(self.hc, "t1b", "idle")
         fhc.finish_terminal(self.hc, "t1b", exit_code=0, reason="exited")
 
-        events = list(terminal.events(labels={"orc.managed": "1"}, project="alpha", doc="spec*"))
+        events = list(itertools.islice(terminal.events(labels={"orc.managed": "1"}, project="alpha", doc="spec*"), 7))
         calls = fhc.events_calls(self.hc)
         self.assertEqual(len(calls), 1)
         argv = calls[0]["argv"]
@@ -101,13 +100,13 @@ class HcEventsTest(unittest.TestCase):
         fhc.set_status(self.hc, "t2b", "working")
         fhc.finish_terminal(self.hc, "t2b", exit_code=9, reason="exited")
 
-        only_blocked = list(terminal.events(types=("blocked",), project="alpha"))
+        only_blocked = list(itertools.islice(terminal.events(types=("blocked",), project="alpha"), 1))
         self.assertEqual([(e.ref, e.type, e.status) for e in only_blocked], [("t1b", "blocked", "blocked")])
 
-        only_exit = list(terminal.events(types=("finished",), state="finished"))
+        only_exit = list(itertools.islice(terminal.events(types=("finished",), state="finished"), 1))
         self.assertEqual([(e.ref, e.type, e.exit_code) for e in only_exit], [("t2b", "exit", 9)])
 
-        only_b = list(terminal.events(agent="orc-b1", status="working"))
+        only_b = list(itertools.islice(terminal.events(agent="orc-b1", status="working"), 1))
         self.assertEqual([(e.ref, e.name, e.status) for e in only_b], [("t2b", "orc-b1", "working")])
 
         for bad_kwargs in (
@@ -180,7 +179,11 @@ class HcEventsTest(unittest.TestCase):
             ],
         )
 
-        got = list(terminal.events(reconnect_delay=0.0))
+        got: list[terminal.TerminalEvent] = []
+        for ev in terminal.events(reconnect_delay=0.0):
+            got.append(ev)
+            if ev.ref == "t3b" and ev.type == "status" and ev.status == "done":
+                break
         summary = [(e.ref, e.type, e.status, e.turn) for e in got]
         self.assertEqual(summary[0], ("t1b", "status", "working", 0))
         # Reconnect snapshot reconciliation detects blocked + turn on t1b, removed t2b, and created t3b.
@@ -191,7 +194,7 @@ class HcEventsTest(unittest.TestCase):
         self.assertEqual(summary[-1], ("t3b", "status", "done", 0))
         self.assertEqual(len(fhc.events_calls(self.hc)), 2)
 
-        # Also test in-stream `missed` resync via read-only `hc ls --all --json`.
+        # Also test in-stream `missed` resync via read-only `hc ls --all --json` + `hc get`.
         fhc.configure_events(
             self.hc,
             scripts=[
@@ -204,22 +207,118 @@ class HcEventsTest(unittest.TestCase):
                 }
             ],
         )
-        missed_resynced = list(terminal.events())
+        missed_resynced = list(itertools.islice(terminal.events(reconnect_delay=0.0), 3))
         self.assertTrue(any(e.ref == "t3b" and e.type == "created" for e in missed_resynced))
 
+    def test_events_reconnects_on_clean_eof_resets_counter_and_raises_when_exhausted(self) -> None:
+        # Even when max_reconnects=1, a long subscription surviving 3 clean-EOF (rc=0, empty stderr)
+        # disconnects recovers each time because healthy reconnect resets reconnects_used.
+        scripts = [
+            {
+                "events": [
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": {"seq": i + 1, "terminal": "t1b", "type": "status", "data": {"status": {"state": st}}},
+                    }
+                ],
+                "apply_on_exit": [{"op": "set_status", "who": "t1b", "status": st}],
+                "disconnect": True,
+                "exit_code": 0,
+            }
+            for i, st in enumerate(("working", "idle", "working", "done"))
+        ]
+        fhc.configure_events(self.hc, scripts=scripts)
+        recovered = list(itertools.islice(terminal.events(types=("status",), max_reconnects=1, reconnect_delay=0.0), 4))
+        self.assertEqual([e.status for e in recovered], ["working", "idle", "working", "done"])
+        self.assertEqual(len(fhc.events_calls(self.hc)), 4)
+
+        # Exhausting max_reconnects raises TerminalError even if disconnects ended with rc=0 and empty stderr.
+        fhc.configure_events(
+            self.hc,
+            scripts=[
+                {"events": [], "disconnect": True, "exit_code": 0},
+                {"events": [], "disconnect": True, "exit_code": 0},
+                {"events": [], "disconnect": True, "exit_code": 0},
+            ],
+        )
+        with self.assertRaises(terminal.TerminalError) as ctx:
+            list(terminal.events(max_reconnects=1, reconnect_delay=0.0))
+        self.assertEqual(ctx.exception.kind, "not_running")
+        self.assertEqual(len(fhc.events_calls(self.hc)), 4 + 2)
+
+        # reconnect=False also raises rather than silently pretending the stream ended normally.
+        fhc.configure_events(self.hc, scripts=[{"events": [], "disconnect": True, "exit_code": 0}])
+        with self.assertRaises(terminal.TerminalError) as no_rec:
+            list(terminal.events(reconnect=False))
+        self.assertEqual(no_rec.exception.kind, "not_running")
+
+    def test_events_missed_respects_children_of_and_doc_events_are_yielded(self) -> None:
+        fhc.add_terminal(
+            self.hc,
+            str(self.proj_a),
+            tid="t3b",
+            name="child-1",
+            parent="t1b",
+            status="idle",
+            labels={"orc.managed": "1", "orc.project": "alpha"},
+        )
+        fhc.configure_events(
+            self.hc,
+            scripts=[
+                {
+                    "snapshot": [],
+                    "snapshot_seq": 20,
+                    "events": [{"jsonrpc": "2.0", "method": "missed", "params": {"seq": 21}}],
+                }
+            ],
+        )
+        child_events = list(itertools.islice(terminal.events(children_of="t1b", reconnect_delay=0.0), 1))
+        self.assertEqual([(e.ref, e.type) for e in child_events], [("t3b", "created")])
+
+        fhc.configure_events(self.hc, scripts=None, follow=False)
+        fhc.add_event(self.hc, "doc", None, data={"name": "spec-1", "version": 2})
+        doc_events = list(itertools.islice(terminal.events(doc="spec*", reconnect_delay=0.0), 1))
+        self.assertEqual([(e.type, e.ref, e.name) for e in doc_events], [("doc", "spec-1", "spec-1")])
+        self.assertEqual(doc_events[0].data.get("version"), 2)
+
     def test_events_follow_stream_stops_cleanly_on_timeout(self) -> None:
+        # 1) Follow stream receives live status change once subscribed (no wall-clock race or sleep loop).
         fhc.configure_events(self.hc, follow=True)
         seen: list[terminal.TerminalEvent] = []
+        orig_read = hc_backend._read_lines_queued
+        triggered = [False]
 
-        def _mutate_later() -> None:
-            time.sleep(0.05)
-            fhc.set_status(self.hc, "t1b", "working")
+        def _read_and_trigger(proc, *, deadline, timed_out_flag=None):
+            for idx, line in enumerate(orig_read(proc, deadline=deadline, timed_out_flag=timed_out_flag)):
+                yield line
+                if idx == 0 and not triggered[0]:
+                    triggered[0] = True
+                    fhc.set_status(self.hc, "t1b", "working")
 
-        worker = threading.Thread(target=_mutate_later, daemon=True)
-        worker.start()
-        seen.extend(terminal.events(timeout=0.3))
-        worker.join(timeout=1.0)
+        with mock.patch("orc.base._hc._read_lines_queued", side_effect=_read_and_trigger):
+            for ev in terminal.events(timeout=5.0):
+                seen.append(ev)
+                if ev.ref == "t1b" and ev.type == "status" and ev.status == "working":
+                    break
+        self.assertTrue(triggered[0])
         self.assertTrue(any(e.ref == "t1b" and e.type == "status" and e.status == "working" for e in seen))
+
+        # 2) Timeout exit stops cleanly (no disconnect error, no reconnect) without depending on wall-clock sleep.
+        before_calls = len(fhc.events_calls(self.hc))
+
+        def _fake_read_timeout(proc, *, deadline, timed_out_flag=None):
+            if proc.stdout is not None:
+                first_line = proc.stdout.readline()
+                if first_line:
+                    yield first_line
+            if timed_out_flag is not None:
+                timed_out_flag[0] = True
+
+        with mock.patch("orc.base._hc._read_lines_queued", side_effect=_fake_read_timeout):
+            timed_out_events = list(terminal.events(timeout=1.5))
+        self.assertEqual(timed_out_events, [])
+        self.assertEqual(len(fhc.events_calls(self.hc)), before_calls + 1)
 
     def test_events_unsupported_in_pure_herdr_world(self) -> None:
         herdr_state = self.tmp / "herdr" / "state.json"
@@ -424,6 +523,75 @@ class TranscriptAndAsksIsolationTest(unittest.TestCase):
             )
             self.assertEqual(res["proof"], "b")
             self.assertEqual(res["uuid"], "u-real")
+
+            # Clean transcript line matched against sent_text carrying <hc> tags, \r\n, and padding.
+            res_dirty_sent = verify.check_transcript(
+                {
+                    "pane": "t1b",
+                    "sent_text": f'  <hc-meta seq="3"/>\r\n{sent}\r\n  ',
+                    "sending_ts": 1767225600.0,
+                },
+                poller=_FakePoller(),
+            )
+            self.assertEqual(res_dirty_sent["proof"], "b")
+            self.assertEqual(res_dirty_sent["uuid"], "u-real")
+
+            # Clean sent_text matched against a human transcript record carrying \r\n and padding (no <hc> tag).
+            tf_crlf = Path(td) / "claude-crlf.jsonl"
+            clean_multiline = "第一行说明\n第二行请核对结果"
+            tf_crlf.write_text(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "uuid": "u-crlf",
+                        "timestamp": "2026-01-01T00:00:15Z",
+                        "origin": {"kind": "human"},
+                        "message": {"content": "  第一行说明\r\n第二行请核对结果\r\n  "},
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            class _CrlfLocator:
+                def find(self, _agent):
+                    return str(tf_crlf)
+
+            class _CrlfInferrer:
+                locator = _CrlfLocator()
+
+            class _CrlfPoller:
+                inferrer = _CrlfInferrer()
+                snap = {"agents": [{"pane_id": "t1b", "agent": "claude"}]}
+
+            res_crlf = verify.check_transcript(
+                {"pane": "t1b", "sent_text": clean_multiline, "sending_ts": 1767225600.0},
+                poller=_CrlfPoller(),
+            )
+            self.assertEqual(res_crlf["proof"], "b")
+            self.assertEqual(res_crlf["uuid"], "u-crlf")
+
+            # Raw length >= 10 only because of <hc> tag + whitespace; _clean_verify_text must reject as too short.
+            too_short = verify.check_transcript(
+                {"pane": "t1b", "sent_text": '<hc-meta seq="9"/>  short  ', "sending_ts": 1767225600.0},
+                poller=_CrlfPoller(),
+            )
+            self.assertIsNone(too_short["proof"])
+            self.assertEqual(too_short["reason"], "短句或按键，核对不了")
+
+        # Codex non-owner metadata injection without <hc>/non-human origin stays skipped (no event turn).
+        codex_meta_ctx = {
+            "type": "event_msg",
+            "internal_chat_message_metadata_passthrough": {
+                "content_item_metadata": [{"provenance": {"type": "context"}}],
+            },
+            "payload": {
+                "type": "item_completed",
+                "item": {"type": "UserMessage", "content": "AGENTS instructions"},
+            },
+        }
+        self.assertEqual(list(transcript_formats.PARSERS["codex"](codex_meta_ctx)), [])
 
         # asks_ledger preserves NON_OWNER_PREFIXES contract parity while excluding board/notice/<hc>/non-human.
         self.assertEqual(asks_ledger.NON_OWNER_PREFIXES, ("TAKEOVER ", "RESUME：", "<task-notification>", "<bash-input>", "!"))

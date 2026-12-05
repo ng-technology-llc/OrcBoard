@@ -201,10 +201,14 @@ def _codex(d):
             for t in _texts(item.get("content")):
                 if role == "user":
                     owner = _codex_owner(d)
-                    if owner is False or (origin_kind and origin_kind != "human"):
+                    if origin_kind and origin_kind != "human":
                         yield Message("event", "")
                         continue
                     t, had_hc = _strip_hc_tags(t)
+                    if owner is False:
+                        if had_hc:
+                            yield Message("event", "")
+                        continue
                     if not t.strip():
                         if had_hc:
                             yield Message("event", "")

@@ -136,6 +136,13 @@ class EphemeralResult:
     blocked: bool = False
     ref: TermRef | None = None
     cleaned: bool = True
+    complete: bool = True
+    read_why: str | None = None
+
+    @property
+    def truncated(self) -> bool:
+        """输出是否因滚动缓存截断或全屏状态未完整读回。"""
+        return not self.complete
 
 
 class TerminalError(Exception):
@@ -1094,11 +1101,11 @@ def _normalize_events_filters(filters: Mapping[str, object]) -> dict[str, object
     if not isinstance(reconnect, bool):
         raise TerminalError(f"invalid reconnect: {reconnect!r}", kind="invalid")
 
-    max_reconnects = filters.get("max_reconnects", 3)
+    max_reconnects = filters.get("max_reconnects", 10)
     if isinstance(max_reconnects, bool) or not isinstance(max_reconnects, int) or max_reconnects < 0:
         raise TerminalError(f"invalid max_reconnects: {max_reconnects!r}", kind="invalid")
 
-    reconnect_delay = _validate_timeout(filters.get("reconnect_delay", 0.05))
+    reconnect_delay = _validate_timeout(filters.get("reconnect_delay", 0.5))
     raw_timeout = filters.get("timeout")
     timeout = _validate_timeout(raw_timeout) if raw_timeout is not None else None
 
@@ -1151,29 +1158,34 @@ def _route_events_backend(parsed: Mapping[str, object]) -> None:
                 if term is not None and _is_herdr_target(term.ref):
                     raise TerminalError("herdr does not support events", kind="unsupported")
 
-    explicit_hc = (
-        has_hc_cli_filter
-        or (isinstance(terminal_target, str) and _is_hc_target(terminal_target))
+    explicit_hc_target = (
+        (isinstance(terminal_target, str) and _is_hc_target(terminal_target))
+        or (isinstance(children_of, str) and _is_hc_target(children_of))
         or _has_hc_env()
     )
 
-    if isinstance(projects_filter, tuple) and len(projects_filter) == 1 and not explicit_hc:
+    if isinstance(projects_filter, tuple) and len(projects_filter) == 1 and not explicit_hc_target and not has_hc_cli_filter:
         proj_name = projects_filter[0]
         herdr_spaces = _herdr_workspaces(strict=False)
         hc_spaces = _hc_workspaces(strict=False)
         if _herdr_has_place(herdr_spaces, proj_name) and not _hc_has_place(hc_spaces, proj_name):
             raise TerminalError("herdr does not support events", kind="unsupported")
 
-    if explicit_hc:
+    if explicit_hc_target:
         if shutil.which("hc") is None:
             raise TerminalError("hc is not installed", kind="missing")
         return
 
-    if _has_herdr_env():
+    if _has_herdr_env() and (shutil.which("hc") is None or not has_hc_cli_filter):
         raise TerminalError("herdr does not support events", kind="unsupported")
 
     if shutil.which("hc") is None:
+        if has_hc_cli_filter and not _herdr_health().server_ok:
+            raise TerminalError("hc is not installed", kind="missing")
         raise TerminalError("herdr does not support events", kind="unsupported")
+
+    if has_hc_cli_filter:
+        return
 
     if _hc_server_available():
         return
@@ -1183,7 +1195,11 @@ def _route_events_backend(parsed: Mapping[str, object]) -> None:
 
 
 def events(**filters: object) -> Iterator[TerminalEvent]:
-    """订阅终端事件流（支持 hc；herdr 世界保持 unsupported）。"""
+    """订阅终端事件流（支持 hc；herdr 世界保持 unsupported）。
+
+    首次订阅快照仅用于初始化内部缓存，不主动产出 `created` 事件；其后只产出增量变化及断线重连/missed
+    的对齐差异。若未到本端 `timeout` 即发生流结束，将按断流重连并在重连耗尽后抛出 `TerminalError`。
+    """
     parsed = _normalize_events_filters(filters)
     _route_events_backend(parsed)
     return _hc.events(
@@ -1485,10 +1501,10 @@ def run_ephemeral(
     env: Mapping[str, str] | None = None,
     labels: Mapping[str, str] | None = None,
     timeout: float = 30.0,
-    lines: int = 200,
+    lines: int | None = None,
     machine: str | None = None,
 ) -> EphemeralResult:
-    """用 `--bg --no-parent`（不带 `--rm`）执行一次性只读命令，等待并读输出，并在 finally 中 kill+rm。"""
+    """用 `--bg --no-parent`（不带 `--rm`）执行一次性只读命令，等待并读全量输出，并在 finally 中 kill+rm。"""
     cmd_argv = _validate_argv(argv, allow_empty=False)
     if cwd is None:
         cwd_str = str(Path.cwd())
@@ -1501,7 +1517,7 @@ def run_ephemeral(
     clean_env = _validate_env(env)
     clean_labels = _validate_labels(labels if labels is not None else {}, allow_empty=True)
     timeout_s = _validate_timeout(timeout)
-    if isinstance(lines, bool) or not isinstance(lines, int) or lines < 0:
+    if lines is not None and (isinstance(lines, bool) or not isinstance(lines, int) or lines < 0):
         raise TerminalError(f"invalid lines: {lines!r}", kind="invalid")
     if machine is not None:
         _validate_place(machine, what="machine")

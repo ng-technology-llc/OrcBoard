@@ -19,6 +19,7 @@ import contextlib
 import dataclasses
 import importlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -91,7 +92,7 @@ FIELDS = {
         "labels",
         "data",
     ),
-    "EphemeralResult": ("output", "exit_code", "reason", "timed_out", "blocked", "ref", "cleaned"),
+    "EphemeralResult": ("output", "exit_code", "reason", "timed_out", "blocked", "ref", "cleaned", "complete", "read_why"),
 }
 
 # 只读白名单：只多放行 `herdr pane read`（本机和 --machine），别的照旧。
@@ -645,7 +646,7 @@ class ReadonlyInstanceTest(TerminalCase):
                 mock.patch.dict(readonly._last_refused, clear=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             with mock.patch("orc.base._hc._rpc_call", side_effect=AssertionError("readonly events must not call hc connect")):
-                evs = list(self.terminal.events(label="orc.managed=1"))
+                evs = list(itertools.islice(self.terminal.events(label="orc.managed=1"), 3))
             for blocked_call in (
                 lambda: self.terminal.send("t1b", "blocked"),
                 lambda: self.terminal.run_ephemeral(["echo", "hi"], cwd=ALPHA),
@@ -706,7 +707,9 @@ class EventsTest(TerminalCase):
             self.error("unsupported", self.terminal.events, project="alpha")
             with self.env(HERDR_PANE_ID=CLAUDE):
                 self.error("unsupported", self.terminal.events)
-            got = list(self.terminal.events(label="orc.managed=1"))
+                with mock.patch("shutil.which", side_effect=lambda cmd, *a, **kw: None if cmd == "hc" else "/bin/" + cmd):
+                    self.error("unsupported", self.terminal.events, label="orc.managed=1")
+            got = list(itertools.islice(self.terminal.events(label="orc.managed=1"), 1))
         self.assertEqual([(e.type, e.ref, e.status, e.project) for e in got], [("status", "t1b", "working", "gamma")])
 
 
