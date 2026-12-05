@@ -174,7 +174,7 @@ class SupportRunTest(unittest.TestCase):
     def test_timeout_fails_the_test_without_showing_path(self):
         self.fake_herdr()
         with self.assertRaises(AssertionError) as caught:
-            run([sys.executable, "-c", "import time;time.sleep(5)"], cwd=self.tmp, timeout=0.2)
+            run([sys.executable, "-c", "import time;time.sleep(5)"], cwd=self.tmp, timeout=1)
         message = str(caught.exception)
         self.assertIn(Path(sys.executable).name, message)
         self.assertNotIn(fake_env()["PATH"], message)
