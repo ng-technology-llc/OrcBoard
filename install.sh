@@ -192,6 +192,12 @@ except Exception:
   printf '%s\n' "$HOME/.claude/skills/$_skill/$_rel"
 }
 
+VAULT_PROJECT_SET=0
+if [ -n "${ORCBOARD_VAULT_PROJECT:-}" ]; then VAULT_PROJECT_SET=1; fi
+VAULT_ENV_SET=0
+if [ -n "${ORCBOARD_VAULT_ENV:-}" ]; then VAULT_ENV_SET=1; fi
+VAULT_KEY_SET=0
+if [ -n "${ORCBOARD_VAULT_KEY:-}" ]; then VAULT_KEY_SET=1; fi
 VAULT_PROJECT=${ORCBOARD_VAULT_PROJECT:-orcboard}
 VAULT_ENV=${ORCBOARD_VAULT_ENV:-production}
 VAULT_KEY=${ORCBOARD_VAULT_KEY:-MODELPROXY_API_KEY}
@@ -623,9 +629,6 @@ if [ "$PLATFORM" = linux ]; then
   case "$python_bin" in
     *"'"*) die "python3 的路径（${python_bin}）里有单引号，取 key 脚本写不进这个路径" ;;
   esac
-  case "$VAULT_PY" in
-    *"'"*) die "VAULT_PY（${VAULT_PY}）里有单引号，取 key 脚本写不进这个路径" ;;
-  esac
 fi
 
 if [ "$PLATFORM" = linux ]; then
@@ -636,35 +639,62 @@ if [ "$PLATFORM" = linux ]; then
       say "  缺少 ${VAULT_PY}，暂不写 ${token}"
     fi
   else
-    refresh_token=0
-    if [ ! -f "$token" ]; then
-      refresh_token=1
-    elif "$python_bin" -I -c '
-import os, shlex, sys
+    token_state="refresh"
+    if [ -f "$token" ]; then
+      vault_token_info=$("$python_bin" -I -c '
+import os, re, shlex, sys
 from pathlib import Path
-token_path, current_vault = sys.argv[1], sys.argv[2]
+token_path, current_vault, cur_project, cur_env, cur_key, set_project, set_env, set_key = sys.argv[1:9]
+proj_env_re = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
+key_re = re.compile(r"^[A-Z][A-Z0-9_]*$")
+def emit(state, proj, env, key):
+    sys.stdout.write(f"{state} {proj} {env} {key}\n")
+    sys.exit(0)
 try:
     text = Path(token_path).read_text(encoding="utf-8", errors="replace")
 except OSError:
-    sys.exit(1)
+    emit("skip", cur_project, cur_env, cur_key)
 if "# 从 Vault 取 modelproxy key" not in text:
-    sys.exit(1)
-recorded = None
+    emit("skip", cur_project, cur_env, cur_key)
 try:
     tokens = shlex.split(text, comments=True)
 except ValueError:
     tokens = []
+recorded = None
+rec_project = None
+rec_env = None
+rec_key = None
 for idx, tok in enumerate(tokens):
     if tok == "-c" and idx + 2 < len(tokens):
-        recorded = tokens[idx + 2]
+        cand = tokens[idx + 2]
+        if cand and not re.match(r"^(?:\d*[<>]|&>)", cand):
+            recorded = cand
+            if idx + 3 < len(tokens) and proj_env_re.fullmatch(tokens[idx + 3]):
+                rec_project = tokens[idx + 3]
+            if idx + 4 < len(tokens) and proj_env_re.fullmatch(tokens[idx + 4]):
+                rec_env = tokens[idx + 4]
+            if idx + 5 < len(tokens) and key_re.fullmatch(tokens[idx + 5]):
+                rec_key = tokens[idx + 5]
         break
-if not recorded or not os.path.isfile(recorded) or recorded != current_vault:
-    sys.exit(0)
-sys.exit(1)
-' "$token" "$VAULT_PY"; then
-      refresh_token=1
+if not recorded:
+    emit("keep_unparsed", cur_project, cur_env, cur_key)
+next_project = cur_project if set_project == "1" or not rec_project else rec_project
+next_env = cur_env if set_env == "1" or not rec_env else rec_env
+next_key = cur_key if set_key == "1" or not rec_key else rec_key
+needs_refresh = (
+    not os.path.isfile(recorded)
+    or recorded != current_vault
+    or next_project != rec_project
+    or next_env != rec_env
+    or next_key != rec_key
+)
+emit("refresh" if needs_refresh else "skip", next_project, next_env, next_key)
+' "$token" "$VAULT_PY" "$VAULT_PROJECT" "$VAULT_ENV" "$VAULT_KEY" "$VAULT_PROJECT_SET" "$VAULT_ENV_SET" "$VAULT_KEY_SET")
+      IFS=' ' read -r token_state VAULT_PROJECT VAULT_ENV VAULT_KEY <<EOF
+$vault_token_info
+EOF
     fi
-    if [ "$refresh_token" = 1 ]; then
+    if [ "$token_state" = refresh ]; then
       # Linux 没有钥匙串：同一个 Python 进程起 Vault 子进程、读它的输出、看退出码，把 value 原样写到标准输出。
       # 值不进 shell 变量，也不进任何进程的命令行参数；Vault 路径、python3 路径和位置都是安装时定下的字面值。
       # 调 Vault 前去掉调用方环境里的 Vault 变量，固定走 Vault 技能自己的凭据声明文件；两步的标准错误都丢掉。
@@ -690,6 +720,8 @@ if not isinstance(value, str) or not value:
 sys.stdout.write(value)
 ' '$VAULT_PY' '$VAULT_PROJECT' '$VAULT_ENV' '$VAULT_KEY' 2>/dev/null
 EOF
+    elif [ "$token_state" = keep_unparsed ]; then
+      say "  ${token} 含有第 5 步注释但无法解析 Vault 路径，保留原文件不改"
     else
       skip "$token"
     fi
