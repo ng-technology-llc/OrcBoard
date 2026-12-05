@@ -22,7 +22,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import _product  # noqa: E402
 from orc.base import github, terminal  # noqa: E402
-from orc.base.screen import STATUS_BAR_COUNTDOWN_PATTERN, STATUS_BAR_CTX_PATTERN, STATUS_BAR_RESET_PATTERN, screen_fingerprint  # noqa: E402,F401  转引用，B22 删
+from orc.base.screen import screen_fingerprint  # noqa: E402
 import boardcontract  # noqa: E402
 import capacity  # noqa: E402
 import coordfile  # noqa: E402

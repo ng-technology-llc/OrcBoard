@@ -2,8 +2,8 @@
 
 拦截目录经 `roles.SHIM_DIR` 注入：每条用例把它指到临时目录里的一份拷贝（`gh`、`git` 拷自检出里的
 `skills/lead/scripts/shim/`），再按那一行的情况删掉文件、去掉可执行位。`privacy_guard_env` 本身不打桩。
-`herdr` 用的是 `tests/support/fake_herdr.py` 的假 herdr（`NewTabTest` 直接测 `create_herdr_tab`，还用文件里的
-`FakeHerdr` 桩），断言看假世界的状态；`git` 是本机真的 git。测试不读本机已安装的那份领队工具。
+`herdr` 用的是 `tests/support/fake_herdr.py` 的假 herdr（`NewTabTest` 在测试进程里直接调 `roles.open_tab`），
+断言看假世界的状态；`git` 是本机真的 git。测试不读本机已安装的那份领队工具。
 
 每条用例是一张表，表里每一行是一个 subTest。标着「保持」的行今天就是通过的，是不许改坏的现有行为；
 其余的行今天不通过，等实现。
@@ -79,44 +79,6 @@ def path_without_shims():
     """当前 PATH 去掉各份技能副本的外壳目录：测试不经过本机已安装的那份。"""
     return [directory for directory in os.environ.get("PATH", "").split(os.pathsep)
             if directory and not os.path.exists(os.path.join(directory, os.pardir, "gh_guard.py"))]
-
-
-class FakeHerdr:
-    """`subprocess.run` 的桩：`herdr …` 记下来并照真的样子回话，别的命令（git、ps）照常跑。"""
-
-    def __init__(self, tabs=()):
-        self.tabs = [dict(tab) for tab in tabs]
-        self.calls = []
-
-    def run(self, cmd, *args, **kwargs):
-        if not isinstance(cmd, (list, tuple)) or not cmd or cmd[0] != "herdr":
-            return REAL_RUN(cmd, *args, **kwargs)
-        cmd = [str(part) for part in cmd]
-        self.calls.append(cmd)
-        action = cmd[1:3]
-        reply = {}
-        if action == ["tab", "list"]:
-            reply = {"result": {"tabs": self.tabs}}
-        elif action == ["tab", "close"]:
-            self.tabs = [tab for tab in self.tabs if tab["tab_id"] != cmd[3]]
-            reply = {"result": {"closed": cmd[3]}}
-        elif action == ["tab", "create"]:
-            reply = {"result": {"tab": {"tab_id": "w1:t9"}, "root_pane": {"pane_id": "w1:p9"}}}
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(reply), "")
-
-    def made(self, *action):
-        """记下的 `herdr <action…>` 调用。"""
-        return [cmd for cmd in self.calls if cmd[1:1 + len(action)] == list(action)]
-
-
-def tab_env(cmd):
-    """`herdr tab create` 里用 --env 带给新窗口的变量。"""
-    env = {}
-    for index, word in enumerate(cmd[:-1]):
-        if word == "--env":
-            key, _, value = cmd[index + 1].partition("=")
-            env[key] = value
-    return env
 
 
 class GuardCase(unittest.TestCase):
@@ -223,46 +185,49 @@ class PrivacyGuardEnvTest(GuardCase):
 
 
 class NewTabTest(GuardCase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(clear_fakes)
+        self.herdr = make_world(self.tmp)
+        # 调用者所在的工作区和窗格；本机带来的 `HERDR_*` 先拿掉。外层的 `patch.dict` 收尾时整份还原。
+        for key in [key for key in os.environ if key.startswith("HERDR_")]:
+            del os.environ[key]
+        os.environ.update({**run_support.fake_env(), "HERDR_WORKSPACE_ID": "w1", "HERDR_PANE_ID": "w1:p1"})
+        # 假 herdr 所在的目录：`fake_env` 的 PATH 里后装的排在最前。
+        self.fake_dir = os.environ["PATH"].split(os.pathsep)[0]
+        self.cwd = self.tmp / "worktree"
+        self.cwd.mkdir()
+
     def test_new_tab_is_not_opened_when_a_shim_file_is_missing(self):
-        """同一规则的调用处 `roles.py:2670`（create_herdr_tab）：缺文件时不开窗口；
-        完整时窗口带上 LEAD_PRIVACY 和 PATH。"""
-        cwd = self.tmp / "worktree"
-        cwd.mkdir()
+        """同一规则的调用处 `roles.open_tab`：缺文件时不开窗口；完整时窗口带上 LEAD_PRIVACY 和 PATH。"""
         for label, broken, name in BROKEN_SHIMS[:3]:
             with self.subTest(拦截目录=label):
-                herdr = FakeHerdr()
+                before = fh.tabs(self.herdr)
                 shim = self.shim(**broken)
-                with mock.patch.object(roles, "SHIM_DIR", shim), mock.patch.object(subprocess, "run", herdr.run):
-                    code, info, error = roles.create_herdr_tab("w1", str(cwd), "orc-x3", self.coord("required"))
-                self.assertEqual(len(herdr.made("tab", "create")), 0, f"{label}：拦截目录不起作用，不许开窗口")
-                self.assertNotEqual(code, 0)
-                self.assertEqual(info, {})
-                self.assertRegex(error.replace(str(shim), "<拦截目录>"), names_file(name))
+                with mock.patch.object(roles, "SHIM_DIR", shim), \
+                        self.assertRaises(roles.PrivacyGuardError) as refused:
+                    roles.open_tab("orc-x3", self.cwd, self.coord("required"))
+                self.assertEqual(fh.tabs(self.herdr), before, f"{label}：拦截目录不起作用，不许开窗口")
+                self.assertRegex(str(refused.exception).replace(str(shim), "<拦截目录>"), names_file(name))
 
         # 保持：完整时新窗口的环境。
         with self.subTest(拦截目录="完整（保持）"):
-            herdr = FakeHerdr()
             shim = self.shim()
-            already = os.pathsep.join(["/usr/local/bin", str(shim), "/usr/bin"])
-            with mock.patch.dict(os.environ, {"PATH": already}), mock.patch.object(roles, "SHIM_DIR", shim), \
-                    mock.patch.object(subprocess, "run", herdr.run):
-                code, info, error = roles.create_herdr_tab("w1", str(cwd), "orc-x3", self.coord("required"))
-            self.assertEqual((code, info, error), (0, {"tab_id": "w1:t9", "pane_id": "w1:p9"}, ""))
-            created = herdr.made("tab", "create")
-            self.assertEqual(len(created), 1)
-            self.assertEqual(tab_env(created[0]), {
+            already = os.pathsep.join([self.fake_dir, "/usr/local/bin", str(shim), "/usr/bin"])
+            with mock.patch.dict(os.environ, {"PATH": already}), mock.patch.object(roles, "SHIM_DIR", shim):
+                info = roles.open_tab("orc-x3", self.cwd, self.coord("required"))
+            self.assertEqual([tab["tab_id"] for tab in fh.tabs(self.herdr) if tab["label"] == "orc-x3"],
+                             [info.group])
+            self.assertEqual(fh.env_of(self.herdr, info.ref), {
                 "LEAD_PRIVACY": "required",
-                "PATH": os.pathsep.join([str(shim), "/usr/local/bin", "/usr/bin"]),
+                "PATH": os.pathsep.join([str(shim), self.fake_dir, "/usr/local/bin", "/usr/bin"]),
             })
 
         # 保持（不变式）：privacy 为 off 时照旧开窗口，不带这两个变量。
         with self.subTest(拦截目录="缺 gh，privacy 是 off（保持）"):
-            herdr = FakeHerdr()
-            with mock.patch.object(roles, "SHIM_DIR", self.shim(drop=("gh",))), \
-                    mock.patch.object(subprocess, "run", herdr.run):
-                code, info, error = roles.create_herdr_tab("w1", str(cwd), "orc-x3", self.coord("off"))
-            self.assertEqual((code, error), (0, ""))
-            self.assertEqual([tab_env(cmd) for cmd in herdr.made("tab", "create")], [{}])
+            with mock.patch.object(roles, "SHIM_DIR", self.shim(drop=("gh",))):
+                info = roles.open_tab("orc-x4", self.cwd, self.coord("off"))
+            self.assertEqual(fh.env_of(self.herdr, info.ref), {})
 
 
 class DispatchTest(GuardCase):

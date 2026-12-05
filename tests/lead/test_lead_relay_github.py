@@ -262,42 +262,6 @@ class RateLimitWaitTest(RelayGitHubCase):
         self.assertEqual(len(self.run_views()), 1, self.run_views())
 
 
-class RunCmdRateLimitTest(RelayGitHubCase):
-    """第 4 步：其余读还经 `run_cmd` 的 gh 那一支，它换上同一个等法以后也不再等错类、不再空转。"""
-
-    def test_run_cmd_gh_waits_until_core_reset(self):
-        """经 `run_cmd` 起的 gh：`core` 十分钟后恢复，只等十分钟。今天按 `graphql` 的重置时间睡 3600 秒。"""
-        fake_github.set_quota(self.github, "core", remaining=0, reset=int(self.now) + 600)
-        self.restore_after_first_sleep("core")
-        runner = self.make_relay({})
-
-        res = runner.run_cmd(["gh", *RUN_VIEW])
-
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assert_jobs(res.stdout)
-        self.assertTrue(600 <= sum(self.slept) <= 660, f"睡了 {self.slept}")
-        self.assertEqual(len(self.run_views()), 2, self.run_views())
-
-    def test_run_cmd_gh_no_spin_after_reset(self):
-        """经 `run_cmd` 起的 gh：重置时间已过、一直被限，每次至少睡 60 秒，睡满 65 分钟叫醒领队。
-        今天一次不睡、一直重试，在两次睡之间读到第 21 次时钟。"""
-        fake_github.set_quota(self.github, "core", remaining=0, reset=int(self.now) - 10)
-        fake_github.set_quota(self.github, "graphql", remaining=5000, reset=int(self.now) - 10)
-        runner = self.make_relay({})
-        printed = io.StringIO()
-
-        with contextlib.redirect_stdout(printed), self.assertRaises(SystemExit) as stopped:
-            runner.run_cmd(["gh", *RUN_VIEW])
-
-        self.assertNotIn(stopped.exception.code, (0, None))
-        woke = [line for line in printed.getvalue().splitlines() if line.startswith("wake: github-rate-limit")]
-        self.assertEqual(len(woke), 1, printed.getvalue())
-        self.assertTrue(self.slept, "一次都没睡")
-        self.assertTrue(all(seconds >= RETRY_INTERVAL for seconds in self.slept), f"睡了 {self.slept}")
-        self.assertGreaterEqual(sum(self.slept), WAKE_AFTER)
-        self.assertLessEqual(len(self.run_views()), WAKE_AFTER / RETRY_INTERVAL + 2)
-
-
 class GuardEnvTest(RelayGitHubCase):
     """第 2 步：入口经 `github.call` 起 gh；项目要求拦截时叠上拦截环境，不要求时继承当前进程。"""
 

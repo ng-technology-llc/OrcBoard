@@ -442,20 +442,6 @@ def successor_model_args() -> list[str]:
     return ["--model", model, "--effort", effort]
 
 
-# 旧入口：seat.py 自己不再用，B22 删
-def duplicate_agent_name(res: subprocess.CompletedProcess[str]) -> bool:
-    output = f"{res.stdout}\n{res.stderr}".lower()
-    return any(
-        marker in output
-        for marker in (
-            "agent_name_in_use",
-            "already in use",
-            "name already used",
-            "duplicate",
-        )
-    )
-
-
 def start_successor_agent(
     pane: str, candidate_name: str | None = None
 ) -> tuple[str | None, str | None]:

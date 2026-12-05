@@ -83,9 +83,6 @@ class BaseProcsTest(unittest.TestCase):
         import resources
 
         self.assertIs(reclaim.SHELL_NAMES, procs.SHELL_NAMES)
-        self.assertIs(reclaim.WORKER_PROCESS_NAMES, procs.WORKER_PROCESS_NAMES)
-        self.assertIs(reclaim.worker_name, procs.worker_name)
-        self.assertIs(reclaim.is_worker_name, procs.is_worker_name)
         self.assertIs(reclaim.is_worker_process, procs.is_worker_process)
         self.assertIs(cleanup.SHELL_NAMES, procs.SHELL_NAMES)
         self.assertIs(cleanup.is_worker_process, procs.is_worker_process)

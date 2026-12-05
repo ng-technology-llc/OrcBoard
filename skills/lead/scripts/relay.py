@@ -42,8 +42,7 @@ import roles as lead_roles
 import reruns as lead_reruns
 import stats as lead_stats
 import _product
-from orc.base.github import comment_time as parse_comment_time  # 转引用，B22 删
-from orc.base import github, terminal
+from orc.base import github, screen, terminal
 
 SETTLE_RETRY_INTERVAL = 60.0
 SETTLE_QUIET_DEADLINE = 1800.0  # 30 minutes
@@ -213,7 +212,6 @@ RE_CLOCK_TIME = re.compile(r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?", re.IGNOREC
 RE_AGY_QUOTA = re.compile(r"^Individual quota reached", re.IGNORECASE)
 RE_WARNING_PREFIX = re.compile(r"^([⚠■])(?:\s+|$)")
 RE_ERROR_PREFIX = re.compile(r"^Error:\s*", re.IGNORECASE)
-RE_GITHUB_RATE_LIMIT = re.compile(r"API rate limit", re.IGNORECASE)
 RE_HTTP_STATUS_LINE = re.compile(r"^HTTP/\S+\s+(\d{3})\b")
 
 
@@ -798,7 +796,7 @@ def conclusion_inputs(
     }
     wake_times = [
         t
-        for t in (parse_comment_time(v) for v in (state.get("wake_comment_at") or {}).values())
+        for t in (github.comment_time(v) for v in (state.get("wake_comment_at") or {}).values())
         if t is not None
     ]
     # Deliberately across roles: conclusion_inputs does not know which role posted
@@ -809,7 +807,7 @@ def conclusion_inputs(
     failure_times: list[datetime] = []
     for wake in (state.get("stage_times") or {}).get("wakes") or []:
         if isinstance(wake, dict) and wake.get("reason") == "checks-failed":
-            woken = parse_comment_time(wake.get("woken_at"))
+            woken = github.comment_time(wake.get("woken_at"))
             if woken is not None:
                 failure_times.append(woken + CONCLUSION_CLOCK_SKEW)
 
@@ -819,7 +817,7 @@ def conclusion_inputs(
             continue
         cid = c.get("id")
         body = c.get("body", "").strip() if isinstance(c.get("body"), str) else ""
-        created = parse_comment_time(c.get("createdAt"))
+        created = github.comment_time(c.get("createdAt"))
         if (
             (cid and str(cid) in wake_ids)
             or (not cid and body and body in wake_bodies)
@@ -879,7 +877,7 @@ def conclusion_order(
     fails = [t for t in (failure_times or ()) if isinstance(t, datetime)]
     for c in pr_comments:
         if _comment_first_line(c).startswith("REVIEW FAIL"):
-            created = parse_comment_time(c.get("createdAt"))
+            created = github.comment_time(c.get("createdAt"))
             if created is not None:
                 fails.append(created)
     latest_fail = max(fails) if fails else None
@@ -892,7 +890,7 @@ def conclusion_order(
         if not any(_sha_matches(parts[1], known) is True for known in chain_heads):
             continue
         if latest_fail is not None:
-            created = parse_comment_time(c.get("createdAt"))
+            created = github.comment_time(c.get("createdAt"))
             # A comment without a usable time is read as fresh, as everywhere else.
             if created is not None and created <= latest_fail:
                 continue
@@ -904,7 +902,7 @@ def conclusion_order(
             continue
         if latest_done is not None:
             done_index, done = latest_done
-            done_time, blocked_time = parse_comment_time(done.get("createdAt")), parse_comment_time(c.get("createdAt"))
+            done_time, blocked_time = github.comment_time(done.get("createdAt")), github.comment_time(c.get("createdAt"))
             if done_time is not None and blocked_time is not None and done_time != blocked_time:
                 if blocked_time < done_time:
                     continue
@@ -913,7 +911,7 @@ def conclusion_order(
         latest_blocked = c
 
     if latest_blocked is not None:
-        blocked_time = parse_comment_time(latest_blocked.get("createdAt"))
+        blocked_time = github.comment_time(latest_blocked.get("createdAt"))
         later_fail = latest_fail is not None and blocked_time is not None and latest_fail > blocked_time
         kind = "review_fail" if later_fail else "blocked"
     elif latest_done is not None:
@@ -932,7 +930,7 @@ def conclusion_order(
 
 def comment_is_later(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Whether comment *a* is strictly later than *b*; unknown times are not later."""
-    a_time, b_time = parse_comment_time(a.get("createdAt")), parse_comment_time(b.get("createdAt"))
+    a_time, b_time = github.comment_time(a.get("createdAt")), github.comment_time(b.get("createdAt"))
     return a_time is not None and b_time is not None and a_time > b_time
 
 
@@ -2622,27 +2620,13 @@ class Relay:
             env = {**(os.environ if env is None else env), **self.guard_env}
         cmd_str = " ".join(shlex.quote(c) for c in cmd)
         self.log(f"RUN: {cmd_str} (cwd={cwd or self.repo})")
-        waiter = (
-            self._github_rate_limit_waiter(cmd[1:])
-            if cmd and cmd[0] == "gh"
-            else None
+        res = subprocess.run(
+            cmd,
+            cwd=str(cwd or self.repo),
+            capture_output=True,
+            text=True,
+            env=env,
         )
-        while True:
-            res = subprocess.run(
-                cmd,
-                cwd=str(cwd or self.repo),
-                capture_output=True,
-                text=True,
-                env=env,
-            )
-            if not (
-                waiter is not None
-                and res.returncode != 0
-                and RE_GITHUB_RATE_LIMIT.search(res.stderr)
-            ):
-                break
-            if not waiter(res):
-                break
         if summary_log:
             parsed = parse_http_response(res.stdout)
             self.log(
@@ -5204,8 +5188,8 @@ class Relay:
         self, role: str, name: str, pane_id: str, term: terminal.TermInfo
     ) -> None:
         """Answer a folder-trust dialog shown by the restarted agy, if any."""
-        screen = self.get_pane_content(pane_id=pane_id, name=name)
-        if not screen or not lead_roles.find_trust_folder_dialog(screen):
+        pane_text = self.get_pane_content(pane_id=pane_id, name=name)
+        if not pane_text or not screen.find_trust_folder_dialog(pane_text):
             return
         worker = self.state.get("workers", {}).get(role, {})
         worktree = (
@@ -5218,7 +5202,7 @@ class Relay:
                 else self.worktree_root / f"{self.prefix}-x{self.issue}"
             )
             worktree = str(default_wt)
-        ok, _ = lead_roles.answer_folder_trust(name, worktree, screen)
+        ok, _ = lead_roles.answer_folder_trust(name, worktree, pane_text)
         if ok:
             self.log(
                 f"wait_for_conclusion [{role}]: answered folder trust dialog for {name} after agy-swap hop"

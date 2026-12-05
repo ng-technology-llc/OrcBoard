@@ -1141,5 +1141,49 @@ class RelayWorkspaceTrimTest(unittest.TestCase):
                                  "default")
 
 
+class RunCmdGuardEnvTest(unittest.TestCase):
+    """#212：`Relay.run_cmd` 拆掉 `gh` 限额分支后，别的命令照旧叠上拦截环境、记 `RUN:` 和 `EXIT`。"""
+
+    # 子进程把收到的三样原样打出来。
+    PROBE = ("import json, os; print(json.dumps([os.environ.get('LEAD_PRIVACY'), os.environ.get('PROBE_MARK'), "
+             "os.environ.get('PATH', '').split(os.pathsep)[0]]))")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-relay-cmd-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        env = {key: value for key, value in os.environ.items()
+               if key not in GIT_HOOK_VARS and not key.startswith(("LEAD_", "HERDR_"))}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def runner(self):
+        repo, worktrees, coord = self.tmp / "storefront", self.tmp / "worktrees", self.tmp / "coord"
+        for directory in (repo, worktrees / "orc-x7", coord):
+            directory.mkdir(parents=True)
+        (coord / "dispatch.json").write_text(json.dumps(DISPATCH_SETTINGS, indent=2), encoding="utf-8")
+        args = argparse.Namespace(
+            issue=7, prefix="orc", repo=repo, target="dev", worktree_root=worktrees, risk="normal",
+            impl_agent="", impl_account="", impl_model="", impl_effort="", pin=None, pick=None, start="implement",
+            max_rounds=2, coord_dir=coord, workspace="w1", poll_interval=10.0, dispatch_max_retries=12,
+        )
+        return relay.Relay(args)
+
+    def test_non_gh_command_carries_guard_env_and_is_logged(self):
+        runner = self.runner()
+        logged = []
+        runner.log = logged.append
+        runner.load_guard_env()
+        cases = (("继承当前进程", None, None), ("调用方给了环境", {"PROBE_MARK": "given"}, "given"))
+        for label, env, mark in cases:
+            with self.subTest(label):
+                logged.clear()
+                done = runner.run_cmd([sys.executable, "-c", self.PROBE], env=env)
+                self.assertEqual(done.returncode, 0, "子进程没有跑成")
+                self.assertTrue(json.loads(done.stdout) == ["required", mark, str(SHIM)],
+                                "子进程收到的不是调用方环境叠上拦截环境")
+                self.assertEqual([line.split()[0] for line in logged], ["RUN:", "EXIT"])
+
+
 if __name__ == "__main__":
     unittest.main()
