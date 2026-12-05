@@ -28,6 +28,8 @@ SIGNAL_GUARD_ALERT = "guard_alert"
 DEFAULT_HANDOVER_TTL_SECONDS = 5 * 60.0
 STALL_THRESHOLD_SECONDS = 60 * 60.0
 STALL_RECHECK_SECONDS = 5 * 60.0
+NO_RELAY_STALL_SECONDS = 10 * 60.0
+DEAD_RELAY_CONFIRM_SECONDS = 5 * 60.0
 UNHANDLED_WAKE_SECONDS = 10 * 60.0
 GITHUB_RECHECK_SECONDS = 5 * 60.0
 MERGE_BATCH_SECONDS = 5.0
@@ -61,6 +63,23 @@ _WAITING_STEP_ROLES = {
     "waiting_merge_main": {"merge-main"},
 }
 _STALL_CONFIRM_KINDS = frozenset({"quota", "rate_limit", "repeat", "shell"})
+_INTERRUPT_HINT_RE = re.compile(
+    r"\besc\s+to\s+interrupt\b|\bctrl[+-]c\s+to\s+interrupt\b|\bctrl[+-]b\s+to\s+(?:run\s+in\s+)?background\b",
+    re.I,
+)
+_STATUS_LINE_SKIP_RE = re.compile(r"\bctx\b|\bcontext\s+left\b|\bresets?\s+at\b|\b(?:5h|7d)\b", re.I)
+_ACTIVE_SPINNER_RE = re.compile(
+    r"^\s*(?:[•◦✻✽✳✢✶⏺●]\s+(?:Working|Thinking|Running|Testing|Reading|Writing|Editing|Searching|Executing|Checking|Building)\b"
+    r"|[✻✽✳✢✶]\s+\S.*?(?:…|\.\.\.|\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s))",
+    re.I,
+)
+_ACTIVE_TEST_RE = re.compile(
+    r"(?:\bRan\s+\d+\s+tests?\b|\b\d+\s+passed\b|\b(?:Testing|Running tests|Building|Compiling)\b"
+    r"|test_\w+.*\.\.\.\s*(?:ok|PASS|PASSED|FAIL)|\[\s*\d+/\d+\s*\]"
+    r"|\b\d+/\d+\s*(?:tests?|cases?|steps?|files?|通过|完成)"
+    r"|测试进度|正在(?:运行|测试|执行|检查|构建))",
+    re.I,
+)
 _FALSE_ENV_VALUES = frozenset({"0", "false", "off", "no"})
 _TRUE_ENV_VALUES = frozenset({"1", "true", "on", "yes", "all", "*"})
 
@@ -361,7 +380,7 @@ def evaluate_terminal_event(
         exit_part = f"exit={exit_code}" if isinstance(exit_code, int) and not isinstance(exit_code, bool) else (
             first_line(reason) or ev_type
         )
-        dedup_key = f"s1:exit:{project_key}:{name}:{ref or 'noref'}:{exit_part}"
+        dedup_key = f"s1:exit:{project_key}:{name}:{ref or 'noref'}"
         return {
             "signal": SIGNAL_WORKER_ALERT,
             "kind": f"{role_info['kind']}_unexpected_exit",
@@ -395,13 +414,14 @@ def diff_snapshot_alerts(
         curr_status = str(curr.get("agent_status") or curr.get("status") or "").strip().lower()
         prev_status = str(prev.get("agent_status") or prev.get("status") or "").strip().lower()
         if curr_status in ("blocked", "error") and curr_status != prev_status:
+            curr_turn = curr.get("turn") if curr.get("turn") is not None else curr.get("completion_seq")
             item = evaluate_terminal_event(
                 {
                     "type": curr_status,
                     "ref": curr.get("pane_id") or key,
                     "name": curr.get("name") or curr.get("label"),
                     "status": curr_status,
-                    "turn": curr.get("completion_seq"),
+                    "turn": curr_turn,
                     "labels": curr.get("labels") or {},
                     "changed_at": now,
                 },
@@ -422,14 +442,21 @@ def diff_snapshot_alerts(
             prev_status = str(prev.get("agent_status") or prev.get("status") or "").strip().lower()
             if prev_status not in ("working", "blocked", "idle", "done", "error"):
                 continue
+            prev_name = str(prev.get("name") or prev.get("label") or "").strip()
+            prev_labels = prev.get("labels") if isinstance(prev.get("labels"), Mapping) else {}
+            role_info = classify_terminal_role(prev_name, prefix, prev_labels)
+            if role_info is not None and role_info["kind"] == "worker":
+                iss_num = role_info.get("issue")
+                if (iss_num is None or iss_num not in relay_states) and prev_status in ("idle", "done"):
+                    continue
             item = evaluate_terminal_event(
                 {
                     "type": "exit",
                     "ref": prev.get("pane_id") or key,
-                    "name": prev.get("name") or prev.get("label"),
+                    "name": prev_name,
                     "state": "finished",
                     "reason": "vanished",
-                    "labels": prev.get("labels") or {},
+                    "labels": prev_labels,
                     "changed_at": now,
                 },
                 prefix=prefix,
@@ -488,6 +515,7 @@ def update_working_tracker(
                 "stall_reported": False,
                 "stall_checked_at": None,
                 "screen_hash": None,
+                "pending_alert": None,
             }
             continue
 
@@ -497,6 +525,7 @@ def update_working_tracker(
         stall_reported = bool(prev.get("stall_reported"))
         stall_checked_at = prev.get("stall_checked_at")
         screen_hash = prev.get("screen_hash")
+        pending_alert = prev.get("pending_alert") if isinstance(prev.get("pending_alert"), Mapping) else None
 
         ext_activity = activity_map.get(pane)
         progressed = (
@@ -509,6 +538,7 @@ def update_working_tracker(
             stall_reported = False
             stall_checked_at = None
             screen_hash = None
+            pending_alert = None
 
         entry = {
             "pane": pane,
@@ -521,14 +551,31 @@ def update_working_tracker(
             "stall_reported": stall_reported,
             "stall_checked_at": stall_checked_at,
             "screen_hash": screen_hash,
+            "pending_alert": dict(pending_alert) if pending_alert else None,
         }
         next_state[pane] = entry
 
-        if not stall_reported and (now - last_change) >= stall_threshold:
+        if not stall_reported and not entry["pending_alert"] and (now - last_change) >= stall_threshold:
             if stall_checked_at is None or (now - float(stall_checked_at)) >= recheck_seconds:
                 need_screen.append(entry)
 
     return next_state, need_screen
+
+
+def screen_shows_progress(screen_text: str | None) -> bool:
+    """True when a working agent's screen shows active execution or progress indicators."""
+    text = str(screen_text or "")
+    if not text.strip():
+        return False
+    if _INTERRUPT_HINT_RE.search(text):
+        return True
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for line in lines[-20:]:
+        if _STATUS_LINE_SKIP_RE.search(line) and not _ACTIVE_TEST_RE.search(line):
+            continue
+        if _ACTIVE_SPINNER_RE.search(line) or _ACTIVE_TEST_RE.search(line):
+            return True
+    return False
 
 
 def confirm_working_stall(
@@ -570,6 +617,12 @@ def confirm_working_stall(
             updated["stall_reported"] = False
             updated["screen_hash"] = screen_hash
             return updated, None
+
+    if prev_hash is None and screen_shows_progress(screen_text):
+        updated["last_change_at"] = now
+        updated["stall_reported"] = False
+        updated["screen_hash"] = screen_hash
+        return updated, None
 
     # No contradictory progress observed -> confirm stall once for this interval.
     updated["stall_reported"] = True
@@ -691,10 +744,16 @@ def evaluate_relay_and_red_events(
     prev_wakes = dict(cursor.get("seen_wakes") or {}) if isinstance(cursor.get("seen_wakes"), Mapping) else {}
     prev_merged = dict(cursor.get("seen_merged") or {}) if isinstance(cursor.get("seen_merged"), Mapping) else {}
     prev_red = dict(cursor.get("seen_red") or {}) if isinstance(cursor.get("seen_red"), Mapping) else {}
+    prev_red_epochs = dict(cursor.get("red_epochs") or {}) if isinstance(cursor.get("red_epochs"), Mapping) else {}
 
     wakes: dict[str, Any] = dict(prev_wakes)
     merged: dict[str, Any] = dict(prev_merged)
     red: dict[str, Any] = {}
+    red_epochs: dict[str, int] = {
+        str(k): int(v)
+        for k, v in prev_red_epochs.items()
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0
+    }
     logs = relay_logs or {}
     events: list[dict[str, Any]] = []
 
@@ -748,20 +807,24 @@ def evaluate_relay_and_red_events(
         mark, summary, detail = parsed
         red[name] = mark
         if not baseline and prev_red.get(name) != mark:
+            epoch = red_epochs.get(name, 0) + 1
+            red_epochs[name] = epoch
             line = red_wake_text(name, summary)
             events.append({
                 "signal": SIGNAL_RELAY_EVENT,
                 "event_kind": "red_event",
                 "target": name,
                 "issue": None,
-                "dedup_key": f"s3:red:{project_key}:{name}:{mark}",
+                "red_mark": mark,
+                "red_epoch": epoch,
+                "dedup_key": f"s3:red:{project_key}:{name}:{mark}:{epoch}",
                 "line": line,
                 "detail": detail,
                 "text": ensure_auto_prefix(f"红标告警（{name}）：{detail or line}"),
                 "at": now,
             })
 
-    new_cursor = {"seen_wakes": wakes, "seen_merged": merged, "seen_red": red}
+    new_cursor = {"seen_wakes": wakes, "seen_merged": merged, "seen_red": red, "red_epochs": red_epochs}
     return events, new_cursor
 
 
@@ -877,41 +940,71 @@ def evaluate_github_changes(
         updated_at = str(iss.get("updated_at") or iss.get("updatedAt") or "")
         prev = seen_out.get(num_str)
         raw_title = str(iss.get("title") or "").strip()
-        shown_title = title_fn(iss, labels) if callable(title_fn) else raw_title
+        seen_entry = {"labels": labels, "updated_at": updated_at}
 
-        if not is_baseline:
-            if prev is None:
+        if is_baseline:
+            seen_out[num_str] = seen_entry
+            continue
+
+        def _resolve_title() -> tuple[str, str, bool]:
+            if not callable(title_fn):
+                return raw_title, "", True
+            res = title_fn(iss, labels)
+            if isinstance(res, tuple):
+                t = str(res[0])
+                note = str(res[1] or "").strip() if len(res) > 1 else ""
+                rec = bool(res[2]) if len(res) > 2 else True
+                return t, note, rec
+            return str(res), "", True
+
+        if prev is None:
+            shown_title, privacy_note, record_in_seen = _resolve_title()
+            label_text = ",".join(labels)
+            note_part = f" {privacy_note}" if privacy_note else ""
+            text_note = f"；{privacy_note}" if privacy_note else ""
+            alerts.append({
+                "signal": SIGNAL_GITHUB_ISSUE,
+                "kind": "new_issue",
+                "issue": num,
+                "repo": repo,
+                "labels": labels,
+                "dedup_key": f"s4:new:{repo}:{num}",
+                "line": f"new: #{num} {shown_title} labels={label_text}{note_part}".strip(),
+                "text": ensure_auto_prefix(
+                    f"发现新议题 #{num}「{shown_title}」（标签：{label_text or '无'}{text_note}），请查看处理。"
+                ),
+                "record_in_seen": record_in_seen,
+                "seen_entry": seen_entry,
+            })
+            if record_in_seen:
+                seen_out[num_str] = seen_entry
+        elif not prev.get("_legacy_str"):
+            prev_labels = set(prev.get("labels") or ())
+            if READY_LABEL in labels and READY_LABEL not in prev_labels:
+                shown_title, privacy_note, record_in_seen = _resolve_title()
                 label_text = ",".join(labels)
+                note_part = f" {privacy_note}" if privacy_note else ""
+                text_note = f"（{privacy_note}）" if privacy_note else ""
                 alerts.append({
                     "signal": SIGNAL_GITHUB_ISSUE,
-                    "kind": "new_issue",
+                    "kind": "label_ready",
                     "issue": num,
                     "repo": repo,
                     "labels": labels,
-                    "dedup_key": f"s4:new:{repo}:{num}",
-                    "line": f"new: #{num} {shown_title} labels={label_text}".strip(),
+                    "dedup_key": f"s4:ready:{repo}:{num}:{updated_at or label_text}",
+                    "line": f"new: #{num} {shown_title} labels={label_text}{note_part}".strip(),
                     "text": ensure_auto_prefix(
-                        f"发现新议题 #{num}「{shown_title}」（标签：{label_text or '无'}），请查看处理。"
+                        f"议题 #{num}「{shown_title}」新增 {READY_LABEL} 标签{text_note}，请评估派单。"
                     ),
+                    "record_in_seen": record_in_seen,
+                    "seen_entry": seen_entry,
                 })
-            elif not prev.get("_legacy_str"):
-                prev_labels = set(prev.get("labels") or ())
-                if READY_LABEL in labels and READY_LABEL not in prev_labels:
-                    label_text = ",".join(labels)
-                    alerts.append({
-                        "signal": SIGNAL_GITHUB_ISSUE,
-                        "kind": "label_ready",
-                        "issue": num,
-                        "repo": repo,
-                        "labels": labels,
-                        "dedup_key": f"s4:ready:{repo}:{num}:{updated_at or label_text}",
-                        "line": f"new: #{num} {shown_title} labels={label_text}".strip(),
-                        "text": ensure_auto_prefix(
-                            f"议题 #{num}「{shown_title}」新增 {READY_LABEL} 标签，请评估派单。"
-                        ),
-                    })
-
-        seen_out[num_str] = {"labels": labels, "updated_at": updated_at}
+                if record_in_seen:
+                    seen_out[num_str] = seen_entry
+            else:
+                seen_out[num_str] = seen_entry
+        else:
+            seen_out[num_str] = seen_entry
 
     return alerts, seen_out
 
@@ -979,8 +1072,9 @@ def plan_dead_relays(
     prev_state: Mapping[str, Any] | None,
     held: AbstractSet[int],
     now: float,
+    min_confirm_seconds: float = DEAD_RELAY_CONFIRM_SECONDS,
 ) -> tuple[list[tuple[str, str, str]], list[int], dict[str, Any]]:
-    """Plan relay auto-restarts or stuck alerts after two consecutive stopped rounds (watch.py relay_pass)."""
+    """Plan relay auto-restarts or stuck alerts after two stopped sightings spaced >= `min_confirm_seconds`."""
     prev = prev_state if isinstance(prev_state, Mapping) else {}
     now_iso = format_utc_z(now)
     prev_dead = prev.get("dead_seen") if isinstance(prev.get("dead_seen"), Mapping) else {}
@@ -1011,7 +1105,13 @@ def plan_dead_relays(
         if not isinstance(first_seen, str) or not first_seen:
             dead_seen[key] = now_iso
             continue
+        first_ts = parse_timestamp(first_seen)
+        if first_ts is None:
+            dead_seen[key] = now_iso
+            continue
         dead_seen[key] = first_seen
+        if (now - first_ts) < float(min_confirm_seconds):
+            continue
 
         gh_state = issue_state_fn(iss_num)
         if gh_state is None:
@@ -1577,6 +1677,149 @@ def evaluate_project_gates(
             f"领队技能上机冒烟没过：提交 {sha[:8]}，{reason}，{tail}",
         ))
     return items
+
+
+def evaluate_idle_blocked_workers(
+    prev_state: Mapping[str, Any] | None,
+    agents: Sequence[Mapping[str, Any]],
+    *,
+    prefix: str,
+    project_key: str,
+    relay_states: Mapping[int, Mapping[str, Any]],
+    held: AbstractSet[int],
+    alive_fn,
+    read_screen_fn,
+    screen_hash_fn,
+    now: float,
+    threshold_seconds: float = NO_RELAY_STALL_SECONDS,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, str]]:
+    """Detect idle/done/blocked workers unchanged >= 10m without a living relay (watch.py scan_once)."""
+    prev = prev_state if isinstance(prev_state, Mapping) else {}
+    prev_workers = prev.get("workers") if isinstance(prev.get("workers"), Mapping) else {}
+    prev_reported = prev.get("reported") if isinstance(prev.get("reported"), Mapping) else {}
+
+    now_iso = format_utc_z(now)
+    new_workers: dict[str, dict[str, Any]] = {}
+    retained_reported: dict[str, str] = {}
+    candidates: list[dict[str, Any]] = []
+
+    workers: list[tuple[str, Mapping[str, Any], dict[str, Any]]] = []
+    for ag in agents:
+        if not isinstance(ag, Mapping):
+            continue
+        name = str(ag.get("name") or ag.get("label") or "").strip()
+        labels = ag.get("labels") if isinstance(ag.get("labels"), Mapping) else {}
+        role_info = classify_terminal_role(name, prefix, labels)
+        if role_info is None or role_info["kind"] != "worker":
+            continue
+        workers.append((name, ag, role_info))
+    workers.sort(key=lambda item: item[0])
+
+    for name, ag, role_info in workers:
+        pane_id = str(ag.get("pane_id") or ag.get("ref") or "").strip()
+        status = str(ag.get("agent_status") or ag.get("status") or "").strip().lower()
+        turn = ag.get("turn") if ag.get("turn") is not None else ag.get("completion_seq")
+
+        if status not in ("idle", "done", "blocked"):
+            new_workers[name] = {
+                "status": status,
+                "turn": turn,
+                "last_changed_at": now_iso,
+                "screen_hash": None,
+            }
+            continue
+
+        iss_num = role_info.get("issue")
+        woken_at = None
+        if iss_num is not None and iss_num in relay_states:
+            woken_at = relay_woken_at(relay_states[iss_num])
+
+        prev_w = prev_workers.get(name)
+        worker_unseen = name not in prev_workers
+        if (
+            isinstance(prev_w, Mapping)
+            and prev_w.get("status") in ("idle", "done", "blocked")
+            and prev_w.get("turn") == turn
+            and prev_w.get("last_changed_at")
+        ):
+            last_changed_at = str(prev_w["last_changed_at"])
+            prev_hash = prev_w.get("screen_hash")
+        else:
+            if worker_unseen and woken_at is not None and status in ("idle", "done"):
+                last_changed_at = format_utc_z(woken_at)
+            else:
+                last_changed_at = now_iso
+            prev_hash = None
+
+        lc_ts = parse_timestamp(last_changed_at)
+        if lc_ts is None:
+            lc_ts = now
+            last_changed_at = now_iso
+        due = (now - lc_ts) >= float(threshold_seconds)
+
+        content_hash = prev_hash
+        if (prev_hash is None or due) and pane_id and callable(read_screen_fn):
+            screen_text = read_screen_fn(pane_id)
+            if screen_text is not None:
+                new_hash = screen_hash_fn(screen_text)
+                if prev_hash is not None and new_hash != prev_hash:
+                    last_changed_at = now_iso
+                    lc_ts = now
+                content_hash = new_hash
+
+        new_workers[name] = {
+            "status": status,
+            "turn": turn,
+            "last_changed_at": last_changed_at,
+            "screen_hash": content_hash,
+        }
+
+        if iss_num in held:
+            continue
+        unchanged_sec = now - lc_ts
+        if unchanged_sec < float(threshold_seconds):
+            continue
+
+        has_living_relay = False
+        relay_known = iss_num is not None and iss_num in relay_states
+        if relay_known:
+            relay_state = relay_states[iss_num]
+            relay_step = str(relay_state.get("step") or "").strip()
+            state_pid = (
+                relay_state.get("pid")
+                if isinstance(relay_state.get("pid"), int) and not isinstance(relay_state.get("pid"), bool)
+                else None
+            )
+            if relay_step != "merged" and alive_fn(iss_num, state_pid):
+                has_living_relay = True
+
+        quiet_since_wake = False
+        if status != "blocked" and woken_at is not None:
+            quiet_since_wake = True if worker_unseen else (lc_ts <= woken_at)
+
+        if not quiet_since_wake and not has_living_relay and (status == "blocked" or relay_known):
+            n_min = int(unchanged_sec // 60)
+            if status == "blocked":
+                kind = "blocked_no_relay"
+                message = f"卡在确认框 {n_min} 分钟，没有 relay 管"
+            else:
+                kind = "idle_no_relay"
+                message = f"空闲 {n_min} 分钟，没有 relay 管"
+            rep_key = f"{name}::{kind}"
+            if rep_key in prev_reported:
+                retained_reported[rep_key] = str(prev_reported[rep_key])
+            else:
+                candidates.append({
+                    "target": name,
+                    "kind": kind,
+                    "issue": iss_num,
+                    "message": message,
+                    "since": lc_ts,
+                    "report_key": rep_key,
+                    "dedup_key": f"guard:{project_key}:{name}:{kind}:{int(lc_ts)}",
+                })
+
+    return candidates, new_workers, retained_reported
 
 
 def evaluate_outage_gap(

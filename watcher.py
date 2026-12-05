@@ -986,14 +986,30 @@ class Watcher:
                 if watch is None or str(data.get("updated_at") or "") > str(watch.get("updated_at") or ""):
                     watch = data
             if self._single_backend_takeover(root, ws, coords):
-                hb = store_db.lead_wake_heartbeat_get() if store_db.is_open() else None
-                scan_ts = float(hb) if hb is not None else float(now)
-                watch_entry = dict(watch) if isinstance(watch, dict) else {}
-                if not isinstance(watch_entry.get("updated_at"), str):
-                    watch_entry["updated_at"] = domain_lead_wake.format_utc_z(scan_ts)
-                watch_entry.setdefault("reported", {})
-                found[ws] = {"running": True, "single_backend": True, "watch": watch_entry}
-                continue
+                hb_info = store_db.lead_wake_heartbeat_info() if store_db.is_open() else None
+                lw_beat = beats.snapshot().get("lead-wake") or {}
+                beat_stalled = lw_beat.get("state") == "stalled"
+                sb_active = not beat_stalled
+                scan_ts = float(now)
+                if hb_info is not None:
+                    hb_at = float(hb_info["at"])
+                    hb_fresh = (now - hb_at) <= 300 and (hb_at - now) <= 60
+                    hb_projects = hb_info.get("projects")
+                    proj_ok = (
+                        True
+                        if not isinstance(hb_projects, list)
+                        else (os.path.realpath(root) in hb_projects or ws in hb_projects)
+                    )
+                    sb_active = sb_active and hb_fresh and proj_ok
+                    scan_ts = hb_at
+                if sb_active:
+                    watch_entry = dict(watch) if isinstance(watch, dict) else {}
+                    hb_iso = domain_lead_wake.format_utc_z(scan_ts)
+                    if not isinstance(watch_entry.get("updated_at"), str) or hb_iso > watch_entry["updated_at"]:
+                        watch_entry["updated_at"] = hb_iso
+                    watch_entry.setdefault("reported", {})
+                    found[ws] = {"running": True, "single_backend": True, "watch": watch_entry}
+                    continue
             entry = {"running": None if running is None else any(coord in running for coord in coords), "watch": watch}
             if not known:
                 entry["unknown"] = True

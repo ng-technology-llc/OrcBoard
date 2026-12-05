@@ -1075,7 +1075,7 @@ def lead_wake_recent(
             for r in _ro_query(
                 "SELECT dedup_key, project, kind, woken_at, meta FROM lead_wake_dedup WHERE project=?",
                 (proj,),
-            ):
+            ) or ():
                 try:
                     parsed_meta = json.loads(r[4]) if r[4] else {}
                 except ValueError:
@@ -1177,20 +1177,29 @@ def lead_wake_state_delete(key: str) -> bool:
     return removed
 
 
-def lead_wake_heartbeat_get() -> float | None:
-    """Return the last persisted lead-wake heartbeat epoch seconds, or None."""
+def lead_wake_heartbeat_info() -> dict | None:
+    """Return the last persisted lead-wake heartbeat dict, or None."""
     data = lead_wake_state_get("heartbeat")
     if isinstance(data, dict):
         at = data.get("at")
         if isinstance(at, (int, float)) and not isinstance(at, bool):
-            return float(at)
+            return dict(data)
     return None
 
 
-def lead_wake_heartbeat_set(now: float | None = None) -> float:
-    """Persist the current lead-wake liveness heartbeat timestamp."""
+def lead_wake_heartbeat_get() -> float | None:
+    """Return the last persisted lead-wake heartbeat epoch seconds, or None."""
+    info = lead_wake_heartbeat_info()
+    return float(info["at"]) if info is not None else None
+
+
+def lead_wake_heartbeat_set(now: float | None = None, *, projects: list[str] | tuple[str, ...] | set[str] | None = None) -> float:
+    """Persist the current lead-wake liveness heartbeat timestamp (and optional watched projects)."""
     ts = float(time.time() if now is None else now)
-    lead_wake_state_set("heartbeat", {"at": ts, "pid": os.getpid()}, now=ts)
+    payload: dict = {"at": ts, "pid": os.getpid()}
+    if projects is not None:
+        payload["projects"] = sorted({str(p) for p in projects if p})
+    lead_wake_state_set("heartbeat", payload, now=ts)
     return ts
 
 

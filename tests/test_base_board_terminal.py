@@ -739,6 +739,7 @@ class HcBoardAndClaudeFallbackTest(unittest.TestCase):
             env=clean_git_env,
         )
         (proj / ".scratch" / "coord").mkdir(parents=True)
+        (proj / ".scratch" / "coord" / "lead.md").write_text("Worker prefix: demo\n", encoding="utf-8")
         (proj / ".scratch" / "coord" / "lead-wake.json").write_text('{"enabled": true}\n', encoding="utf-8")
         resolved_proj = str(proj.resolve())
 
@@ -802,30 +803,21 @@ class HcBoardAndClaudeFallbackTest(unittest.TestCase):
                 "ORCBOARD_LEAD_WAKE": "1",
             }
             with mock.patch.dict(os.environ, env):
-                runner = lead_wake_act.LeadWakeRunner(
-                    use_events=False,
-                    projects_provider=lambda snap, _p: [{
-                        "project_key": "proj-lw",
-                        "checkout": proj,
-                        "coord_dir": proj / ".scratch" / "coord",
-                        "coord_dirs": [proj / ".scratch" / "coord"],
-                        "prefix": "demo",
-                        "repo": "example-org/proj-lw",
-                        "agents": snap["agents"],
-                        "lead_pane": "t1",
-                    }],
-                )
+                runner = lead_wake_act.LeadWakeRunner(use_events=False)
                 # Baseline round records open GitHub issue #10 without noisy wake
                 runner.run_once(now=1000.0)
                 self.assertEqual(fake_hc.received(hc_state, "t1"), [])
 
-                # Simulate new open GitHub issue #11 -> Signal 4 wakes lead-demo via outbox.send_now -> fake_hc
+                # Simulate blocked worker t2 + new open GitHub issue #11 without projects_provider
+                fake_hc.set_status(hc_state, "t2", "blocked")
                 fake_github.add_issue(gh_state, 11, title="New integration ticket", state="OPEN", labels=["ready-for-agent"])
                 runner.run_once(now=1010.0)
                 received_msgs = fake_hc.received(hc_state, "t1")
-                self.assertEqual(len(received_msgs), 1, received_msgs)
-                self.assertTrue(received_msgs[0].startswith("【看板自动消息】"))
-                self.assertIn("#11", received_msgs[0])
+                self.assertEqual(len(received_msgs), 2, received_msgs)
+                self.assertTrue(all(m.startswith("【看板自动消息】") for m in received_msgs), received_msgs)
+                combined_msgs = "\n".join(received_msgs)
+                self.assertIn("卡在阻塞状态", combined_msgs)
+                self.assertIn("#11", combined_msgs)
                 self.assertTrue(sendlog.SEND_LOG.is_file())
         finally:
             store_db.close_db()
