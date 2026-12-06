@@ -73,7 +73,9 @@
 
 from __future__ import annotations
 
+import copy
 import importlib
+import inspect
 import json
 import os
 import shutil
@@ -90,6 +92,8 @@ from act import outbox, sendlog
 import board
 from collect import lead_metrics
 from common.dispatch_pause import read_dispatch_paused
+from domain.workers import NO_FACTS
+import lead_questions
 from orc.base import _hc as hc_backend
 from orc.base import terminal
 import readonly
@@ -98,6 +102,10 @@ import store.state
 from store.tracker import Tracker
 from tests.support import clock, run
 from tests.support import fake_hc as fhc
+from tools import contract_check
+
+ROOT = Path(__file__).resolve().parents[1]
+BOARD_SCHEMAS = ROOT / "docs" / "contract" / "schemas" / "board"
 
 # 编出来的两个项目。
 ACCOUNT = "fernhollow"
@@ -924,6 +932,642 @@ class BoardPathTest(InspectorCase):
         self.assertIn("评审连续失败时先停派单", shown, "经验库里的规律没进提示词")
         self.assertNotIn(OTHER_BOARD_LABEL.lower(), shown.lower(), "提示词里带着别的项目在看板上显示的名字")
 
+    def test_recent_lead_messages_reach_the_prompt_redacted(self):
+        """#284：看板的 facts 里有这个项目领队最近说的话（leads）：巡检提示词里有它的脱敏摘要，引号里的原话去掉。"""
+        said = "已派出三张单，正在等评审结果；领队转述「先别合」，所以合入先放着"
+        wid = self.ids[BOARD_LABEL]
+        facts = copy.deepcopy(NO_FACTS)
+        facts["leads"] = {wid: {
+            "fp": None, "last_you_at": iso(T0 - 900), "last_exchange": None, "pane": "t3",
+            "last_lead": {"text": said, "at": iso(T0 - 300)},
+            "messages": [{"text": "今天先把借还登记的单拆好", "at": iso(T0 - 1800)}, {"text": said, "at": iso(T0 - 300)}],
+        }}
+        with self.poller.lock:
+            self.poller.facts = facts
+            self.poller.board = board.build_board(self.poller.snap, Tracker(), T0, facts)
+        fhc.add_reaction(self.hc, on="run", who=None, then=[FINISH])
+        monitor = self.board_monitor()
+        self.assertTrue(monitor.request_inspect(wid, now=T0).get("started"))
+        self.assertEqual(self.settle(monitor, wid).get("inspect_status"), "done")
+        runs = self.launches()
+        self.assertEqual(len(runs), 1, runs)
+        shown = "\n".join(runs[0]["argv"][5:])
+        self.assertIn("已派出三张单，正在等评审结果", shown, "领队最近说的话没进提示词")
+        self.assertNotIn("先别合", shown, "领队转述的原话没脱敏就进了提示词")
+        self.assertNotIn(OTHER_BOARD_LABEL.lower(), shown.lower())
+
+
+
+# ═══ #284：二层巡检上下文、定级汇入、板面字段、红灯推送、冷启动游标、看板取数的 20 分钟唤醒 ═══════════════
+#
+# 这一节定下的名字和格式（实现照这个来；其余见文件开头）：
+#
+# - 巡检程序的输出按行认，每行一个字段（行首可带 `- `）：`定级：normal|amber|red`、`结论：<一句话>`、
+#   `依据：<一条事实>`（2–3 行）、`纠偏草稿：<给领队的一段话>`（可没有）、`规律：<跨项目规律>`（可没有、可多行）。
+#   巡检提示词里要求它这样写（提示词里出现 `定级`、`结论`、`依据`、`纠偏草稿`、`规律：` 这几个字段名）。
+# - 经验库只收 `规律：` 开头的行（`经验：`、`教训：`、`Lesson:`、没有前缀的整段都不收），最多存 50 条，超出时
+#   先存的先丢；注入提示词的只有最近 10 条。
+# - 巡检提示词还要带上：本项目 requests.json 的需求标题和进度（不带需求原话 `said`）、协调目录里 `lead.md` 和
+#   `decisions.md` 的内容（引号里的原话照样脱敏去掉）、领队最近说的话的脱敏摘要（看板取数时来自 facts 的 leads），
+#   以及一段以含「全机其他项目」的一行开头、中间没有空行的摘要：其他项目的进行中需求和阻塞情况，不带它们的项目名、
+#   仓库名、看板显示名。
+# - 最近一次巡检定级是 red/amber 时，`level` 至少升到这一级，`reasons` 里多一条 `key` 为 `direction_drift`、
+#   `level` 同定级的原因；`act(project, "ignore", reason_key="direction_drift")` 能静音它，直到下一次巡检给出
+#   不同的结论。`view` 多四个字段：`last_inspect_at`（巡检完成时刻，UTC `YYYY-MM-DDTHH:MM:SSZ`，取实例的 `clock`）、
+#   `inspect_summary`（`结论：` 那一行）、`inspect_reasons`（`依据：` 各行，照原顺序）、`draft_nudge`（`纠偏草稿：`
+#   那一行，经 `redact` 去掉项目的名字、网址、路径和引号里的原话）。巡检结果存在 `state_dir` 里，换一个实例照样有。
+# - `LeadMonitor(..., send_push_fn=<可调用>)`：红灯推送的出口，调法和 `act.web_push_runner.send_urgent_push` 一样
+#   （`send_push_fn(title, body)`）；不给时用 `send_urgent_push`。项目第一次（或因为新的原因、新的指纹）进红灯时推一次；
+#   同一个红灯不再推，去重记在 `state_dir` 里，换一个实例也不重推。琥珀不推。
+# - 冷启动：一个项目在 `state_dir` 里还没有巡检记录时，第一轮只把现有的 `batch_issues`、`merged` 记作基准并马上存下，
+#   不把它们当新增去开巡检；换一个实例接着用这份基准。
+
+
+DRIFT_SUMMARY = "方向偏离：最近三张单都在改导出模板，需求里的借还登记两天没有推进"
+DRIFT_FACTS = ["第 41、42、43 号单都只改了导出模板", "借还登记那条需求两天没有新单"]
+DRIFT_NUDGE = "先停下导出相关的单，回到借还登记需求，拆成两张单再派"
+DRIFT_RULE = "连续三张单落在需求以外的模块时先回看需求清单"
+
+
+def verdict(level, summary, facts, nudge=None, rules=()):
+    """巡检程序照约定写出的结论。"""
+    lines = [f"定级：{level}", f"结论：{summary}", *(f"依据：{fact}" for fact in facts)]
+    if nudge is not None:
+        lines.append(f"纠偏草稿：{nudge}")
+    lines.extend(f"规律：{rule}" for rule in rules)
+    return "\n".join(lines) + "\n"
+
+
+def finished(output):
+    return {"screen": output, "state": "finished", "exit_code": 0}
+
+
+def monitor_validator():
+    """看板 `lead.health.monitor` 的约定（严格：多出没登记的字段也算错）。"""
+    return contract_check.Validator(
+        {"$ref": "lead.json#/$defs/lead/properties/health/properties/monitor"}, base_dir=BOARD_SCHEMAS, strict=True)
+
+
+class _PushRecorder:
+    """红灯推送的替身（`send_push_fn`）：记下每次的 (title, body)，回一个发成功的结果。"""
+
+    def __init__(self):
+        self.calls = []
+        self._lock = threading.Lock()
+
+    def __call__(self, title, body, *args, **kwargs):
+        with self._lock:
+            self.calls.append((title, body))
+        return {"sent": 1, "total": 1, "removed": 0}
+
+    def count(self):
+        with self._lock:
+            return len(self.calls)
+
+
+class PushCase(InspectorCase):
+    def pushing_monitor(self, push, **kw):
+        if "send_push_fn" not in inspect.signature(self.m.LeadMonitor.__init__).parameters:
+            self.fail("LeadMonitor 还没有 send_push_fn 注入钩子：红灯推送没法在隔离状态下验证")
+        return self.monitor(send_push_fn=push, **kw)
+
+    def prompt_of(self, holding, index=-1):
+        argv, kwargs = holding.calls[index]
+        return "\n".join(argv) + "\n" + "\n".join(str(v) for v in (kwargs.get("env") or {}).values())
+
+
+# ─── 经验库：只收 `规律：`、上限 50、注入最近 10 条（验收第 3 条） ───
+
+
+class LessonRulesTest(PushCase):
+    def test_only_rule_lines_reach_the_lesson_library(self):
+        """每一行：巡检输出、经验库里该有的规律（各用一个新的监控目录）。"""
+        rows = (
+            ("没有前缀的短结论", "某单项目无前缀结论：首轮评审被跳过了\n", []),
+            ("经验、教训、Lesson 前缀", "经验：评审前先核对计划数\n教训：别跳过首轮评审\nLesson: split large tickets\n", []),
+            ("结构化结论里的规律行", verdict("amber", "首轮评审被跳过", DRIFT_FACTS, rules=[DRIFT_RULE]), [DRIFT_RULE]),
+            ("带列表符号的规律行", "巡检结论：一切正常\n- 规律：评审连续失败时先停派单\n规律：拆单前先核对计划数\n",
+             ["评审连续失败时先停派单", "拆单前先核对计划数"]),
+        )
+        fhc.add_reaction(self.hc, on="run", who=None, then=[finished(output) for _, output, _ in rows])
+        for index, (label, _output, expected) in enumerate(rows):
+            with self.subTest(case=label):
+                state_dir = self.tmp / f"lessons-{index}"
+                monitor = self.monitor(state_dir=state_dir)
+                self.assertTrue(monitor.request_inspect("demo", now=T0 + index).get("started"))
+                self.assertEqual(self.settle(monitor, "demo").get("inspect_status"), "done")
+                self.assertEqual(self.m.lessons(state_dir=state_dir), expected, label)
+
+    def test_the_library_keeps_the_latest_fifty(self):
+        for n in range(1, 56):
+            self.m.remember_lesson(f"巡检规律样本{n:02d}：评审前先核对计划数", state_dir=self.state_dir, now=T0 + n)
+        stored = self.m.lessons(state_dir=self.state_dir)
+        self.assertEqual(stored, [f"巡检规律样本{n:02d}：评审前先核对计划数" for n in range(6, 56)],
+                         "经验库要按先进先出留最近 50 条")
+
+    def test_the_prompt_carries_only_the_latest_ten_lessons(self):
+        for n in range(1, 13):
+            self.m.remember_lesson(f"巡检规律样本{n:02d}：评审前先核对计划数", state_dir=self.state_dir, now=T0 + n)
+        holding = _HoldingRun()
+        holding.release.set()
+        monitor = self.monitor(run_ephemeral_fn=holding)
+        self.assertTrue(monitor.request_inspect("demo", now=T0 + 60).get("started"))
+        self.settle(monitor, "demo")
+        prompt = self.prompt_of(holding)
+        for n in range(3, 13):
+            self.assertIn(f"巡检规律样本{n:02d}", prompt, f"最近 10 条里的第 {n} 条没进提示词")
+        for n in (1, 2):
+            self.assertNotIn(f"巡检规律样本{n:02d}", prompt, f"第 {n} 条不在最近 10 条里，却进了提示词")
+
+
+# ─── 巡检提示词的上下文（验收第 3 条） ───
+
+
+class PromptContextTest(PushCase):
+    def setUp(self):
+        super().setUp()
+        (self.coord / "lead.md").write_text(
+            "# 领队章程\n\nGoal: 把活动室借还登记做成可查的台账\n\nStanding answers:\n"
+            "- 评审通过后的合并：领队转述「通过了就直接合进去」（2026-11-30）\n",
+            encoding="utf-8",
+        )
+        (self.coord / "decisions.md").write_text(
+            "- 2026-12-01 借还登记先做查询再做导出\n- 2026-12-02 导出模板等需求定了再动\n", encoding="utf-8")
+
+    def inspect_prompt(self):
+        holding = _HoldingRun()
+        holding.release.set()
+        monitor = self.monitor(run_ephemeral_fn=holding)
+        self.assertTrue(monitor.request_inspect("demo", now=T0).get("started"))
+        self.settle(monitor, "demo")
+        self.assertEqual(holding.count(), 1)
+        return self.prompt_of(holding)
+
+    @staticmethod
+    def other_projects_section(prompt):
+        found = [part for part in prompt.split("\n\n") if "全机其他项目" in part]
+        return found[0] if found else None
+
+    def test_prompt_carries_requests_charter_decisions_and_asks_for_the_structured_verdict(self):
+        prompt = self.inspect_prompt()
+        for phrase, what in (
+            ("活动室台账", "本项目 requests.json 的需求标题"),
+            ("借还登记", "本项目 requests.json 的需求标题"),
+            ("把活动室借还登记做成可查的台账", "lead.md"),
+            ("借还登记先做查询再做导出", "decisions.md"),
+            ("导出模板等需求定了再动", "decisions.md"),
+        ):
+            self.assertIn(phrase, prompt, f"提示词里没有{what}：{phrase}")
+        self.assertNotIn("tidy the meeting room ledger", prompt, "需求原话进了提示词")
+        self.assertNotIn("通过了就直接合进去", prompt, "lead.md 里引号中的原话进了提示词")
+        for field in ("定级", "结论", "依据", "纠偏草稿", "规律："):
+            self.assertIn(field, prompt, f"提示词没要求巡检写出「{field}」")
+
+    def test_prompt_summarises_other_projects_without_their_names(self):
+        busy = self.inspect_prompt()
+        section_busy = self.other_projects_section(busy)
+        self.assertIsNotNone(section_busy, "提示词里没有「全机其他项目」那段摘要")
+        for value in (OTHER_REPO, OTHER_ACCOUNT, OTHER_LEAD["name"], str(self.other_checkout)):
+            self.assertNotIn(value, busy, f"提示词里带着别的项目的 {value!r}")
+
+        rows = [dict(request_row("R1", "灯笼清点", [5, 6], 3), state="done"),
+                dict(request_row("R2", "花圃浇水记录", [7], 1), state="done")]
+        (self.other_coord / "requests.json").write_text(json.dumps(requests_doc(rows), ensure_ascii=False),
+                                                        encoding="utf-8")
+        quiet = self.inspect_prompt()
+        section_quiet = self.other_projects_section(quiet)
+        self.assertIsNotNone(section_quiet, "提示词里没有「全机其他项目」那段摘要")
+        self.assertNotEqual(section_busy, section_quiet, "别的项目的需求都做完了，摘要却没变")
+
+
+# ─── 二层定级汇入、板面字段、忽略、换实例（验收第 4 条） ───
+
+
+class DirectionDriftTest(PushCase):
+    """巡检判出方向偏离：等级升红、原因里有 direction_drift、view 带四个新字段并合约定、推一次红灯。
+    巡检开完就把可用模型换成只有 Claude 的，免得等级上升又自动开一轮巡检。"""
+
+    def setUp(self):
+        super().setUp()
+        self.models = [list(WITH_CODEX)]
+        self.now = [T0 + 30]
+        self.push = _PushRecorder()
+        self.mon = self.drift_monitor(self.push)
+
+    def drift_monitor(self, push):
+        return self.pushing_monitor(push, available_models_fn=lambda: list(self.models[0]),
+                                    clock=lambda: self.now[0])
+
+    def inspect(self, monitor, at):
+        self.models[0] = list(WITH_CODEX)
+        self.assertTrue(monitor.request_inspect("demo", now=at).get("started"))
+        self.assertEqual(self.settle(monitor, "demo").get("inspect_status"), "done")
+        self.models[0] = list(CLAUDE_ONLY)
+
+    def red_nudge(self):
+        return (f"{DRIFT_NUDGE}；参考 {SLUG} 在 {users_path('code', REPO_NAME)} 下的做法，"
+                "领队转述「先别合」")
+
+    def test_drift_turns_the_monitor_red_with_the_locked_fields(self):
+        fhc.add_reaction(self.hc, on="run", who=None, then=[
+            finished(verdict("red", DRIFT_SUMMARY, DRIFT_FACTS, nudge=self.red_nudge(), rules=[DRIFT_RULE]))])
+        self.mon.run_once(now=T0)
+        self.assertEqual(self.mon.view("demo").get("level"), "normal")
+        self.inspect(self.mon, T0 + 10)
+        self.mon.run_once(now=T0 + 60)
+        view = self.mon.view("demo")
+
+        self.assertEqual(view.get("level"), "red", view)
+        drift = [r for r in view.get("reasons") or [] if r.get("key") == "direction_drift"]
+        self.assertEqual(len(drift), 1, view)
+        self.assertEqual(drift[0].get("level"), "red", drift)
+        self.assertEqual(view.get("last_inspect_at"), "2025-06-15T15:07:10Z", "last_inspect_at 要是巡检完成的时刻")
+        self.assertEqual(view.get("inspect_summary"), DRIFT_SUMMARY)
+        self.assertEqual(view.get("inspect_reasons"), DRIFT_FACTS)
+        nudge = view.get("draft_nudge") or ""
+        self.assertIn(DRIFT_NUDGE, nudge, f"纠偏草稿没带出来：{view}")
+        for value in (SLUG, ACCOUNT, REPO_NAME, "/Users/", "先别合"):
+            self.assertNotIn(value, nudge, f"纠偏草稿没脱敏，还带着 {value!r}")
+        self.assertEqual([p for p in monitor_validator().validate(view) if p[0] == "error"], [],
+                         "monitor 那一块不合 board/lead.json 的约定")
+        self.assertEqual(self.m.lessons(state_dir=self.state_dir), [DRIFT_RULE], "结构化结论里只有规律行能进经验库")
+
+        self.wait_for("方向偏离亮红灯推一次", lambda: self.push.count() >= 1)
+        self.mon.run_once(now=T0 + 120)
+        self.mon.run_once(now=T0 + 180)
+        self.assertEqual(self.push.count(), 1, "同一个红灯推了不止一次")
+        title, body = self.push.calls[0]
+        self.assertTrue(str(title).strip() and str(body).strip(), self.push.calls)
+
+    def test_drift_red_and_its_push_survive_a_restart(self):
+        fhc.add_reaction(self.hc, on="run", who=None, then=[
+            finished(verdict("red", DRIFT_SUMMARY, DRIFT_FACTS, nudge=DRIFT_NUDGE))])
+        self.mon.run_once(now=T0)
+        self.inspect(self.mon, T0 + 10)
+        self.mon.run_once(now=T0 + 60)
+        self.wait_for("方向偏离亮红灯推一次", lambda: self.push.count() >= 1)
+
+        push_again = _PushRecorder()
+        again = self.drift_monitor(push_again)
+        again.run_once(now=T0 + 120)
+        view = again.view("demo")
+        self.assertEqual(view.get("level"), "red", f"换一个实例方向偏离的红灯就没了：{view}")
+        self.assertIn("direction_drift", self.reasons(view))
+        self.assertEqual((view.get("inspect_summary"), view.get("inspect_reasons"), view.get("last_inspect_at")),
+                         (DRIFT_SUMMARY, DRIFT_FACTS, "2025-06-15T15:07:10Z"), "换一个实例巡检结果没了")
+        again.run_once(now=T0 + 180)
+        self.assertEqual(push_again.count(), 0, "换一个实例又推了一次同一个红灯")
+        self.assertEqual(self.push.count(), 1)
+
+    def test_ignore_silences_drift_until_a_different_verdict(self):
+        second = "方向偏离：借还登记的查询改成了批量导入，和需求不符"
+        fhc.add_reaction(self.hc, on="run", who=None, then=[
+            finished(verdict("red", DRIFT_SUMMARY, DRIFT_FACTS, nudge=DRIFT_NUDGE)),
+            finished(verdict("red", second, ["第 44 号单把查询改成了批量导入", "需求里只要求按日期查询"],
+                             nudge="先把第 44 号单退回，按需求只做按日期查询")),
+        ])
+        self.mon.run_once(now=T0)
+        self.inspect(self.mon, T0 + 10)
+        self.mon.run_once(now=T0 + 60)
+        self.wait_for("方向偏离亮红灯推一次", lambda: self.push.count() >= 1)
+
+        self.mon.act("demo", "ignore", reason_key="direction_drift", now=T0 + 120)
+        self.mon.run_once(now=T0 + 180)
+        view = self.mon.view("demo")
+        self.assertEqual((view.get("level"), self.reasons(view)), ("normal", []), f"忽略以后方向偏离还亮着：{view}")
+
+        self.now[0] = T0 + 330
+        self.inspect(self.mon, T0 + 300)
+        self.mon.run_once(now=T0 + 360)
+        view = self.mon.view("demo")
+        self.assertEqual(view.get("level"), "red", f"新的巡检结论又判方向偏离，忽略却还压着：{view}")
+        self.assertIn("direction_drift", self.reasons(view))
+        self.assertEqual(view.get("inspect_summary"), second)
+        self.wait_for("新的方向偏离再推一次", lambda: self.push.count() >= 2)
+        self.mon.run_once(now=T0 + 420)
+        self.assertEqual(self.push.count(), 2)
+
+    def test_amber_verdict_is_amber_without_a_push_and_normal_clears_it(self):
+        amber = "方向有点偏：导出模板的单比计划多了一张"
+        calm = "方向正常：三张单都在借还登记需求里"
+        fhc.add_reaction(self.hc, on="run", who=None, then=[
+            finished(verdict("amber", amber, ["计划两张导出单，实际开了三张", "多出的那张还没开始做"])),
+            finished(verdict("normal", calm, ["三张单都挂在借还登记需求下", "评审都一轮通过"])),
+        ])
+        self.mon.run_once(now=T0)
+        self.inspect(self.mon, T0 + 10)
+        self.mon.run_once(now=T0 + 60)
+        view = self.mon.view("demo")
+        self.assertEqual(view.get("level"), "amber", view)
+        drift = [r for r in view.get("reasons") or [] if r.get("key") == "direction_drift"]
+        self.assertEqual([r.get("level") for r in drift], ["amber"], view)
+        self.assertEqual(view.get("inspect_summary"), amber)
+        self.assertIsNone(view.get("draft_nudge"), "没写纠偏草稿时 draft_nudge 是 null")
+
+        self.now[0] = T0 + 330
+        self.inspect(self.mon, T0 + 300)
+        self.mon.run_once(now=T0 + 360)
+        view = self.mon.view("demo")
+        self.assertEqual((view.get("level"), self.reasons(view)), ("normal", []), view)
+        self.assertEqual(view.get("inspect_summary"), calm)
+        self.assertEqual(view.get("inspect_reasons"), ["三张单都挂在借还登记需求下", "评审都一轮通过"])
+        self.assertEqual([p for p in monitor_validator().validate(view) if p[0] == "error"], [])
+        self.assertEqual(self.push.count(), 0, "琥珀和正常都不该推红灯")
+
+
+# ─── 一层红灯的推送去重（验收第 4 条） ───
+
+
+class RedPushTest(PushCase):
+    def test_first_red_pushes_once_and_the_same_red_never_again(self):
+        """先琥珀（PR 久无进展）不推；连续三轮评审未通过进红推一次；之后几轮、换一个实例都不再推。"""
+        stale_pr = [{"number": 31, "state": "OPEN", "title": "台账导出", "updated_at": iso(T0 - 7200)}]
+        self.world["demo"]["metrics"] = {"open_prs": stale_pr}
+        push = _PushRecorder()
+        mon = self.pushing_monitor(push, available_models_fn=lambda: list(CLAUDE_ONLY))
+        mon.run_once(now=T0)
+        self.assertEqual(mon.view("demo").get("level"), "amber")
+        self.assertEqual(push.count(), 0, "琥珀不该推红灯")
+
+        fails = [{"project": "demo", "round": 2, "verdict": "FAIL", "timestamp": iso(T0 - 300 + 100 * i),
+                  "issue": 11 + i} for i in range(3)]
+        (self.lead_state / "review-stats.jsonl").write_text("".join(json.dumps(r) + "\n" for r in fails),
+                                                            encoding="utf-8")
+        mon.run_once(now=T0 + 60)
+        self.assertEqual(mon.view("demo").get("level"), "red")
+        self.wait_for("进红推一次", lambda: push.count() >= 1)
+        mon.run_once(now=T0 + 120)
+        mon.run_once(now=T0 + 180)
+        self.assertEqual(push.count(), 1, "同一个红灯推了不止一次")
+
+        push_again = _PushRecorder()
+        again = self.pushing_monitor(push_again, available_models_fn=lambda: list(CLAUDE_ONLY))
+        again.run_once(now=T0 + 240)
+        self.assertEqual(again.view("demo").get("level"), "red")
+        self.assertEqual(push_again.count(), 0, "换一个实例又推了一次同一个红灯")
+
+
+# ─── 冷启动基准游标（验收第 4 条） ───
+
+
+class ColdStartBaselineTest(InspectorCase):
+    def test_backlog_at_boot_is_a_baseline_kept_across_restarts(self):
+        """看板刚起：demo 这一批已有 3 张单、已合入 12 个。第一轮不开巡检；重启后这份基准还在：这一批再多 3 张新单才开
+        一次；再重启，已合入再多 10 个又开一次。"""
+        fhc.add_reaction(self.hc, on="run", who=None, then=[FINISH] * 4)
+        self.world["demo"]["batch_issues"] = [41, 42, 43]
+        self.world["demo"]["merged"] = list(range(1, 13))
+        first = self.monitor()
+        first.run_once(now=T0)
+        self.settle(first, "demo")
+        self.assertEqual(self.launches(), [], "冷启动第一轮把开机前就有的积压当新增，开了巡检")
+
+        self.world["demo"]["batch_issues"] = [41, 42, 43, 51, 52, 53]
+        second = self.monitor()
+        second.run_once(now=T0 + 60)
+        self.settle(second, "demo")
+        self.assertEqual(len(self.launches()), 1, "重启后基准没了（又当一次冷启动），或新增的三张单没开巡检")
+
+        self.world["demo"]["merged"] = list(range(1, 23))
+        third = self.monitor()
+        third.run_once(now=T0 + 120)
+        self.settle(third, "demo")
+        self.assertEqual(len(self.launches()), 2, "重启后已合入的基准没了，或新合入满 10 个没开巡检")
+
+
+# ─── 看板取数的 20 分钟唤醒（验收第 2 条） ───
+
+IDLE_FROM = T0 - 1199  # 领队从这一刻起空闲
+
+
+class BoardWaitWakeTest(PushCase):
+    """不给 projects_fn：`LeadMonitor(poller)` 从看板现取。快照、Tracker、看板都是真的（假 hc 摆终端，
+    `terminal.snapshot()`、`Tracker.observe`、`board.build_board` 照看板每轮的做法算），项目表里不注 `waiting_since`。
+    一个项目（看板上叫 BOARD_LABEL）：requests.json 里有进行中需求，领队在 IDLE_FROM 从干活变成空闲，此后一直空闲；
+    没有待答问题和审批，没有在跑的工人和接力。文件开头那两个项目的领队一直在干活。"""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"LEAD_STATE_DIR": str(self.lead_state)})
+        env.start()
+        self.addCleanup(env.stop)
+        for tid in ("t1", "t2"):
+            fhc.set_status(self.hc, tid, "working")
+        self.root = self.tmp / "ws" / "orchard-notes"
+        self.board_coord = self.root / ".scratch" / "coord"
+        self.board_coord.mkdir(parents=True)
+        (self.root / "README.md").write_text("# 记录\n\n日常巡查的记录。\n", encoding="utf-8")
+        self.write_requests("doing")
+        (self.board_coord / "decisions.md").write_text("- 先核对计划数再拆单\n", encoding="utf-8")
+        fhc.add_terminal(
+            self.hc, str(self.root), tid="t3", name="lead-orchard", template="claude", status="working",
+            fg_name="claude", fg_argv=["claude"], fg_pid=4194607, pid=4194606, argv=["zsh"],
+            screen="lead working\n", labels={"orc.project": BOARD_LABEL},
+        )
+        self.facts = None
+        self.tracker = Tracker()
+        self.poller = types.SimpleNamespace(lock=threading.Lock(), snap=None, facts=None, tracker=self.tracker,
+                                            board=None)
+        self.clock_now = [IDLE_FROM - 600]
+        self.refresh(IDLE_FROM - 600)
+        fhc.set_status(self.hc, "t3", "idle")
+        self.refresh(IDLE_FROM)
+        found = [p["id"] for p in self.poller.board.get("projects") or ()
+                 if (p.get("lead") or {}).get("name") == "lead-orchard"]
+        self.assertEqual(len(found), 1, "夹具没摆出 lead-orchard 那个项目")
+        self.project = found[0]
+
+    def write_requests(self, state):
+        rows = [dict(request_row("R1", "果园巡查记录", [21, 22], 2), state=state),
+                dict(request_row("R2", "工具借用表", [23], 1), state=state)]
+        (self.board_coord / "requests.json").write_text(json.dumps(requests_doc(rows), ensure_ascii=False),
+                                                        encoding="utf-8")
+
+    def refresh(self, now):
+        """照看板每轮的做法重算一遍：读快照、记状态变化、建看板。"""
+        hc_backend.forget_caches()
+        snap = terminal.snapshot()
+        self.tracker.observe(snap, now)
+        with self.poller.lock:
+            self.poller.snap = snap
+            self.poller.facts = self.facts
+            self.poller.board = board.build_board(snap, self.tracker, now, self.facts)
+        self.clock_now[0] = now
+
+    def board_monitor(self, push=None):
+        """看板上那样建的监控（只给 poller）。push 给了就经 send_push_fn 接住红灯推送。"""
+        kw = {}
+        if push is not None:
+            if "send_push_fn" not in inspect.signature(self.m.LeadMonitor.__init__).parameters:
+                self.fail("LeadMonitor 还没有 send_push_fn 注入钩子：红灯推送没法在隔离状态下验证")
+            kw["send_push_fn"] = push
+        return self.m.LeadMonitor(
+            self.poller, available_models_fn=lambda: list(CLAUDE_ONLY), state_dir=self.state_dir,
+            inspect_timeout=30.0, interval=3600.0, clock=lambda: self.clock_now[0], **kw,
+        )
+
+    def step(self, monitor, now):
+        self.refresh(now)
+        monitor.run_once(now=now)
+        return monitor.view(self.project) or {}
+
+    def board_lead(self):
+        for project in self.poller.board.get("projects") or ():
+            if project.get("id") == self.project:
+                return project.get("lead") or {}
+        return {}
+
+    def test_idle_lead_with_open_work_is_woken_once_at_twenty_minutes(self):
+        mon = self.board_monitor()
+        self.step(mon, T0)
+        self.assertEqual(fhc.received(self.hc, "t3"), [], "空闲差 1 秒到 20 分钟就叫了领队")
+        self.assertEqual(self.board_lead().get("status"), "idle", "夹具：领队该是空闲")
+
+        self.step(mon, T0 + 1)
+        got = fhc.received(self.hc, "t3")
+        self.assertEqual(len(got), 1, f"有进行中需求、领队空闲满 20 分钟，该叫一次：{got}")
+        self.assertTrue(got[0].startswith("【看板自动消息】"), got)
+        self.assertEqual(len(store_db.lead_wake_recent(self.project)), 1, "唤醒没经 send_lead_wake（台账里没有记录）")
+        for pane in ("t1", "t2"):
+            self.assertEqual(fhc.received(self.hc, pane), [], "在干活的领队也被叫了")
+        self.step(mon, T0 + 300)
+        self.assertEqual(len(fhc.received(self.hc, "t3")), 1, "叫过以后又叫了")
+
+    def test_unanswered_wake_turns_red_at_thirty_minutes_and_pushes_once(self):
+        push = _PushRecorder()
+        mon = self.board_monitor(push)
+        self.step(mon, T0)
+        self.step(mon, T0 + 1)
+        self.assertEqual(len(fhc.received(self.hc, "t3")), 1, "空闲满 20 分钟该叫一次")
+
+        view = self.step(mon, T0 + 600)
+        self.assertNotEqual(view.get("level"), "red", f"叫醒后还没满 10 分钟就转红了：{view}")
+        self.assertEqual(push.count(), 0)
+
+        view = self.step(mon, T0 + 601)
+        self.assertEqual(view.get("level"), "red", f"空闲满 30 分钟、叫醒后没推进，没有转红：{view}")
+        self.assertIn("wake_unresponsive", self.reasons(view))
+        self.wait_for("转红推一次", lambda: push.count() >= 1)
+        self.step(mon, T0 + 700)
+        self.assertEqual(push.count(), 1, "同一个红灯推了不止一次")
+        self.assertEqual(len(fhc.received(self.hc, "t3")), 1, "叫过以后又叫了")
+
+        store_db.close_db()
+        store_db.open_db()
+        push_again = _PushRecorder()
+        again = self.board_monitor(push_again)
+        view = self.step(again, T0 + 760)
+        self.assertEqual(view.get("level"), "red", view)
+        self.assertEqual(push_again.count(), 0, "换一个实例又推了一次同一个红灯")
+        self.assertEqual(len(fhc.received(self.hc, "t3")), 1, "换一个实例又叫了一次")
+
+    def assert_held_until_cleared(self, what, clear):
+        """挡着的时候（空闲 20 分钟到 40 分钟多）一次也不叫；挡着的那件事一解除，就照常叫一次（对照：同一个夹具，
+        只差这件事）。解除后再走 20 分钟，免得实现从解除那一刻重新计时。"""
+        push = _PushRecorder() if "send_push_fn" in inspect.signature(self.m.LeadMonitor.__init__).parameters else None
+        mon = self.board_monitor(push)
+        for offset in (1, 700, 1300):
+            view = self.step(mon, T0 + offset)
+            self.assertNotIn("wake_unresponsive", self.reasons(view), what)
+        self.assertEqual(fhc.received(self.hc, "t3"), [], f"{what}，不该当成失联叫领队")
+        self.assertEqual(store_db.lead_wake_recent(self.project), [], what)
+
+        clear()
+        for offset in (1301, 2501):
+            self.step(mon, T0 + offset)
+        got = fhc.received(self.hc, "t3")
+        self.assertEqual(len(got), 1, f"对照：{what}这件事解除以后，空闲满 20 分钟的领队该叫一次：{got}")
+        self.assertEqual(len(store_db.lead_wake_recent(self.project)), 1, what)
+
+    def test_lead_waiting_on_an_open_question_card_is_not_woken(self):
+        self.facts = copy.deepcopy(NO_FACTS)
+        self.facts["hook_asks"] = {"t3": {"id": "q1", "questions": [
+            {"question": "先合并哪一张？", "options": [{"label": "先合第 21 号"}, {"label": "先合第 22 号"}]}]}}
+        self.refresh(T0)
+        self.assertEqual(self.board_lead().get("open_asks"), 1, "夹具：领队该有一张待答问题卡")
+
+        def answered():
+            self.facts = None
+
+        self.assert_held_until_cleared("领队在等 Owner 回答问题", answered)
+
+    def write_questions(self, status):
+        """领队的 questions.json：一道题，状态是 status。照看板读这个文件的做法（`lead_questions.load`、
+        `lead_questions.cards`，条目的样子同 `jobs/lead_reads.py` 的 `_questions_file_of`）放进 facts 的
+        `lead_questions`；不摆 `hook_asks`，所以没有终端对话框。"""
+        doc = {
+            "version": lead_questions.VERSION,
+            "lead": {"name": "lead-orchard", "pane": "t3"},
+            "updated_at": iso(IDLE_FROM),
+            "questions": [{
+                "id": "Q1", "title": "先合并哪一张？", "reply": "choice", "status": status,
+                "options": [{"key": "A", "label": "先合第 21 号"}, {"key": "B", "label": "先合第 22 号"}],
+                "recommended": "A", "reason": "改动小", "asked_at": iso(IDLE_FROM),
+            }],
+        }
+        path = self.board_coord / "questions.json"
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        parsed, error = lead_questions.load(path)
+        self.assertIsNone(error, f"夹具：questions.json 该读得懂：{error}")
+        self.facts = copy.deepcopy(NO_FACTS)
+        self.facts["lead_questions"] = {self.project: {
+            "present": True, "error": None, "path": str(path), "lead_pane": (parsed.lead or {}).get("pane"),
+            "updated_at": parsed.updated_at, "cards": lead_questions.cards(parsed),
+        }}
+
+    def test_lead_waiting_on_an_open_question_in_its_questions_file_is_not_woken(self):
+        """领队用 questions.json 问 Owner（现在的标准问法），没有终端对话框：挡住唤醒的只有看板领队那一行的
+        `open_asks`（项目那一层没有这个字段）。"""
+        self.write_questions("open")
+        self.refresh(T0)
+        lead = self.board_lead()
+        self.assertEqual(lead.get("open_asks"), 1, "夹具：questions.json 里那道待答的题该算一道待答问题")
+        self.assertFalse(lead.get("dialog"), "夹具：不该有终端对话框，挡住唤醒的得是 questions.json 里的题")
+        self.assertNotIn("hook_asks", self.facts, "夹具：不该摆终端问题卡")
+
+        push = _PushRecorder()
+        mon = self.board_monitor(push)
+        for offset in (1, 700, 1300):  # 空闲满 20 分钟、叫醒后本该转红的时刻、空闲 40 分钟多
+            view = self.step(mon, T0 + offset)
+            self.assertEqual(self.board_lead().get("open_asks"), 1, "夹具：题还没答")
+            self.assertNotEqual(view.get("level"), "red", f"领队在等 Owner 答题，不该转红：{view}")
+            self.assertNotIn("wake_unresponsive", self.reasons(view), "领队在等 Owner 答题，不该算失联")
+        self.assertEqual(fhc.received(self.hc, "t3"), [], "领队在等 Owner 答题，不该当成失联叫领队")
+        self.assertEqual(store_db.lead_wake_recent(self.project), [], "领队在等 Owner 答题，唤醒台账里不该有记录")
+        self.assertEqual(push.count(), 0, f"领队在等 Owner 答题，不该推红灯：{push.calls}")
+
+        self.write_questions("answered")
+        for offset in (1301, 2501):  # 题答完后再空闲 20 分钟，免得实现从答完那一刻重新计时
+            self.step(mon, T0 + offset)
+        self.assertEqual(self.board_lead().get("open_asks"), 0, "夹具：题答完后不该再有待答问题")
+        got = fhc.received(self.hc, "t3")
+        self.assertEqual(len(got), 1, f"对照：题答完以后，空闲满 20 分钟的领队该叫一次：{got}")
+        self.assertEqual(len(store_db.lead_wake_recent(self.project)), 1, "对照：唤醒该经 send_lead_wake")
+
+    def test_lead_waiting_on_an_approval_is_not_woken(self):
+        relay = {
+            "issue": 21, "step": "woken", "woken_from": "merging", "pr": 57,
+            "stage_times": {"wakes": [{"reason": "awaiting-approval", "woken_at": iso(IDLE_FROM), "resumed_at": None}]},
+        }
+        path = self.board_coord / "relay-21.json"
+        path.write_text(json.dumps(relay), encoding="utf-8")
+        self.assert_held_until_cleared("接力在等 Owner 批准合入", path.unlink)
+
+    def test_lead_with_a_running_worker_is_not_woken(self):
+        fhc.add_terminal(
+            self.hc, str(self.root), tid="t5", name="orc-x21", template="claude", status="working",
+            fg_name="claude", fg_argv=["claude"], fg_pid=4194611, pid=4194610, argv=["zsh"],
+            screen="working\n", labels={"orc.project": BOARD_LABEL},
+        )
+        self.refresh(T0)
+        workers = [a.get("name") for p in self.poller.board.get("projects") or () if p.get("id") == self.project
+                   for a in p.get("all_agents") or () if a.get("status") == "working"]
+        self.assertEqual(workers, ["orc-x21"], "夹具：项目里该有一个在干活的工人")
+        self.assert_held_until_cleared("项目里还有工人在干活", lambda: fhc.set_status(self.hc, "t5", "done"))
+
+    def test_lead_without_open_requests_is_not_woken(self):
+        self.write_requests("done")
+        self.assert_held_until_cleared("需求都做完了", lambda: self.write_requests("doing"))
 
 if __name__ == "__main__":
     unittest.main()

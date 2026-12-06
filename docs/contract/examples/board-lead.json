@@ -242,7 +242,35 @@
           "problems": [
             "无问题"
           ],
-          "notice": "领队会话的名字丢了，按席位记录认出"
+          "notice": "领队会话的名字丢了，按席位记录认出",
+          "monitor": {
+            "level": "amber",
+            "reasons": [
+              {
+                "key": "direction_drift",
+                "level": "amber",
+                "message": "最近 3 项工单都偏离主需求范围",
+                "detail": {
+                  "inspect_reasons": [
+                    "第 101 号工单未推进目标需求"
+                  ],
+                  "last_inspect_at": "2026-11-16T08:00:00Z"
+                },
+                "fingerprint": "drift:demo"
+              }
+            ],
+            "dispatch_paused": false,
+            "merge_paused": false,
+            "inspect_status": "done",
+            "checked_at": "2026-11-16T08:01:00Z",
+            "last_inspect_at": "2026-11-16T08:00:00Z",
+            "inspect_summary": "方向偏离：最近工单集中于非目标模块",
+            "inspect_reasons": [
+              "第 101 号工单未推进目标需求",
+              "目标需求连续 2 天无新工单"
+            ],
+            "draft_nudge": "暂停非目标模块派工，回到目标需求继续拆单"
+          }
         },
         "held": {
           "items": [

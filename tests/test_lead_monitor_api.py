@@ -254,6 +254,52 @@ class InspectTest(ApiCase):
         self.assertTrue(any(mentions(text, CONCLUSION) for text in stored), "巡检结论没存进监控目录")
 
 
+# #284：巡检程序按约定写出结构化结论（格式见 tests/test_lead_monitor_inspector.py 的 #284 一节）。
+DRIFT_SUMMARY = "方向偏离：最近三张单都在改导出模板，需求里的借还登记两天没有推进"
+DRIFT_FACTS = ["第 41、42、43 号单都只改了导出模板", "借还登记那条需求两天没有新单"]
+DRIFT_NUDGE = "先停下导出相关的单，回到借还登记需求，拆成两张单再派"
+DRIFT_OUTPUT = (f"定级：red\n结论：{DRIFT_SUMMARY}\n"
+                + "".join(f"依据：{fact}\n" for fact in DRIFT_FACTS)
+                + f"纠偏草稿：{DRIFT_NUDGE}\n")
+
+
+def monitor_errors(monitor):
+    """monitor 那一块对 board/lead.json 的约定（严格）报的错。"""
+    from tools import contract_check
+
+    schemas = Path(__file__).resolve().parents[1] / "docs" / "contract" / "schemas" / "board"
+    validator = contract_check.Validator(
+        {"$ref": "lead.json#/$defs/lead/properties/health/properties/monitor"}, base_dir=schemas, strict=True)
+    return [p for p in validator.validate(monitor) if p[0] == "error"]
+
+
+class InspectProjectionTest(ApiCase):
+    """#284：立即巡检判出方向偏离以后，`/api/board` 的 `lead.health.monitor` 亮红灯（原因里有 direction_drift，
+    一层的 issue_expansion 照旧在），带出 last_inspect_at、inspect_summary、inspect_reasons、draft_nudge，
+    巡检前后都合 `board/lead.json` 的约定。"""
+
+    def test_drift_verdict_reaches_the_board_with_the_locked_fields(self):
+        fhc.add_reaction(self.hc, on="run", who=None,
+                         then=[{"screen": DRIFT_OUTPUT, "state": "finished", "exit_code": 0}])
+        board = self.start()
+        before = self.wait_monitor(board, "monitor 的巡检状态是 idle", lambda m: m.get("inspect_status") == "idle")
+        self.assertEqual(monitor_errors(before), [], f"巡检前的 monitor 不合约定：{before}")
+
+        code, payload = self.post(board, INSPECT, {"project": WS})
+        self.assertEqual(code, 200, payload)
+        self.assertIs(payload.get("started"), True, payload)
+        self.wait_monitor(board, "巡检结束", lambda m: m.get("inspect_status") == "done")
+        after = self.wait_monitor(board, "巡检判出方向偏离以后 monitor 亮红灯",
+                                  lambda m: m.get("level") == "red" and "direction_drift" in self.keys(m))
+
+        self.assertIn("issue_expansion", self.keys(after), "一层的原因被巡检结论顶掉了")
+        self.assertEqual(after.get("inspect_summary"), DRIFT_SUMMARY, after)
+        self.assertEqual(after.get("inspect_reasons"), DRIFT_FACTS, after)
+        self.assertEqual(after.get("draft_nudge"), DRIFT_NUDGE, after)
+        self.assertIsInstance(after.get("last_inspect_at"), str, after)
+        self.assertEqual(monitor_errors(after), [], f"巡检后的 monitor 不合约定：{after}")
+
+
 class GuardTest(ApiCase):
     def assert_nothing_changed(self):
         self.assertFalse((self.coord / "dispatch-paused.json").exists(), "被拒的请求写了刹车文件")

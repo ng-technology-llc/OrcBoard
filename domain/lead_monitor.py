@@ -32,6 +32,7 @@ REASON_CONSECUTIVE_FAIL = "consecutive_review_fail"
 REASON_ISSUE_EXPANSION = "issue_expansion"
 REASON_FIRST_ROUND_FAIL_RATE = "first_round_fail_rate"
 REASON_STALE_PR = "stale_pr"
+REASON_DIRECTION_DRIFT = "direction_drift"
 
 
 def parse_timestamp(value: Any) -> float | None:
@@ -445,6 +446,8 @@ def evaluate(
     wake_sent_at: Any = None,
     dispatch_paused: Mapping[str, Any] | None = None,
     ignored: Mapping[str, Any] | Iterable[str] | None = None,
+    inspect_verdict: Mapping[str, Any] | None = None,
+    extra_reasons: Sequence[Mapping[str, Any]] | None = None,
     wake_threshold_seconds: float = AUTO_WAKE_IDLE_SECONDS,
     recheck_window_seconds: float = DEFAULT_RECHECK_WINDOW_SECONDS,
     consecutive_fail_limit: int = CONSECUTIVE_FAIL_LIMIT,
@@ -562,6 +565,26 @@ def evaluate(
             "detail": {"stale_prs": prs},
             "fingerprint": stale_res["fingerprint"],
         })
+
+    if isinstance(inspect_verdict, Mapping):
+        verdict_level = str(inspect_verdict.get("level") or "").strip().lower()
+        if verdict_level in (LEVEL_AMBER, LEVEL_RED):
+            detail: dict[str, Any] = {
+                "inspect_reasons": list(inspect_verdict.get("reasons") or ()),
+            }
+            if inspect_verdict.get("last_inspect_at"):
+                detail["last_inspect_at"] = inspect_verdict["last_inspect_at"]
+            raw_reasons.append({
+                "key": REASON_DIRECTION_DRIFT,
+                "level": verdict_level,
+                "message": str(inspect_verdict.get("summary") or "异构巡检判出方向偏离"),
+                "detail": detail,
+                "fingerprint": inspect_verdict.get("fingerprint"),
+            })
+
+    for extra in extra_reasons or ():
+        if isinstance(extra, Mapping) and extra.get("key"):
+            raw_reasons.append(dict(extra))
 
     active_reasons, suppressed_reasons, reset_ignored_keys, active_ignored = reconcile_ignores(
         raw_reasons, ignored
