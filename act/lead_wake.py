@@ -37,11 +37,14 @@ LOG_READ_BYTES = 8192
 
 COORD_REL_DIRS = (Path(".claude") / "coord", Path(".scratch") / "coord")
 WATCH_LOCK_NAME = "watch.lock"
+WATCH_JSON_NAME = "watch.json"
 DISPATCH_FILE_NAME = "dispatch.json"
 RELAY_FILE_RE = re.compile(r"relay-(\d+)\.json")
 GITHUB_SLUG_RE = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 QUEUE_LINE_RE = re.compile(r"running=(\d+)[^\n]*?cores=([0-9.]+)/")
 MEM_PRESSURE_RE = domain.lead_wake.parse_memory_pressure
+_WATCH_CMD_RE = re.compile(r"(?:^|[\s/\"'])watch\.py(?=$|[\s\"'])")
+_WATCH_SEEN_KEYS = ("seen_wakes", "seen_merged", "seen_red")
 
 
 # -- public handover suppression (#248) --------------------------------------
@@ -115,7 +118,8 @@ def send_lead_wake(
     """Send an urgent lead wake immediately via outbox.send_now and record its dedup ledger entry.
 
     Raises TerminalError(..., kind="readonly") if readonly.ENABLED is set.
-    Returns None when suppressed by dedup_key unless `force=True`.
+    Returns None when suppressed by dedup_key (unless `force=True`) or when delivery
+    is not confirmed as `"delivered"`.
     """
     if getattr(readonly, "ENABLED", False):
         raise TerminalError("只读实例不发送领队唤醒", kind="readonly")
@@ -145,11 +149,13 @@ def send_lead_wake(
         poller=poller,
         reader=reader,
     )
+    if not isinstance(item, Mapping) or item.get("status") != "delivered":
+        return None
     if dedup_key:
         record_meta = dict(meta) if isinstance(meta, Mapping) else {}
         if issue is not None and "issue" not in record_meta:
             record_meta["issue"] = issue
-        if isinstance(item, Mapping) and item.get("id"):
+        if item.get("id"):
             record_meta.setdefault("outbox_id", item["id"])
         store.db.lead_wake_record(
             dedup_key,
@@ -222,6 +228,22 @@ def set_takeover_enabled(target: str, enabled: bool, *, now: float | None = None
     return store.db.lead_wake_takeover_set(target, enabled, now=now)
 
 
+def _pid_runs_watch(pid: int) -> bool:
+    """Verify via /proc/<pid>/cmdline or ps that a live PID is actually running watch.py."""
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    try:
+        raw = proc_cmdline.read_bytes()
+    except OSError:
+        raw = b""
+    if raw:
+        cmdline = raw.replace(b"\x00", b" ").decode("utf-8", errors="replace")
+        return bool(_WATCH_CMD_RE.search(cmdline))
+    code, out, _ = _default_run_cmd(["ps", "-p", str(pid), "-o", "command="])
+    if code == 0 and out:
+        return bool(_WATCH_CMD_RE.search(out))
+    return False
+
+
 def is_legacy_watch_active(
     coord_dirs: Path | str | Iterable[Path | str] | None,
     *,
@@ -231,7 +253,8 @@ def is_legacy_watch_active(
     if coord_dirs is None:
         return False
     dirs = [coord_dirs] if isinstance(coord_dirs, (Path, str)) else list(coord_dirs)
-    alive_check = pid_alive_fn or collect.relays.alive
+    use_default_probe = pid_alive_fn is None or pid_alive_fn is collect.relays.alive
+    alive_check = collect.relays.alive if use_default_probe else pid_alive_fn
     self_pid = os.getpid()
     for raw_dir in dirs:
         if not raw_dir:
@@ -247,8 +270,11 @@ def is_legacy_watch_active(
         if pid <= 0 or pid == self_pid:
             continue
         try:
-            if alive_check(pid):
-                return True
+            if not alive_check(pid):
+                continue
+            if use_default_probe and not _pid_runs_watch(pid):
+                continue
+            return True
         except Exception:
             continue
     return False
@@ -445,9 +471,71 @@ def _coord_dirs_for(checkout: Path) -> list[Path]:
 def _pick_coord_dir(checkout: Path) -> Path:
     candidates = _coord_dirs_for(checkout)
     for cdir in candidates:
-        if (cdir / WATCH_LOCK_NAME).is_file() or any(cdir.glob("relay-*.json")) or (cdir / "seat.json").is_file():
+        if (
+            (cdir / WATCH_LOCK_NAME).is_file()
+            or (cdir / WATCH_JSON_NAME).is_file()
+            or any(cdir.glob("relay-*.json"))
+            or (cdir / "seat.json").is_file()
+        ):
             return cdir
     return candidates[0]
+
+
+def _import_watch_cursor(coord_dirs: Iterable[Path | str]) -> dict[str, Any] | None:
+    """Build an initial Signal 3 cursor from legacy `watch.json` if any `seen_*` key exists."""
+    for raw_dir in coord_dirs:
+        if not raw_dir:
+            continue
+        watch_path = Path(raw_dir) / WATCH_JSON_NAME
+        if not watch_path.is_file():
+            continue
+        data = _read_json_dict(watch_path)
+        if not any(key in data for key in _WATCH_SEEN_KEYS):
+            continue
+        cursor: dict[str, Any] = {
+            key: dict(data[key]) if isinstance(data.get(key), Mapping) else {}
+            for key in _WATCH_SEEN_KEYS
+        }
+        cursor["red_epochs"] = {}
+        return cursor
+    return None
+
+
+def _build_pane_statuses(
+    snap: Mapping[str, Any] | None,
+    events: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, str]:
+    """Build `{pane_id: status}` from snapshot panes/agents overlaid with round events."""
+    statuses: dict[str, str] = {}
+    if isinstance(snap, Mapping):
+        for group_key in ("panes", "agents"):
+            for entry in snap.get(group_key) or ():
+                if not isinstance(entry, Mapping):
+                    continue
+                pane_id = str(entry.get("pane_id") or entry.get("ref") or "").strip()
+                if not pane_id:
+                    continue
+                st = str(entry.get("agent_status") or entry.get("status") or "").strip().lower()
+                if st and (st != "unknown" or pane_id not in statuses):
+                    statuses[pane_id] = st
+    for ev in events:
+        if not isinstance(ev, Mapping):
+            continue
+        ref = str(ev.get("ref") or "").strip()
+        if not ref:
+            continue
+        ev_type = str(ev.get("type") or "").strip().lower()
+        ev_status = str(ev.get("status") or "").strip().lower()
+        ev_state = str(ev.get("state") or "").strip().lower()
+        if ev_type == "blocked" or ev_status == "blocked":
+            statuses[ref] = "blocked"
+        elif ev_type in ("exit", "removed", "lost") or ev_state in ("finished", "removed"):
+            statuses[ref] = ev_state or ev_type
+        elif ev_status:
+            statuses[ref] = ev_status
+        elif ev_type == "error":
+            statuses[ref] = "error"
+    return statuses
 
 
 def _normalize_event(ev: Any) -> dict[str, Any]:
@@ -671,6 +759,7 @@ class LeadWakeRunner(threading.Thread):
         send_ntfy_fn=None,
         send_push_fn=None,
         pid_alive_fn=None,
+        lead_status_fn=None,
         run_cmd_fn=None,
         load_reader=None,
         load_alert_enabled_fn=None,
@@ -698,6 +787,7 @@ class LeadWakeRunner(threading.Thread):
         self._send_ntfy_fn = send_ntfy_fn or owner_nudge.send_urgent_ntfy
         self._send_push_fn = send_push_fn or web_push_runner.send_urgent_push
         self._pid_alive_fn = pid_alive_fn or collect.relays.alive
+        self._lead_status_fn = lead_status_fn
         self._run_cmd_fn = run_cmd_fn or _default_run_cmd
         self._load_reader = load_reader
         self._load_alert_enabled_fn = load_alert_enabled_fn or (
@@ -730,6 +820,7 @@ class LeadWakeRunner(threading.Thread):
         self._checked_startup_outage = False
         self._pending_outage_gap: float | None = None
         self._last_scan_at: float | None = None
+        self._pane_statuses: dict[str, str] | None = None
         self._scan_lock = threading.Lock()
 
     def start(self) -> None:
@@ -805,6 +896,7 @@ class LeadWakeRunner(threading.Thread):
             self._reconnect_needed = False
 
             snap, snap_ok = self._read_snapshot()
+            self._pane_statuses = _build_pane_statuses(snap if snap_ok else None, pending_events)
             if not self._checked_startup_outage:
                 prev_hb = store.db.lead_wake_heartbeat_get()
                 is_outage, gap_val = domain.lead_wake.evaluate_outage_gap(prev_hb, ts)
@@ -1192,6 +1284,19 @@ class LeadWakeRunner(threading.Thread):
                 matched.append(dict(ev))
         return matched
 
+    def _pane_status(self, pane_id: str) -> str:
+        if callable(self._lead_status_fn):
+            try:
+                return str(self._lead_status_fn(pane_id) or "").strip().lower()
+            except Exception:
+                return ""
+        if self._pane_statuses is not None:
+            return self._pane_statuses.get(pane_id, "")
+        snap, snap_ok = self._read_snapshot()
+        if not snap_ok:
+            return ""
+        return _build_pane_statuses(snap).get(pane_id, "")
+
     def _deliver_wake_status(
         self,
         *,
@@ -1207,13 +1312,19 @@ class LeadWakeRunner(threading.Thread):
         if project_key and is_handover_suppressed(project_key, now=now):
             LOG.info("lead-wake: %s 正在交接中，跳过 %s 唤醒投递", project_key, kind)
             return "failed"
-        if not lead_pane:
+        target_pane = str(lead_pane or "").strip()
+        if not target_pane:
             LOG.info("lead-wake: %s 没有在线领队窗格，暂缓发送 %s", project_key, kind)
             return "failed"
+        if self._pane_status(target_pane) == "blocked":
+            LOG.info("lead-wake: %s 领队窗格 %s 处于 blocked，暂缓发送 %s", project_key, target_pane, kind)
+            return "failed"
+        if dedup_key and was_woken(dedup_key):
+            return "deduped"
         try:
             sent = send_lead_wake(
                 project_key,
-                lead_pane,
+                target_pane,
                 text,
                 dedup_key=dedup_key,
                 kind=kind,
@@ -1223,7 +1334,7 @@ class LeadWakeRunner(threading.Thread):
                 now=now,
                 send_now_fn=self._send_now_fn,
             )
-            return "sent" if sent is not None else "deduped"
+            return "sent" if sent is not None else "failed"
         except TerminalError as exc:
             LOG.warning("lead-wake: 给 %s 发唤醒失败（%s）", project_key, exc.kind)
             return "failed"
@@ -1461,6 +1572,12 @@ class LeadWakeRunner(threading.Thread):
         s3_key = f"s3:{project_key}"
         s3_batch_key = f"s3_batch:{project_key}"
         s3_cursor = store.db.lead_wake_state_get(s3_key)
+        if s3_cursor is None:
+            search_dirs = [
+                coord_dir,
+                *(d for d in coord_dirs if os.path.realpath(d) != os.path.realpath(coord_dir)),
+            ]
+            s3_cursor = _import_watch_cursor(search_dirs)
         s3_events, next_s3_cursor = domain.lead_wake.evaluate_relay_and_red_events(
             relay_states,
             project_key=project_key,
