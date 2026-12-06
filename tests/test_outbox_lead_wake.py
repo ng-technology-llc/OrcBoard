@@ -217,6 +217,84 @@ class TestOutboxLeadWake(unittest.TestCase):
         self.assertEqual(sent[1][0], "w1:p1")
         self.assertIsNone(outbox.held_view("demo", now=5002.0))
 
+    def test_send_lead_wake_records_only_a_confirmed_delivery(self):
+        cases = (
+            ("verifying", {"status": "verifying"}),
+            ("uncertain", {"status": "uncertain"}),
+            ("held_for_idle", {"status": "held_for_idle"}),
+            ("no status", {}),
+            ("not a mapping", None),
+        )
+        for label, extra in cases:
+            with self.subTest(send_now=label):
+                dkey = f"s1:demo:w2:{label}"
+
+                def fake_send(raw, *, _extra=extra, _label=label, **_kw):
+                    return None if _extra is None else {"id": f"lw-{_label}", **_extra, **raw}
+
+                item = lead_wake_act.send_lead_wake(
+                    "demo",
+                    "w1:p1",
+                    "工人 orc-x1 blocked",
+                    dedup_key=dkey,
+                    kind="worker_alert",
+                    now=1100.0,
+                    send_now_fn=fake_send,
+                )
+                self.assertIsNone(item)
+                self.assertIsNone(lead_wake_act.get_wake_record(dkey))
+                self.assertFalse(lead_wake_act.was_woken(dkey))
+
+        # A confirmed delivery returns the item and records it with its outbox id.
+        item = lead_wake_act.send_lead_wake(
+            "demo",
+            "w1:p1",
+            "工人 orc-x1 blocked",
+            dedup_key="s1:demo:w2:ok",
+            kind="worker_alert",
+            now=1110.0,
+            send_now_fn=lambda raw, **_kw: {"id": "lw-ok", "status": "delivered", **raw},
+        )
+        self.assertEqual(item["status"], "delivered")
+        self.assertEqual(lead_wake_act.get_wake_record("s1:demo:w2:ok")["meta"]["outbox_id"], "lw-ok")
+
+    def test_blocked_terminal_send_through_real_outbox_stays_unrecorded_and_retries(self):
+        # hc refuses to type into a blocked terminal with a non-typed-nothing error, so the outbox item is
+        # not delivered (verifying/uncertain): the wake must not count as sent nor be deduplicated later.
+        runner = lead_wake_act.LeadWakeRunner(
+            use_events=False,
+            snapshot_fn=lambda: {
+                "agents": [{"pane_id": "w1:p1", "name": "lead-demo", "agent_status": "idle"}],
+                "panes": [],
+                "workspaces": [],
+            },
+        )
+        dkey = "s1:demo:w2:3"
+        wake = {
+            "project_key": "demo",
+            "lead_pane": "w1:p1",
+            "text": "工人 orc-x3 blocked",
+            "dedup_key": dkey,
+            "kind": "worker_alert",
+        }
+        blocked = TerminalError("终端处于阻塞状态", kind="error")
+        with mock.patch("orc.base.terminal.send", side_effect=blocked):
+            direct = lead_wake_act.send_lead_wake(
+                "demo", "w1:p1", "工人 orc-x3 blocked", dedup_key=dkey, kind="worker_alert", now=6000.0
+            )
+            self.assertIsNone(direct)
+            self.assertFalse(lead_wake_act.was_woken(dkey))
+            self.assertEqual(runner._deliver_wake_status(**wake, now=6010.0), "failed")
+        self.assertFalse(lead_wake_act.was_woken(dkey))
+
+        typed = []
+        with mock.patch("orc.base.terminal.send", side_effect=lambda pane, text: typed.append((pane, text))):
+            self.assertEqual(runner._deliver_wake_status(**wake, now=6020.0), "sent")
+            self.assertEqual(runner._deliver_wake_status(**wake, now=6030.0), "deduped")
+        self.assertEqual(len(typed), 1, typed)
+        self.assertEqual(typed[0][0], "w1:p1")
+        self.assertTrue(lead_wake_act.was_woken(dkey))
+
 
 if __name__ == "__main__":
     unittest.main()
