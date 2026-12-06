@@ -245,10 +245,18 @@ def run_ci() -> int:
         raise SweepError("privacy_sweep: 找不到隐私扫描程序")
 
     revs = resolve_commit_revs(repo_root)
+    event = os.environ.get("EVENT", "")
+    ref = os.environ.get("REF", "").strip()
+    commits_args = ["--rules-only"]
+    if event in ("pull_request", "push") and ref:
+        if ref.startswith("-") or any(ch.isspace() for ch in ref):
+            raise SweepError("privacy_sweep: 参数不对")
+        commits_args.extend(["--ref", ref])
+    commits_args.extend(revs)
     commits_code, commits_out = run_scanner(
         repo_root,
         "commits",
-        ["--rules-only", *revs],
+        commits_args,
         "privacy_sweep: 扫提交没有跑成",
     )
     tree_code, tree_out = run_scanner(

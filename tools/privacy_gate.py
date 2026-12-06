@@ -2,20 +2,20 @@
 """提交和推送时的隐私闸（#2756、#2760、#2）：调 `skills/lead/scripts/privacy_scan.py`，按下面两个模式决定拦不拦。
 
 用法（在检出根下跑）：
-  python3 -I tools/privacy_gate.py                         扫受版本控制的文件内容（提交前钩子）
+  python3 -I tools/privacy_gate.py                         扫暂存区里受版本控制的文件内容（提交前钩子）
   python3 -I tools/privacy_gate.py message <说明文件>      查提交说明、分支名、作者和提交人邮箱（提交说明钩子）
   python3 -I tools/privacy_gate.py commits <范围> [--dest <去处>]
                                                            查一段提交：说明、引用名、邮箱、新增的行
   python3 -I tools/privacy_gate.py push <推送地址>         查将要推送的提交（推送钩子），标准输入是 git 给的引用行
 
 - `CONTENT_MODE`：文件内容和提交新增的行。`report` 只打印各类条数、退出 0；`block` 有命中退出 1。
-- `TEXT_MODE`：提交说明、分支名、标签名和附注标签说明。`block` 有命中退出 1。
+- `TEXT_MODE`：提交说明、分支名、标签名、附注标签说明和打标签人姓名。`block` 有命中退出 1。
 - 邮箱：作者、提交人和打标签人的邮箱只有 `users.noreply.github.com` 域名或 `noreply@github.com` 才放行。查一段提交时，去处
   （推送地址或 `GITHUB_REPOSITORY` 那种「组织/仓库」）归一化后整段是旧仓库（sha256 等于 `LEGACY_REPO_SHA256`）才不查邮箱；不看 `origin`。
 - 推送：只有认得出是本地的去处（`file://` 地址，以及以 `/`、`./`、`../`、`~` 开头或第一个冒号前已出现 `/` 的路径）不扫；
   其余带主机的网络地址照旧扫；带传输前缀（`名字::…`）、认不出的写法以及剥开标签后不是提交的引用拒推，退出 2。
   旧检出（有 `LEGACY_ROOT` 这个提交，或任何一个远端是旧仓库）只能推旧仓库，先于一切扫描，`privacy.rulesOnly` 打开也一样。
-  扫的是 `git ls-remote` 读到的目的地里没有的提交，读不到就拒推；附注标签（含标签套标签）逐层查说明和打标签人邮箱；删除引用不扫。
+  扫的是 `git ls-remote` 读到的目的地里没有的提交，读不到就拒推；附注标签（含标签套标签）逐层查说明、打标签人姓名和打标签人邮箱；删除引用不扫。
 - 名单缺失或不对退出 2，放置步骤见 docs/testing.md。`git config privacy.rulesOnly true` 时只跑通用规则并打印注记。
 - 任何输出都不带命中的值和邮箱。
 """
@@ -49,6 +49,7 @@ SCP_RE = re.compile(
     r"(?:\[(?P<bhost>[^/\[\]\s]+)\]|(?P<host>[^/:@\[\]\s]+))"
     r":(?P<path>.+)\Z"
 )
+REF_PREFIX_RE = re.compile(r"^refs/(?:heads/|tags/|remotes/[^/]+/)")
 
 
 class Gate:
@@ -126,6 +127,11 @@ def branch_name(gate: Gate) -> str:
     return gate.git("symbolic-ref", "-q", "HEAD").stdout.strip()
 
 
+def strip_ref_prefix(ref: str) -> str:
+    """剥去 Git 标准引用层级前缀，保留供扫描的分支或标签本体。"""
+    return REF_PREFIX_RE.sub("", ref)
+
+
 def message_text(path: Path) -> str:
     """剪刀线以下的部分不算说明，其余每一行（含井号等注释符开头的行）都扫。"""
     raw = path.read_text(encoding="utf-8", errors="replace")
@@ -137,7 +143,7 @@ def check_message(gate: Gate, path: Path) -> None:
     gate.core("text", stdin=message_text(path), mode=TEXT_MODE, title="提交说明")
     branch = branch_name(gate)
     if branch:
-        gate.core("text", stdin=branch + "\n", mode=TEXT_MODE, title="分支名")
+        gate.core("text", stdin=strip_ref_prefix(branch) + "\n", mode=TEXT_MODE, title="分支名")
     for var, who in (("GIT_AUTHOR_IDENT", "作者"), ("GIT_COMMITTER_IDENT", "提交人")):
         email = ident_email(gate, var)
         if email is None:
@@ -317,6 +323,25 @@ def inspect_pushed_refs(gate: Gate, shas: list[str]) -> list[tuple[str, str | No
     return tags
 
 
+def inspect_tagger_names(gate: Gate, tag_shas: list[str]) -> list[tuple[str, str]] | None:
+    """单独采集各层附注标签的打标签人姓名（`tagger ` 行中 `<...>` 之前的部分），不改变 inspect_pushed_refs 3 元组。"""
+    names: list[tuple[str, str]] = []
+    for tag_sha in tag_shas:
+        raw = gate.git("--no-replace-objects", "cat-file", "tag", "--", tag_sha)
+        if raw.returncode != 0:
+            return None
+        header, _, _body = raw.stdout.partition("\n\n")
+        tagger_name = ""
+        for hdr_line in header.splitlines():
+            if hdr_line.startswith("tagger "):
+                rest = hdr_line[len("tagger "):]
+                match = re.search(r"<([^<>]*)>", rest)
+                tagger_name = rest[:match.start()].strip() if match else rest.strip()
+                break
+        names.append((tag_sha, tagger_name))
+    return names
+
+
 def check_push(gate: Gate, dest: str, rows: list[str]) -> None:
     gate.refusal = "推不了"
     legacy_dest = is_legacy(dest)
@@ -357,6 +382,16 @@ def check_push(gate: Gate, dest: str, rows: list[str]) -> None:
         if gate.code >= 2:
             break
         gate.core("text", stdin=tag_msg, mode=TEXT_MODE, title=f"标签 {tag_sha[:12]} 的说明")
+    if tags and gate.code < 2:
+        tagger_names = inspect_tagger_names(gate, [tag_sha for tag_sha, _email, _msg in tags])
+        if tagger_names is None:
+            gate.refuse("读不到标签的打标签人姓名（git cat-file 失败），推不了", 2)
+            return
+        for tag_sha, tagger_name in tagger_names:
+            if gate.code >= 2:
+                break
+            if tagger_name:
+                gate.core("text", stdin=tagger_name + "\n", mode=TEXT_MODE, title=f"标签 {tag_sha[:12]} 的打标签人姓名")
     if pending and gate.code < 2:
         gate.core("commits", "--parts", "lines", "--pre-push", *exclude, stdin=feed, mode=CONTENT_MODE, title="将要推送的提交新增的行")
     if legacy_dest or gate.code >= 2:
@@ -397,7 +432,7 @@ def main(argv: list[str]) -> int:
             return 2
     gate = Gate(Path(top.stdout.strip()))
     if not argv:
-        gate.core("tree", mode=CONTENT_MODE, title="受版本控制的文件")
+        gate.core("tree", "--staged", mode=CONTENT_MODE, title="受版本控制的文件")
     elif argv[0] == "message" and len(argv) == 2:
         check_message(gate, Path(argv[1]))
     elif argv[0] == "commits" and len(argv) == 2:

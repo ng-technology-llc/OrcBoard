@@ -38,6 +38,9 @@
   （下有 `comments`）。认变量、别名、片段、`... on 类型`、`@include`、`@skip`。
   和 GitHub 一样：每个连接必须带 `first`（不超过 100），一次查询的节点总数不超过 500,000，变量类型不对、字段不存在
   都报错。只认 `first`、`after` 往后翻，不认 `last`、`before`。带 `--paginate` 时照 gh 的做法，只跟第一个 `pageInfo`。
+  另照 GitHub 2025-09 起的资源限额（大的 `first` 叠着几层连接、一次取太多对象时报错）：一次查询实际取回的节点
+  （各连接这一页 `nodes` 的条数之和）超过 RESOURCE_LIMIT 时，整次报 `Resource limits for this query exceeded.`，
+  gh 退出 1。GitHub 没公布这个数，替身按样例的规模缩小；它数的是这一页真取回来的，不是 `first` 乘出来的上限。
 - `gh repo view --json <字段>`：nameWithOwner、name、owner、url、visibility、isPrivate、hasDiscussionsEnabled、
   defaultBranchRef、id。
 """
@@ -384,6 +387,9 @@ class GqlError(Exception):
 ABSENT = object()
 NO_DEFAULT = object()
 NODE_LIMIT = 500000
+# 一次查询实际取回的节点上限（见文件开头）。全部正常的样例和 PagingTest 的样例每页都远低于它。
+RESOURCE_LIMIT = 400
+RESOURCE_LIMIT_MESSAGE = "Resource limits for this query exceeded."
 # `... on 类型` 写的是接口或联合时，哪些类型算数。
 ABSTRACT_TYPES = {
     "Comment": {"Issue", "PullRequest", "IssueComment", "PullRequestReview", "PullRequestReviewComment", "CommitComment"},
@@ -658,6 +664,7 @@ class Gql:
         self.fake, self.operation, self.fragments = fake, operation, fragments
         self.declared = {item["name"] for item in operation["variables"]}
         self.variables = {}
+        self.fetched = 0  # 这一次查询实际取回的节点：各连接这一页 nodes 的条数之和
         values = {}
         for item in operation["variables"]:
             name, kind = item["name"], item["type"]
@@ -679,7 +686,10 @@ class Gql:
         if total > NODE_LIMIT:
             raise GqlError(f"This query requests up to {total:,} possible nodes which exceeds the maximum limit of "
                            f"{NODE_LIMIT:,}.", "MAX_NODE_LIMIT_EXCEEDED")
-        return self.select(self.operation["selections"], "Query", {})
+        data = self.select(self.operation["selections"], "Query", {})
+        if self.fetched > RESOURCE_LIMIT:
+            raise GqlError(RESOURCE_LIMIT_MESSAGE)
+        return data
 
     def const(self, value):
         kind, payload = value
@@ -851,6 +861,7 @@ class Gql:
                 raise Reply(1, '{"message":"Bad Gateway"}', "gh: HTTP 502\n")
             start = index_of(after) + 1
         page = rows[start:start + first]
+        self.fetched += len(page)
         end = start + len(page)
         info = {"__typename": "PageInfo", "hasNextPage": end < len(rows), "hasPreviousPage": start > 0,
                 "startCursor": cursor_of(start) if page else None, "endCursor": cursor_of(end - 1) if page else None}
@@ -1284,6 +1295,8 @@ class FakeGh:
         documents = []
 
         def refuse(problem):
+            if problem.message == RESOURCE_LIMIT_MESSAGE:
+                self.record["limited"] = True
             error = {"message": problem.message}
             if problem.kind:
                 error["type"] = problem.kind
@@ -1304,10 +1317,15 @@ class FakeGh:
         if operation["type"] != "query":
             refuse(GqlError("gh 替身只读，不执行 " + operation["type"], "FORBIDDEN"))
         while True:
+            executor = None
             try:
-                data = Gql(self, operation, fragments, variables).run()
+                executor = Gql(self, operation, fragments, variables)
+                data = executor.run()
             except GqlError as problem:
+                if executor is not None:
+                    self.record.setdefault("fetched", []).append(executor.fetched)
                 refuse(problem)
+            self.record.setdefault("fetched", []).append(executor.fetched)
             documents.append({"data": data})
             cursor = first_end_cursor(data)[0] if "paginate" in flags["on"] else None
             if cursor is None:
@@ -2064,6 +2082,145 @@ class PagingTest(AuditCase):
         self.assertProblem(run)
         self.assertIn(OUTSIDER, run.text, f"最早那个提交的作者不在期望文件里，要报出来\n{run.describe()}")
 
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 资源限额（#286）：工单、合并请求、评审、提交上的评论多起来以后，一页不能再取那么宽
+# ══════════════════════════════════════════════════════════════════════
+#
+# 替身一次查询实际取回的节点超过 RESOURCE_LIMIT（400）就报 `Resource limits for this query exceeded.`。
+# 下面的样例按「每一条带多少节点」算好：现在的页宽（工单 100、合并请求 50、提交上的评论 100、单个合并请求的
+# 评审 50）一页超过 400，单子给的页宽（工单 25、合并请求 10 到 20、其余同步压低）一页在 400 以内。
+
+
+def busy_issue(number, comment_count):
+    """一张常见的工单：正文改过一次（2 版）、标题改过一次、comment_count 条评论各改过一次（各 2 版）。
+    取回的节点：工单 1 + 正文历史 2 + 改名 1 + 评论 comment_count + 评论历史 2×comment_count。"""
+    who, other = (ALICE, BOB) if number % 2 else (BOB, ALICE)
+    comments = [comment(other if index % 2 else who,
+                        [f"第 {number} 批的第 {index} 条跟进：先看导出日志，再定要不要重跑。",
+                         f"第 {number} 批的第 {index} 条跟进：导出日志看过了，不用重跑，下一版一起改。"])
+                for index in range(1, comment_count + 1)]
+    return issue(number, f"导出任务第 {number} 批的跟进", who,
+                 [f"第 {number} 批导出有三张表没有生成，先记下来。", f"第 {number} 批导出有三张表没有生成，已经补跑。"],
+                 comments=comments, timeline=[renamed(who, f"导出第 {number} 批", f"导出任务第 {number} 批的跟进")])
+
+
+def busy_pull(number, comment_count, review_count, inline_count):
+    """一个常见的合并请求：正文改过一次、标题改过一次、comment_count 条评论、review_count 次评审，每次评审带
+    inline_count 条代码行评论；评论、评审、代码行评论都各改过一次（各 2 版）。
+    取回的节点：1 + 2 + 1 + 3×comment_count + review_count×(3 + 3×inline_count)。"""
+    who, other = (BOB, ALICE) if number % 2 else (ALICE, BOB)
+    comments = [comment(other, [f"第 {number} 号改动的第 {index} 条意见：说明里少了回退办法。",
+                                f"第 {number} 号改动的第 {index} 条意见：说明里少了回退办法，补上就行。"])
+                for index in range(1, comment_count + 1)]
+    reviews = [review(other, [f"第 {number} 号改动第 {index} 轮看过，整体可以。",
+                              f"第 {number} 号改动第 {index} 轮看过，整体可以，两处小问题见行内。"],
+                      comments=[review_comment(other, [f"第 {index} 轮第 {line} 处：这里的上限提成常量。",
+                                                       f"第 {index} 轮第 {line} 处：这里的上限提成常量，和设置页共用。"])
+                                for line in range(1, inline_count + 1)])
+               for index in range(1, review_count + 1)]
+    return pull(number, f"导出任务第 {number} 号改动", who,
+                [f"第 {number} 号改动：补跑漏掉的三张表。", f"第 {number} 号改动：补跑漏掉的三张表，并加上重试。"],
+                comments=comments, reviews=reviews,
+                timeline=[renamed(who, f"第 {number} 号改动（草稿）", f"导出任务第 {number} 号改动")])
+
+
+def clean_now(node, text):
+    """把一条内容的最初那一版换成 text（通常带词），现在这一版照旧干净：命中只在第 1 版。"""
+    return set_versions(node, [text, node["body"]])
+
+
+class ResourceLimitTest(AuditCase):
+    """要做的事「修 tools/public_audit.py」、验收第 3 条：四个查询压低页宽后，涨到这个规模也一页不超限；
+    单页仍超限时自动降页宽或拆开查，照样查全。翻页照旧用 `$endCursor`（替身里 --paginate 不带它会直接失败）。"""
+
+    def assertNeverLimited(self, run):
+        """这一次巡查里没有哪一次查询因为一页取回太多被 GitHub（替身）拒掉。"""
+        limited = [f"gh {shlex.join(call['argv'])[:160]}… 取回 {call.get('fetched')}"
+                   for call in run.calls if call.get("limited")]
+        self.assertEqual(limited, [], f"页宽没压下来：这些查询一页取回的超过了资源上限\n{run.describe()}")
+
+    def assertFound(self, run, world, *nodes):
+        """查全了：有问题、退出 1，带词的每一条都点到了，输出不带原文。"""
+        self.assertProblem(run)
+        for node in nodes:
+            self.assertLocated(run, node)
+        self.assertNoLeak(run, world)
+
+    def test_issues_grown_to_120_are_read_in_pages_under_the_limit(self):
+        """120 张工单，每张 10 个节点：一页 100 张是 1,000 个，超限；一页 25 张是 250 个。
+        最早那张的正文第 1 版、最新那张的第 2 条评论第 1 版带词，两头都要查到。"""
+        world = base_world()
+        world["issues"] = [busy_issue(number, 2) for number in range(101, 221)]
+        first, last = world["issues"][0], world["issues"][-1]
+        clean_now(first, dirty())
+        clean_now(last["comments"][1], dirty(TERM_ACCOUNT))
+        run = self.audit(world)
+        self.assertNeverLimited(run)
+        self.assertFound(run, world, first, last["comments"][1])
+
+    def test_pull_requests_grown_to_45_are_read_in_pages_under_the_limit(self):
+        """45 个合并请求，每个 13 个节点：一页 50 个是 585 个，超限；一页 20 个是 260 个。"""
+        world = base_world()
+        world["pullRequests"] = [busy_pull(number, 1, 1, 1) for number in range(301, 346)]
+        first, last = world["pullRequests"][0], world["pullRequests"][-1]
+        clean_now(first["reviews"][0], dirty())
+        clean_now(last["reviews"][0]["comments"][0], dirty(TERM_MACHINE))
+        run = self.audit(world)
+        self.assertNeverLimited(run)
+        self.assertFound(run, world, first["reviews"][0], last["reviews"][0]["comments"][0])
+
+    def test_commit_comments_grown_to_130_are_read_in_pages_under_the_limit(self):
+        """130 条提交上的评论，每条改过三次（4 版）、5 个节点：一页 100 条是 500 个，超限；一页 25 条是 125 个。"""
+        def versions(index):
+            return [f"第 {index} 条：这个提交之后导出顺序变了。", f"第 {index} 条：这个提交之后导出顺序变了，发版说明要提。",
+                    f"第 {index} 条：导出顺序的变化已经写进发版说明。", f"第 {index} 条：发版说明已更新，这一条可以关了。"]
+
+        world = base_world()
+        shas = [row["sha"] for row in branch_of(world, "dev")["commits"]]
+        world["commitComments"] = [commit_comment(shas[index % len(shas)], ALICE if index % 2 else BOB, versions(index))
+                                   for index in range(1, 131)]
+        first, last = world["commitComments"][0], world["commitComments"][-1]
+        set_versions(first, [dirty()] + versions(1)[1:])
+        set_versions(last, [dirty(TERM_ACCOUNT)] + versions(130)[1:])
+        run = self.audit(world)
+        self.assertNeverLimited(run)
+        self.assertFound(run, world, first, last)
+
+    def test_reviews_of_one_pull_request_grown_to_80_are_read_in_pages_under_the_limit(self):
+        """一个合并请求有 80 次评审，每次带 2 条代码行评论、都改过一次，每次评审 9 个节点。合并请求那一页只带前 20 次，
+        其余 60 次另查：一页 50 次是 450 个，超限；一页 25 次是 225 个。另查的第一页和最后一页各有一处带词。"""
+        world = base_world()
+        heavy = busy_pull(401, 0, 80, 2)
+        world["pullRequests"] = world["pullRequests"] + [heavy]
+        early, late = heavy["reviews"][30], heavy["reviews"][79]
+        clean_now(early, dirty())
+        clean_now(late["comments"][1], dirty(TERM_ACCOUNT))
+        run = self.audit(world)
+        self.assertNeverLimited(run)
+        self.assertFound(run, world, early, late["comments"][1])
+
+    def test_a_page_still_over_the_limit_is_fetched_narrower(self):
+        """评论特别多的时候，压低以后的页宽一页也可能超限：要自动降页宽或拆开查，查全以后照常报，不能退出 2。
+        工单：40 张，每张 16 条评论、52 个节点，一页 10 张就是 520 个。
+        合并请求：20 个，每个 3 条评论、3 次评审各带 3 条代码行评论、49 个节点，一页 10 个就是 490 个。"""
+        cases = (
+            ("工单", "issues", [busy_issue(number, 16) for number in range(501, 541)]),
+            ("合并请求", "pullRequests", [busy_pull(number, 3, 3, 3) for number in range(601, 621)]),
+        )
+        for label, key, rows in cases:
+            with self.subTest(label):
+                world = base_world()
+                world[key] = rows
+                first, last = rows[0], rows[-1]
+                if key == "issues":
+                    targets = (clean_now(first, dirty()), clean_now(last["comments"][-1], dirty(TERM_ACCOUNT)))
+                else:
+                    targets = (clean_now(first["comments"][0], dirty()),
+                               clean_now(last["reviews"][-1]["comments"][-1], dirty(TERM_ACCOUNT)))
+                run = self.audit(world)
+                self.assertFound(run, world, *targets)
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--fake-gh"]:
