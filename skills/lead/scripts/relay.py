@@ -4813,6 +4813,7 @@ class Relay:
             risk,
             "--prompt",
             prompt,
+            "--in-flight",
         ]
         if getattr(self, "coord_dir", None) is not None:
             cmd.extend(["--coord-dir", str(self.coord_dir)])
@@ -5037,6 +5038,7 @@ class Relay:
             risk,
             "--prompt",
             prompt,
+            "--in-flight",
         ]
         if tab_suffix:
             cmd.extend(["--tag", tab_suffix])
@@ -5270,6 +5272,11 @@ class Relay:
                 "worker-error",
                 f"issue={self.issue} role={dispatch_role} agent={worker_name} line={error_line[:200]}",
             )
+
+        pr_num = self.state.get("pr")
+        if dispatch_role == "merge-main" and pr_num:
+            while self.wait_if_merge_paused(pr_num):
+                pass
 
         info = self.dispatch_worker_new_tab(
             dispatch_role,
@@ -11101,6 +11108,8 @@ class Relay:
                     if isinstance(self.state.get("workers"), dict):
                         self.state["workers"].pop("merge-main", None)
 
+                if self.wait_if_merge_paused(pr):
+                    continue
                 brief_path = self.get_brief_path("merge-main")
                 prompt = (
                     f"Read and follow {brief_path} exactly. "

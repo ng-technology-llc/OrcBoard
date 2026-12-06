@@ -1359,6 +1359,35 @@
                   "type": "string",
                   "format": "date-time",
                   "description": "本次监控计算时刻（UTC ISO8601 Z）"
+                },
+                "last_inspect_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "最近一次异构巡检完成时刻（UTC ISO8601 Z），未完成过巡检时为 null"
+                },
+                "inspect_summary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "最近一次异构巡检的一句话结论，未完成或无结论时为 null"
+                },
+                "inspect_reasons": {
+                  "type": "array",
+                  "description": "最近一次异构巡检的事实依据列表，默认空数组",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "draft_nudge": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "最近一次异构巡检产出的已脱敏纠偏草稿，无草稿时为 null"
                 }
               },
               "required": [
