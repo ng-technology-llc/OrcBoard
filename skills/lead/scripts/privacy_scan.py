@@ -2,9 +2,9 @@
 """隐私扫描与批量替换（issue #2751）。提交前、推送前、合入前、发评论前、公开前都调这一处。
 
 子命令：
-  tree [路径…]      扫受版本控制的文件和文件名（读工作树里的内容）；有命中退出 1（仍接受 `--strict`，带不带一样）
+  tree [--staged] [路径…]  扫受版本控制的文件和文件名（默认读工作树，`--staged` 读暂存区）；有命中退出 1（仍接受 `--strict`，带不带一样）
   text              扫标准输入
-  commits [修订…]   扫一段提交：说明、作者和提交人邮箱、引用名、每个提交新增的行（含后来又删掉的）
+  commits [--ref 引用…] [修订…]   扫一段提交：说明、作者和提交人邮箱、引用名、每个提交新增的行（含后来又删掉的）
   rewrite --map F   按对照表 {"旧词": "新词"} 整词替换，可重复跑；只有这个子命令写文件
   names --fingerprint  只打印名单各类的条数和整份名单的 sha256
 
@@ -56,6 +56,23 @@ MASK = "***"
 # 钩子里 git 会带上这些变量，留着会盖过 --repo-dir（与 tools/check-fast.sh 同一组）。
 GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR",
                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+REF_PREFIX_RE = re.compile(r"^refs/(?:heads/|tags/|remotes/[^/]+/)")
+SHA_REV_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?:[~^].*|@\{.*\})?$")
+HEAD_REV_RE = re.compile(r"^(?:HEAD|@)(?:[~^].*|@\{.*\})?$")
+BINARY_MAGIC_PREFIXES = (
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff",
+    b"%PDF-",
+    b"PK\x03\x04",
+    b"PK\x05\x06",
+    b"PK\x07\x08",
+    b"\x7fELF",
+    b"GIF87a",
+    b"GIF89a",
+    b"\x1f\x8b",
+    b"BZh",
+    b"\xfd7zXZ\x00",
+)
 
 
 class Refuse(Exception):
@@ -476,8 +493,167 @@ def tracked(repo: Path, paths: list[str]) -> Iterator[tuple[str, str]]:
                 yield meta[:6].decode("ascii"), os.fsdecode(name)
 
 
+def staged_git_env(repo: Path, root: Path) -> dict[str, str]:
+    """保留属于当前检出的 GIT_INDEX_FILE（如 git commit -a / <路径> 生成的临时索引），同时丢掉别的仓库的钩子变量。"""
+    env = git_env()
+    index_file = os.environ.get("GIT_INDEX_FILE")
+    if not index_file:
+        return env
+    raw_git_dir = os.fsdecode(git(repo, "rev-parse", "--git-dir", problem="--repo-dir 不是 git 检出").removesuffix(b"\n"))
+    git_dir_path = Path(raw_git_dir)
+    repo_git_dir = (git_dir_path if git_dir_path.is_absolute() else repo / git_dir_path).resolve()
+    env_git_dir = os.environ.get("GIT_DIR")
+    if env_git_dir:
+        same_repo = Path(os.path.abspath(env_git_dir)).resolve() == repo_git_dir
+    else:
+        abs_index = Path(os.path.abspath(index_file)).resolve()
+        if repo_git_dir in abs_index.parents:
+            same_repo = True
+        else:
+            probe = subprocess.run(git_argv(Path("."), "rev-parse", "--show-toplevel"), capture_output=True, env=env)
+            same_repo = (
+                probe.returncode == 0
+                and Path(os.fsdecode(probe.stdout.removesuffix(b"\n"))).resolve() == root.resolve()
+            )
+    if same_repo:
+        env["GIT_INDEX_FILE"] = os.path.abspath(index_file)
+        for key in ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+    return env
+
+
+def staged_entries(repo: Path, root: Path, paths: list[str]) -> list[tuple[str, str, str]]:
+    """暂存区受控条目的（模式，对象号，相对检出根的路径）；合并冲突时同一个文件只给一次。"""
+    cmd = ["ls-files", "-z", "-s", "--full-name"]
+    if paths:
+        cmd.append("--error-unmatch")
+    cmd.extend(["--", *(paths or [":/"])])
+    res = subprocess.run(git_argv(repo, *cmd), input=b"", capture_output=True, env=staged_git_env(repo, root))
+    if res.returncode != 0:
+        raise Refuse("给的路径里有一个没有对上任何受版本控制的文件")
+    entries: list[tuple[str, str, str]] = []
+    seen: set[bytes] = set()
+    for record in res.stdout.split(b"\0"):
+        if not record:
+            continue
+        meta, _, raw_name = record.partition(b"\t")
+        if raw_name in seen:
+            continue
+        seen.add(raw_name)
+        fields = meta.decode("ascii").split()
+        if len(fields) < 2:
+            raise Refuse("暂存区索引格式不对")
+        entries.append((fields[0][:6], fields[1], os.fsdecode(raw_name)))
+    return entries
+
+
+def read_staged_blobs(repo: Path, root: Path, oids: Iterable[str]) -> dict[str, bytes]:
+    """用一次 `git cat-file --batch` 批量读取暂存区对象内容。"""
+    unique_oids = list(dict.fromkeys(oids))
+    if not unique_oids:
+        return {}
+    feed = "".join(f"{oid}\n" for oid in unique_oids).encode("ascii")
+    res = subprocess.run(git_argv(repo, "cat-file", "--batch"), input=feed, capture_output=True,
+                         env=staged_git_env(repo, root))
+    if res.returncode != 0:
+        raise Refuse("暂存区对象读不了")
+    out = res.stdout
+    pos = 0
+    blobs: dict[str, bytes] = {}
+    for oid in unique_oids:
+        nl = out.find(b"\n", pos)
+        if nl < 0:
+            raise Refuse("暂存区对象读不了")
+        header = out[pos:nl].decode("ascii", "replace").split()
+        pos = nl + 1
+        if len(header) != 3 or header[0] != oid or header[1] != "blob" or not header[2].isdigit():
+            raise Refuse("暂存区对象读不了")
+        size = int(header[2])
+        end = pos + size
+        if end + 1 > len(out) or out[end:end + 1] != b"\n":
+            raise Refuse("暂存区对象读不了")
+        blobs[oid] = out[pos:end]
+        pos = end + 1
+    return blobs
+
+
+def _is_readable_text(text: str) -> bool:
+    """判断解码结果是否为正常可读文本（允许极少量截断替身符或 ANSI 控制序列）。"""
+    if not text:
+        return True
+    bad = sum(
+        1 for ch in text
+        if ch == "\ufffd"
+        or (0xD800 <= ord(ch) <= 0xDFFF)
+        or (ord(ch) < 32 and ch not in "\n\r\t\x0c\x1b")
+        or ord(ch) == 127
+    )
+    # 8000 字节截断处可能正好切开最后一个多字节 UTF-8 字符，容许至多 1 个替身符。
+    return bad <= max(1, len(text) // 50)
+
+
+def _detect_utf16(data: bytes) -> tuple[str, int] | None:
+    """能按 UTF-16LE/BE 解码时返回 `(编码名, BOM 长度)`，否则返回 None。"""
+    if not data or data.startswith(BINARY_MAGIC_PREFIXES):
+        return None
+    if data.startswith(b"\xff\xfe") and not data.startswith(b"\xff\xfe\x00\x00"):
+        return "utf-16-le", 2
+    if data.startswith(b"\xfe\xff"):
+        return "utf-16-be", 2
+    probe = data[:BINARY_PROBE]
+    if b"\x00" not in probe or len(probe) < 2:
+        return None
+    even = probe[0::2]
+    odd = probe[1::2]
+    even_zero = even.count(0)
+    odd_zero = odd.count(0)
+    if odd_zero == even_zero:
+        return None
+    if odd_zero > even_zero:
+        codec, major, minor, half = "utf-16-le", odd_zero, even_zero, len(odd)
+    else:
+        codec, major, minor, half = "utf-16-be", even_zero, odd_zero, len(even)
+    if major < (1 if len(probe) == 2 else 2):
+        return None
+    if major * 10 < half * 3 or minor * 10 > major:
+        return None
+    even_len = len(probe) - (len(probe) % 2)
+    sample = probe[:even_len].decode(codec, "replace")
+    if not _is_readable_text(sample):
+        return None
+    return codec, 0
+
+
 def is_binary(data: bytes) -> bool:
-    return b"\0" in data[:BINARY_PROBE]
+    if not data:
+        return False
+    if data.startswith(BINARY_MAGIC_PREFIXES):
+        return True
+    if _detect_utf16(data) is not None:
+        return False
+    probe = data[:BINARY_PROBE]
+    if b"\x00" not in probe:
+        return False
+    if probe.count(0) * 4 > len(probe) and len(probe) >= 16:
+        return True
+    stripped = probe.replace(b"\x00", b"")
+    if not stripped:
+        return len(probe) >= 16
+    return not _is_readable_text(stripped.decode("utf-8", "replace"))
+
+
+def decode_text(data: bytes) -> str:
+    """共享文本解码：支持 UTF-16LE/BE（含奇数切片对齐清洗）和夹带 NUL 的 UTF-8 文本。"""
+    if not data:
+        return ""
+    utf16 = _detect_utf16(data)
+    if utf16 is not None:
+        codec, bom = utf16
+        body = data[bom:]
+        even_len = len(body) - (len(body) % 2)
+        return body[:even_len].decode(codec, "replace").replace("\x00", "")
+    return data.decode("utf-8", "replace").replace("\x00", "")
 
 
 def read_tracked(root: Path, mode: str, name: str) -> bytes | None:
@@ -550,6 +726,21 @@ def added_lines(repo: Path, shas: list[str]) -> Iterator[tuple[str, str, bool, l
         raise Refuse("git log 失败")
 
 
+def strip_ref_prefix(ref: str) -> str:
+    """剥去 Git 标准引用层级前缀，保留供扫描的分支/标签本体。"""
+    return REF_PREFIX_RE.sub("", ref)
+
+
+def _rev_ref_names(revs: Iterable[str]) -> Iterator[str]:
+    for rev in revs:
+        body = rev[1:] if rev.startswith("^") else rev
+        parts = body.split("...") if "..." in body else body.split("..") if ".." in body else [body]
+        for part in parts:
+            if not part or HEAD_REV_RE.fullmatch(part) or SHA_REV_RE.fullmatch(part):
+                continue
+            yield strip_ref_prefix(part)
+
+
 def pre_push_revs(repo: Path, report: Report, parts: set[str]) -> list[str]:
     """读 git 给推送钩子的引用行：检查引用名，返回要扫的修订。删除引用的行不用扫。"""
     tips, bases = [], []
@@ -562,7 +753,7 @@ def pre_push_revs(repo: Path, report: Report, parts: set[str]) -> list[str]:
         tips.append(fields[1])
         bases += [fields[3]] if set(fields[3]) != {"0"} else []
         if "ref" in parts:
-            report.add_name(fields[2], "ref")
+            report.add_name(strip_ref_prefix(fields[2]), "ref")
     if bases:
         # 远端有、本地没有的提交没法当排除项，去掉它只会多扫。
         out = git(repo, "cat-file", "--batch-check=%(objecttype)", stdin="\n".join(bases).encode() + b"\n",
@@ -571,9 +762,12 @@ def pre_push_revs(repo: Path, report: Report, parts: set[str]) -> list[str]:
     return tips + [f"^{sha}" for sha in bases] if tips else []
 
 
-def scan_commits(repo: Path, revs: list[str], parts: set[str], pre_push: bool, report: Report) -> None:
+def scan_commits(repo: Path, revs: list[str], parts: set[str], pre_push: bool, report: Report,
+                 refs: list[str] | None = None) -> None:
     if any(rev.startswith("-") or "\n" in rev for rev in revs):
         raise Refuse("修订写法不对")
+    if any("\n" in item for item in (refs or ())):
+        raise Refuse("引用写法不对")
     if pre_push:
         pushed = pre_push_revs(repo, report, parts)
         if not pushed:
@@ -583,7 +777,15 @@ def scan_commits(repo: Path, revs: list[str], parts: set[str], pre_push: bool, r
         raise Refuse("commits 要给修订范围，或者用 --pre-push")
     elif "ref" in parts:
         branch = subprocess.run(git_argv(repo, "symbolic-ref", "-q", "HEAD"), capture_output=True, env=git_env())
-        report.add_name(os.fsdecode(branch.stdout.strip()), "ref")
+        head_ref = os.fsdecode(branch.stdout.strip())
+        if head_ref:
+            report.add_name(strip_ref_prefix(head_ref), "ref")
+        for ref_name in _rev_ref_names(revs):
+            report.add_name(ref_name, "ref")
+    if "ref" in parts and refs:
+        for ref_name in refs:
+            if ref_name:
+                report.add_name(strip_ref_prefix(ref_name), "ref")
     shas = git(repo, "rev-list", "--stdin", stdin="".join(f"{rev}\n" for rev in revs).encode("utf-8", "surrogateescape"),
                problem="修订范围认不出").decode("ascii").split()
     if not shas:
@@ -607,7 +809,7 @@ def scan_commits(repo: Path, revs: list[str], parts: set[str], pre_push: bool, r
                 report.add_name(name, where)
             data = b"\n".join(line for _number, line in rows)
             if not is_binary(data):
-                report.add_text(data.decode("utf-8", "replace"), where, Path(name).suffix.lower(),
+                report.add_text(decode_text(data), where, Path(name).suffix.lower(),
                                 [number for number, _line in rows])
 
 
@@ -694,7 +896,7 @@ def rewrite(repo: Path, paths: list[str], map_file: Path, dry_run: bool) -> None
     for mode, name in tracked(repo, paths):
         path = root / name
         data = None if mode == "120000" or path.is_symlink() else read_tracked(root, mode, name)
-        if data is None or is_binary(data):
+        if data is None or is_binary(data) or _detect_utf16(data) is not None:
             continue
         text = data.decode("utf-8", "surrogateescape")
         if union := union_of(text):
@@ -742,12 +944,15 @@ def build_parser() -> Parser:
 
     tree = command("tree", "扫受版本控制的文件和文件名")
     tree.add_argument("--strict", action="store_true", help="兼容保留：带不带结果一样，有命中都退出 1")
+    tree.add_argument("--staged", action="store_true", help="从暂存区读取文件内容和符号链接目标，不读工作树")
     tree.add_argument("paths", nargs="*", help="只扫这些路径（git 路径写法）")
     command("text", "扫标准输入")
     commits = command("commits", "扫一段提交")
     commits.add_argument("--parts", type=csv_of(PARTS), default=list(PARTS), help="只查 message,email,ref,lines 里的几样")
     commits.add_argument("--pre-push", action="store_true",
                          help="从标准输入读 git 给推送钩子的引用行；另给的修订（如 ^<提交>）并进范围")
+    commits.add_argument("--ref", action="append", default=[], dest="refs",
+                         help="额外要扫的引用名，可传多次（如 CI 传入的分支或标签引用）")
     commits.add_argument("revs", nargs="*", help="修订范围，如 main..HEAD")
     replace = command("rewrite", "按对照表整词替换受版本控制的文件", scan=False)
     replace.add_argument("--map", type=Path, required=True, help='JSON 对象 {"旧词": "新词"}，放在任何 git 检出之外')
@@ -784,16 +989,21 @@ def run(argv: list[str]) -> int:
     scanner = Scanner(classes, terms, root)
     report = Report(scanner)
     if args.command == "text":
-        report.add_text(sys.stdin.buffer.read().decode("utf-8", "replace"), "stdin")
+        report.add_text(decode_text(sys.stdin.buffer.read()), "stdin")
     elif args.command == "commits":
-        scan_commits(args.repo_dir, args.revs, set(args.parts), args.pre_push, report)
+        scan_commits(args.repo_dir, args.revs, set(args.parts), args.pre_push, report, args.refs)
     else:
-        for mode, name in tracked(args.repo_dir, args.paths):
+        if args.staged:
+            entries = staged_entries(args.repo_dir, root, args.paths)
+            blobs = read_staged_blobs(args.repo_dir, root, (oid for mode, oid, _name in entries if mode != "160000"))
+            items = ((name, None if mode == "160000" else blobs[oid]) for mode, oid, name in entries)
+        else:
+            items = ((name, read_tracked(root, mode, name)) for mode, name in tracked(args.repo_dir, args.paths))
+        for name, data in items:
             where = scanner.safe_name(name)
             report.add_name(name, where)
-            data = read_tracked(root, mode, name)
             if data is not None and not is_binary(data):
-                report.add_text(data.decode("utf-8", "replace"), where, Path(name).suffix.lower())
+                report.add_text(decode_text(data), where, Path(name).suffix.lower())
     report.show(args.counts, classes)
     return 1 if report.rows else 0
 

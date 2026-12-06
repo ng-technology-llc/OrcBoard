@@ -311,9 +311,12 @@ class GateCase(unittest.TestCase):
         self.git(work, "checkout", "-q", "main")
         return sha
 
-    def annotated(self, work, name, target, message, email=NOREPLY):
-        """打一个附注标签，返回标签对象号。target 可以是提交、树、文件对象，也可以是另一个标签对象。"""
+    def annotated(self, work, name, target, message, email=NOREPLY, tagger=None):
+        """打一个附注标签，返回标签对象号。target 可以是提交、树、文件对象，也可以是另一个标签对象。
+        tagger 给了就是打标签人的姓名（tagger 行里邮箱前面那一段），不给就是仓库设置里的 user.name。"""
         env = {**self.env, "GIT_COMMITTER_EMAIL": email}
+        if tagger is not None:
+            env["GIT_COMMITTER_NAME"] = tagger
         self.git(work, "tag", "-a", "-m", message, name, target, env=env)
         sha = self.rev(work, f"refs/tags/{name}")
         kind = self.git(work, "cat-file", "-t", sha).stdout.strip()
@@ -1075,6 +1078,142 @@ class ExistingBehaviourTest(GateCase):
                 self.assertEqual(self.snapshot(work), before, "闸改了工作区、暂存区、引用或提交")
                 self.assertEqual(self.git(bare, "for-each-ref", "--format=%(refname) %(objectname)").stdout,
                                  before_bare, "闸动了目的地")
+
+
+# ═══ #286：打标签人的姓名、引用名去掉层级前缀 ═══════════════════════════════════════
+
+# 打标签人的姓名带名单里的账号词（邮箱照旧是放行的 noreply）。扫描核心读标准输入，命中行是 `account <位置> L1`。
+DIRTY_NAME = f"{ACCOUNT.capitalize()} Quay"
+CLEAN_NAME = "Gate Tester"
+NAME_HIT = hit_row("account", r"\S+:\d+")
+# 别的仓库的名字和组织：编的，运行时才和井号、数字拼成整串（本文件自己被扫时不命中）。
+OTHER_REPO = "".join(("brindle", "wick"))
+OTHER_ORG = "".join(("oskerry", "-labs"))
+REF_HIT = re.compile(r"^project \S+ 1$", re.MULTILINE)
+
+
+def other_ref(number, org=False):
+    """别的仓库的单号写法：「名字#数字」，org=True 时是「组织/名字#数字」。"""
+    name = f"{OTHER_ORG}/{OTHER_REPO}" if org else OTHER_REPO
+    return "#".join((name, str(number)))
+
+
+class TaggerNameTest(GateCase):
+    """要做的事「修死角 1」、验收第 1 条：附注标签（含标签套标签）打标签人的姓名按说明的规矩扫，有命中拦，退出 1；
+    推往旧仓库只跳过邮箱，姓名照扫。提交的作者名、提交人名按决定允许公开，不扫（保持）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.work, self.bare = self.make_world()
+        self.base = self.head(self.work)
+        self.route(self.work, self.bare, GITHUB_HTTPS)
+        self.fresh = self.branch_commit(self.work, "tidy", self.base, self.rows[10], "排期补一行")
+
+    def push_tag(self, name, sha):
+        return self.run_gate(self.work, "push", GITHUB_HTTPS, stdin=push_rows(new_ref(f"refs/tags/{name}", sha)))
+
+    def named_commit(self, branch, line, name):
+        """从 base 开一个分支提交一次：作者名和提交人名都是 name，邮箱是 noreply。返回提交号。"""
+        env = {**self.env, "GIT_AUTHOR_NAME": name, "GIT_COMMITTER_NAME": name,
+               "GIT_AUTHOR_EMAIL": NOREPLY, "GIT_COMMITTER_EMAIL": NOREPLY}
+        self.git(self.work, "checkout", "-q", "-B", branch, self.base)
+        self.append(self.work, SCHEDULE, line)
+        self.git(self.work, "add", "-A", env=env)
+        self.git(self.work, "commit", "-q", "-m", "排期再补一行", env=env)
+        sha = self.head(self.work)
+        self.git(self.work, "checkout", "-q", "main")
+        return sha
+
+    def test_tagger_name_is_scanned(self):
+        cases = (
+            ("指着目的地已有的提交", "release-1", self.base),
+            ("指着一个干净的新提交", "release-2", self.fresh),
+        )
+        for label, name, target in cases:
+            with self.subTest(标签=label):
+                sha = self.annotated(self.work, name, target, self.rows[16], tagger=DIRTY_NAME)
+                res = self.push_tag(name, sha)
+                self.assertHit(res, NAME_HIT, f"打标签人姓名带名单词（{label}）")
+                self.assertSilent(res, DIRTY_NAME)
+        with self.subTest(标签="对照（保持）：姓名干净"):
+            sha = self.annotated(self.work, "release-3", self.base, self.rows[17], tagger=CLEAN_NAME)
+            self.assertExit(self.push_tag("release-3", sha), 0, "打标签人姓名干净、邮箱是 noreply")
+        sha = self.named_commit("named", self.rows[11], DIRTY_NAME)
+        with self.subTest(提交="保持：作者名、提交人名带名单词，推送不拦"):
+            res = self.run_gate(self.work, "push", GITHUB_HTTPS, stdin=push_rows(new_ref("refs/heads/named", sha)))
+            self.assertExit(res, 0, "作者名、提交人名不扫")
+        with self.subTest(提交="保持：作者名、提交人名带名单词，查一段提交也不拦"):
+            res = self.run_gate(self.work, "commits", f"{self.base}..{sha}")
+            self.assertExit(res, 0, "作者名、提交人名不扫")
+
+    def test_nested_tags_are_checked_at_every_level(self):
+        cases = (
+            ("里层姓名带名单词", DIRTY_NAME, CLEAN_NAME),
+            ("外层姓名带名单词", CLEAN_NAME, DIRTY_NAME),
+        )
+        for index, (label, inner_name, outer_name) in enumerate(cases, 1):
+            with self.subTest(标签=label):
+                inner = self.annotated(self.work, f"inner-{index}", self.base, self.rows[16], tagger=inner_name)
+                outer = self.annotated(self.work, f"outer-{index}", inner, self.rows[17], tagger=outer_name)
+                res = self.push_tag(f"outer-{index}", outer)
+                self.assertHit(res, NAME_HIT, f"标签套标签，{label}")
+                self.assertSilent(res, DIRTY_NAME)
+
+    def test_push_to_the_legacy_repository_still_scans_the_tagger_name(self):
+        """推往旧仓库只跳过邮箱那一条（test_push_to_the_legacy_repository_skips_the_email_check_only），姓名照扫。"""
+        legacy = self.tmp / "legacy.git"
+        shutil.copytree(self.bare, legacy)
+        self.route(self.work, legacy, LEGACY_ADDRESS)
+        self.git(self.work, "remote", "add", "old", LEGACY_ADDRESS)
+        with self.subTest(推往="旧仓库，打标签人姓名带名单词"):
+            sha = self.annotated(self.work, "release-1", self.base, self.rows[16], tagger=DIRTY_NAME)
+            res = self.run_patched_gate(self.work, "push", LEGACY_ADDRESS,
+                                        stdin=push_rows(new_ref("refs/tags/release-1", sha)))
+            self.assertHit(res, NAME_HIT, "推往旧仓库，打标签人姓名照扫")
+            self.assertSilent(res, DIRTY_NAME)
+        with self.subTest(推往="对照（保持）：旧仓库，姓名干净、邮箱不是 noreply"):
+            sha = self.annotated(self.work, "release-2", self.base, self.rows[17], email=PLAIN_EMAIL, tagger=CLEAN_NAME)
+            res = self.run_patched_gate(self.work, "push", LEGACY_ADDRESS,
+                                        stdin=push_rows(new_ref("refs/tags/release-2", sha)))
+            self.assertExit(res, 0, "推往旧仓库不查打标签人邮箱")
+
+
+class RefNameTest(GateCase):
+    """要做的事「修死角 2」、验收第 2 条：推送的引用名去掉 refs/heads/、refs/tags/ 以后照通用规则扫，
+    「名字#数字」「组织/名字#数字」拦；`privacy_gate.py commits` 查当前分支名也一样。"""
+
+    def setUp(self):
+        super().setUp()
+        self.work, self.bare = self.make_world()
+        self.base = self.head(self.work)
+        self.route(self.work, self.bare, GITHUB_HTTPS)
+        self.fresh = self.branch_commit(self.work, "tidy", self.base, self.rows[10], "排期补一行")
+
+    def test_pushed_ref_names_are_scanned_without_the_ref_prefix(self):
+        cases = (
+            ("分支「名字#数字」", f"refs/heads/{other_ref(1)}", True),
+            ("分支「组织/名字#数字」", f"refs/heads/{other_ref(1, org=True)}", True),
+            ("标签「名字#数字」", f"refs/tags/{other_ref(2)}", True),
+            ("对照（保持）：普通分支", "refs/heads/issue-286-tidy", False),
+            ("对照（保持）：内置通用词的分支", "refs/heads/fix#3", False),
+        )
+        for label, remote, hit in cases:
+            with self.subTest(引用=label):
+                res = self.run_gate(self.work, "push", GITHUB_HTTPS, stdin=push_rows(new_ref(remote, self.fresh)))
+                if hit:
+                    self.assertHit(res, REF_HIT, f"推送的引用名是{label}")
+                else:
+                    self.assertExit(res, 0, f"推送的引用名是{label}")
+                self.assertSilent(res, OTHER_REPO, OTHER_ORG)
+
+    def test_commit_range_checks_the_current_branch_without_the_ref_prefix(self):
+        for label, branch in (("名字#数字", other_ref(1)), ("组织/名字#数字", other_ref(1, org=True))):
+            with self.subTest(当前分支=label):
+                self.git(self.work, "checkout", "-q", "-B", branch, self.fresh)
+                res = self.run_gate(self.work, "commits", f"{self.base}..HEAD")
+                self.git(self.work, "checkout", "-q", "main")
+                self.assertHit(res, REF_HIT, f"当前分支是「{label}」")
+                self.assertSilent(res, OTHER_REPO, OTHER_ORG)
 
 
 # ═══ 说明文字（要做的事 5） ═══════════════════════════════════════

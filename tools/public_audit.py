@@ -57,26 +57,26 @@ USER_CONTENT_EDIT_FIELDS = "id createdAt editedAt deletedAt diff"
 TIMELINE_ITEM_FIELDS = "... on RenamedTitleEvent { id createdAt previousTitle currentTitle }"
 COMMENT_FIELDS = (
     "id databaseId url body author { login } "
-    "userContentEdits(first: 20) { pageInfo { hasNextPage endCursor } "
+    "userContentEdits(first: 10) { pageInfo { hasNextPage endCursor } "
     f"nodes {{ {USER_CONTENT_EDIT_FIELDS} }} }}"
 )
 
 ISSUES_QUERY = f"""
 query($owner: String!, $name: String!, $endCursor: String) {{
   repository(owner: $owner, name: $name) {{
-    issues(first: 100, after: $endCursor) {{
+    issues(first: 25, after: $endCursor) {{
       pageInfo {{ hasNextPage endCursor }}
       nodes {{
         id number url title body author {{ login }}
-        userContentEdits(first: 20) {{
+        userContentEdits(first: 10) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ {USER_CONTENT_EDIT_FIELDS} }}
         }}
-        timelineItems(first: 20, itemTypes: [RENAMED_TITLE_EVENT]) {{
+        timelineItems(first: 10, itemTypes: [RENAMED_TITLE_EVENT]) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ {TIMELINE_ITEM_FIELDS} }}
         }}
-        comments(first: 20) {{
+        comments(first: 10) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ {COMMENT_FIELDS} }}
         }}
@@ -89,35 +89,35 @@ query($owner: String!, $name: String!, $endCursor: String) {{
 PULL_REQUESTS_QUERY = f"""
 query($owner: String!, $name: String!, $endCursor: String) {{
   repository(owner: $owner, name: $name) {{
-    pullRequests(first: 50, after: $endCursor) {{
+    pullRequests(first: 10, after: $endCursor) {{
       pageInfo {{ hasNextPage endCursor }}
       nodes {{
         id number url title body author {{ login }}
-        userContentEdits(first: 20) {{
+        userContentEdits(first: 10) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ {USER_CONTENT_EDIT_FIELDS} }}
         }}
-        timelineItems(first: 20, itemTypes: [RENAMED_TITLE_EVENT]) {{
+        timelineItems(first: 10, itemTypes: [RENAMED_TITLE_EVENT]) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ {TIMELINE_ITEM_FIELDS} }}
         }}
-        comments(first: 20) {{
+        comments(first: 10) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ {COMMENT_FIELDS} }}
         }}
-        reviews(first: 20) {{
+        reviews(first: 10) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{
             id databaseId url body author {{ login }}
-            userContentEdits(first: 10) {{
+            userContentEdits(first: 5) {{
               pageInfo {{ hasNextPage endCursor }}
               nodes {{ {USER_CONTENT_EDIT_FIELDS} }}
             }}
-            comments(first: 10) {{
+            comments(first: 5) {{
               pageInfo {{ hasNextPage endCursor }}
               nodes {{
                 id databaseId url body author {{ login }}
-                userContentEdits(first: 10) {{
+                userContentEdits(first: 5) {{
                   pageInfo {{ hasNextPage endCursor }}
                   nodes {{ {USER_CONTENT_EDIT_FIELDS} }}
                 }}
@@ -134,12 +134,12 @@ query($owner: String!, $name: String!, $endCursor: String) {{
 COMMIT_COMMENTS_QUERY = f"""
 query($owner: String!, $name: String!, $endCursor: String) {{
   repository(owner: $owner, name: $name) {{
-    commitComments(first: 100, after: $endCursor) {{
+    commitComments(first: 25, after: $endCursor) {{
       pageInfo {{ hasNextPage endCursor }}
       nodes {{
         id databaseId url body author {{ login }}
         commit {{ oid }}
-        userContentEdits(first: 20) {{
+        userContentEdits(first: 10) {{
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ {USER_CONTENT_EDIT_FIELDS} }}
         }}
@@ -148,6 +148,46 @@ query($owner: String!, $name: String!, $endCursor: String) {{
   }}
 }}
 """
+
+
+OUTER_FIRST_RE = re.compile(r"\bfirst\s*:\s*(\d+)(\s*,\s*after\s*:\s*\$endCursor)")
+INNER_FIRST_RE = re.compile(r"\bfirst\s*:\s*(\d+)(?!\s*,\s*after\s*:\s*\$endCursor)")
+
+
+def _is_resource_limit_message(text: str) -> bool:
+    """判断 gh 返回的报错是否属于单页 GraphQL 资源/节点上限错误。"""
+    lowered = text.lower()
+    return (
+        "resource limits for this query exceeded" in lowered
+        or "max_node_limit_exceeded" in lowered
+        or "exceeds the maximum limit" in lowered
+    )
+
+
+def _narrow_graphql_query(query: str) -> str | None:
+    """触发单页资源上限时依次折半外层页宽，外层降到 1 仍超限则压低内嵌页宽以拆分给补翻查询。"""
+    match = OUTER_FIRST_RE.search(query)
+    if match:
+        current = int(match.group(1))
+        if current > 1:
+            smaller = max(1, current // 2)
+            return OUTER_FIRST_RE.sub(f"first: {smaller}\\2", query, count=1)
+    changed = False
+
+    def shrink_inner(inner_match: re.Match[str]) -> str:
+        nonlocal changed
+        val = int(inner_match.group(1))
+        if val > 1:
+            changed = True
+            return "first: 1"
+        return inner_match.group(0)
+
+    narrowed = INNER_FIRST_RE.sub(shrink_inner, query)
+    return narrowed if changed else None
+
+
+class _QueryResourceLimit(Exception):
+    """单页 GraphQL 触发资源上限，可降页宽重试。"""
 
 
 class AuditError(Exception):
@@ -335,29 +375,48 @@ class GhClient:
         variables: dict[str, str],
         extract_conn: Callable[[dict[str, Any]], Any],
     ) -> list[Any]:
-        cmd = ["api", "graphql", "--paginate", "--slurp", "-f", f"query={query}"]
-        for key, value in variables.items():
-            cmd.extend(["-f", f"{key}={value}"])
-        pages = self._run_json(cmd)
-        if not isinstance(pages, list) or not pages:
-            raise AuditError("GraphQL 分页返回为空或格式不对")
-        collected: list[Any] = []
-        last_page_info: dict[str, Any] | None = None
-        for page in pages:
-            if not isinstance(page, dict):
-                raise AuditError("GraphQL 响应页不是对象")
-            if page.get("errors"):
-                raise AuditError("GraphQL 返回了错误")
-            data = page.get("data")
-            if not isinstance(data, dict):
-                raise AuditError("GraphQL 响应缺少 data 对象")
-            conn = extract_conn(data)
-            nodes, page_info = validate_connection(conn)
-            collected.extend(nodes)
-            last_page_info = page_info
-        if last_page_info is None or last_page_info["hasNextPage"]:
-            raise AuditError("GraphQL 翻页未完成（hasNextPage 仍为 true）")
-        return collected
+        current_query = query
+        while True:
+            cmd = ["api", "graphql", "--paginate", "--slurp", "-f", f"query={current_query}"]
+            for key, value in variables.items():
+                cmd.extend(["-f", f"{key}={value}"])
+            try:
+                pages = self._run_json(cmd)
+                if not isinstance(pages, list) or not pages:
+                    raise AuditError("GraphQL 分页返回为空或格式不对")
+                collected: list[Any] = []
+                last_page_info: dict[str, Any] | None = None
+                for page in pages:
+                    if not isinstance(page, dict):
+                        raise AuditError("GraphQL 响应页不是对象")
+                    errors = page.get("errors")
+                    if errors:
+                        if any(
+                            isinstance(err, dict)
+                            and _is_resource_limit_message(f"{err.get('type', '')} {err.get('message', '')}")
+                            for err in (errors if isinstance(errors, list) else [])
+                        ):
+                            raise _QueryResourceLimit("GraphQL 返回了资源上限错误")
+                        raise AuditError("GraphQL 返回了错误")
+                    data = page.get("data")
+                    if not isinstance(data, dict):
+                        raise AuditError("GraphQL 响应缺少 data 对象")
+                    conn = extract_conn(data)
+                    nodes, page_info = validate_connection(conn)
+                    collected.extend(nodes)
+                    last_page_info = page_info
+                if last_page_info is None or last_page_info["hasNextPage"]:
+                    raise AuditError("GraphQL 翻页未完成（hasNextPage 仍为 true）")
+                return collected
+            except (_QueryResourceLimit, AuditError) as exc:
+                if isinstance(exc, AuditError) and not _is_resource_limit_message(str(exc)):
+                    raise
+                narrowed = _narrow_graphql_query(current_query)
+                if narrowed is None:
+                    if isinstance(exc, _QueryResourceLimit):
+                        raise AuditError("GraphQL 查询在最小页宽下仍超出资源上限") from None
+                    raise
+                current_query = narrowed
 
     def complete_connection(
         self,
@@ -428,7 +487,7 @@ def node_comments_query(typename: str) -> str:
 query($id: ID!, $endCursor: String) {{
   node(id: $id) {{
     ... on {typename} {{
-      comments(first: 100, after: $endCursor) {{
+      comments(first: 25, after: $endCursor) {{
         pageInfo {{ hasNextPage endCursor }}
         nodes {{ {COMMENT_FIELDS} }}
       }}
@@ -442,7 +501,7 @@ NODE_REVIEWS_QUERY = f"""
 query($id: ID!, $endCursor: String) {{
   node(id: $id) {{
     ... on PullRequest {{
-      reviews(first: 50, after: $endCursor) {{
+      reviews(first: 25, after: $endCursor) {{
         pageInfo {{ hasNextPage endCursor }}
         nodes {{
           id databaseId url body author {{ login }}
