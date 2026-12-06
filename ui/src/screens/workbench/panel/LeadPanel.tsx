@@ -180,7 +180,10 @@ export function LeadPanel({ ws, open, onOpenChange, segment: segmentProp, onSegm
     [covering, onOpenChange],
   );
 
-  const onFilled = useCallback(() => yieldToPage(composeBox), [yieldToPage]);
+  const onFilled = useCallback(() => {
+    if (covering) yieldToPage(composeBox);
+    else focusLater(composeBox);
+  }, [covering, yieldToPage]);
 
   // 点已答题时还在等对话里那张卡的那一次（存它的取消）；再点一道或面板卸下就不等了，等完、不等了都清掉
   const pendingReveal = useRef<(() => void) | null>(null);
@@ -248,7 +251,7 @@ export function LeadPanel({ ws, open, onOpenChange, segment: segmentProp, onSegm
         ) : segment === 'workers' ? (
           <WorkersSegment project={project} ws={ws} offline={isDisconnected} onFilled={onFilled} />
         ) : (
-          <LazyLeadSegment project={project} ws={ws} board={board} offline={isDisconnected} />
+          <LazyLeadSegment project={project} ws={ws} board={board} offline={isDisconnected} onFilled={onFilled} />
         )}
       </div>
     </div>

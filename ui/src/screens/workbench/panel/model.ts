@@ -5,7 +5,7 @@
  */
 
 import type { Project } from '../../../api/types';
-import { getLeadNotice, isWorkspaceNameShown } from '../../../api/guards';
+import { getLeadHealth, getLeadNotice, isWorkspaceNameShown } from '../../../api/guards';
 import { computeProjectCounts, countProjectUnhandled } from '../../../model/counts';
 import { modelLabel } from '../../../model/modelLabel';
 import { clock } from '../../../model/time';
@@ -81,6 +81,12 @@ export function leadAttention(project: Project | null | undefined): string[] {
   if (context > 80) parts.push(`上下文已用 ${context}%`);
   const anomalies = countProjectUnhandled(project);
   if (anomalies > 0) parts.push(`${anomalies} 处异常`);
+  const mon = getLeadHealth(project.lead)?.monitor;
+  if (mon && mon.level !== 'normal') {
+    const primary = mon.reasons.find((r) => r.level === mon.level) ?? mon.reasons[0];
+    const msg = primary?.message.trim() || (mon.inspect_summary ?? '').trim();
+    parts.push(msg || (mon.level === 'red' ? '监控需介入' : '监控预警'));
+  }
   return parts;
 }
 

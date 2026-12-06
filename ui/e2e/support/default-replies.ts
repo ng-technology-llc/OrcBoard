@@ -104,6 +104,25 @@ export function defaultPostReply(pathname: string, body: unknown): unknown {
     const enabled = typeof body === 'object' && body !== null && 'enabled' in body ? body.enabled : false;
     return { enabled: enabled === true };
   }
+  if (pathname === '/api/lead-inspect') {
+    return { started: true, inspect_status: 'running' };
+  }
+  if (pathname === '/api/lead-monitor') {
+    const b = typeof body === 'object' && body !== null ? body : {};
+    const action = 'action' in b && typeof b.action === 'string' ? b.action : undefined;
+    const project = 'project' in b && typeof b.project === 'string' ? b.project : undefined;
+    const pauseMerge = 'pause_merge' in b && b.pause_merge === true;
+    const reasonKey = 'reason_key' in b && typeof b.reason_key === 'string' ? b.reason_key : undefined;
+    return {
+      ok: true,
+      ...(action ? { action } : {}),
+      ...(project ? { project } : {}),
+      ...(action === 'pause' ? { dispatch_paused: true, merge_paused: pauseMerge } : {}),
+      ...(action === 'resume' ? { dispatch_paused: false, merge_paused: false } : {}),
+      ...(action === 'ignore' && reasonKey ? { reason_key: reasonKey } : {}),
+      ...(action === 'handover' ? { status: 'queued' } : {}),
+    };
+  }
   const file = join(
     REPO_ROOT,
     'docs/contract/schemas/actions',

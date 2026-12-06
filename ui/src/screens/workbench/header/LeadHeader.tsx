@@ -3,14 +3,23 @@
  * 右侧「打开终端」（触屏不显示，不展示单键快捷键）与「设置 ▾」（里面是领队的模型）。
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { leadInspectAction } from '../../../actions/lead-inspect';
+import { useAction } from '../../../actions/useAction';
+import { BOARD_QUERY_KEY } from '../../../api/board';
 import { postJSON } from '../../../api/client';
 import type { Board } from '../../../api/types';
 import { ModelName } from '../../../parts/tags';
+import { StatusWord } from '../../../parts/words';
 import { Text } from '../../../parts/Text';
 import { lazyPart } from '../lazy-part';
+import { useWorkbenchPanel } from '../panel-control';
+import type { PanelSegment } from '../panel/model';
 import type { LeadSettingsProps } from './LeadSettings';
-import { hasLeadMeta, leadMeta, modelChangeView, type LeadData } from './view';
+import { hasLeadMeta, leadMeta, leadMonitorView, modelChangeView, type LeadData } from './view';
+
+const LEAD_SEGMENT: PanelSegment = 'lead'; // copy-ok: 段的标识，不是界面文字
 
 /** 领队设置：点开「设置 ▾」才从 extras 按需下载（#2558） */
 const LeadSettings = lazyPart<LeadSettingsProps>(
@@ -30,11 +39,30 @@ export interface LeadHeaderProps {
 
 export function LeadHeader({ ws, projectName, lead, board, offline = false }: LeadHeaderProps) {
   const meta = leadMeta(lead);
+  const mon = leadMonitorView(lead);
+  const panel = useWorkbenchPanel();
+  const queryClient = useQueryClient();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [termError, setTermError] = useState<string | null>(null);
+  const [inspectStarted, setInspectStarted] = useState(false);
   const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const change = modelChangeView(lead);
   const headline = lead.report?.headline ?? '';
+
+  useEffect(() => {
+    setInspectStarted(false);
+  }, [mon?.checkedAt, mon?.inspectStatus]);
+
+  const inspect = useAction(leadInspectAction, {
+    isOffline: offline,
+    cooldownMs: 0,
+    onSuccess: (res) => {
+      setInspectStarted(res.started || res.inspect_status === 'running');
+      void queryClient.invalidateQueries({ queryKey: BOARD_QUERY_KEY });
+    },
+  });
+
+  const inspecting = inspect.isLoading || inspectStarted || mon?.inspectStatus === 'running';
 
   async function openTerminal() {
     setTermError(null);
@@ -102,9 +130,38 @@ export function LeadHeader({ ws, projectName, lead, board, offline = false }: Le
               ) : null}
             </span>
           ) : null}
+          {mon ? (
+            panel ? (
+              <button
+                type="button"
+                className="wb-link"
+                data-testid="wb-monitor-open"
+                data-monitor-level={mon.level}
+                onClick={() => panel.openPanel(LEAD_SEGMENT)}
+                style={{ textDecoration: 'none', gap: '4px' }}
+              >
+                <StatusWord status={{ tone: mon.tone, mark: `${mon.mark} `, word: mon.badge }} offline={offline} />
+                {mon.level !== 'normal' && mon.reason ? <Text>{` · ${mon.reason}`}</Text> : null}
+              </button>
+            ) : (
+              <span data-testid="wb-monitor-status" data-monitor-level={mon.level}>
+                <StatusWord status={{ tone: mon.tone, mark: `${mon.mark} `, word: mon.badge }} offline={offline} />
+                {mon.level !== 'normal' && mon.reason ? <Text>{` · ${mon.reason}`}</Text> : null}
+              </span>
+            )
+          ) : null}
         </div>
       </div>
       <div className="wb-head-actions">
+        <button
+          type="button"
+          className="wb-term"
+          data-testid="wb-monitor-inspect"
+          disabled={offline || inspecting}
+          onClick={() => void inspect.run({ project: ws })}
+        >
+          {inspecting ? '正在巡检…' : '立即巡检'}
+        </button>
         <button type="button" className="wb-term" disabled={offline} onClick={() => void openTerminal()}>
           打开终端
         </button>

@@ -7,7 +7,6 @@
   "x-local-only": false,
   "x-cross-site-guarded": true,
   "x-sends-text": false,
-  "x-ui": "pending",
   "type": "object",
   "additionalProperties": false,
   "required": [

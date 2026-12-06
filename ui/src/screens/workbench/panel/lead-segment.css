@@ -89,3 +89,199 @@
   margin: 0;
   color: var(--ink-2);
 }
+
+/* 领队诊断卡（#251） */
+.lead-monitor__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3, 12px);
+  padding: var(--sp-4, 16px);
+}
+
+.lead-monitor__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2, 8px);
+}
+
+.lead-monitor__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  min-width: 0;
+}
+
+.lead-monitor__paused {
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  font-weight: var(--w-strong, 600);
+  color: var(--amber, #855f00);
+}
+
+.lead-monitor__running,
+.lead-monitor__meta,
+.lead-monitor__empty,
+.lead-monitor__hint {
+  margin: 0;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+}
+
+.lead-monitor__summary {
+  margin: 0;
+  font-size: var(--fs-body, 17px);
+  line-height: var(--lh-body, 1.55);
+  color: var(--ink, #141312);
+}
+
+.lead-monitor__evidence,
+.lead-monitor__reasons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2, 8px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lead-monitor__evidence {
+  padding-left: 18px;
+  list-style: disc;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink-2, #4d4943);
+}
+
+.lead-monitor__reason-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2, 8px);
+  padding: var(--sp-2, 8px) var(--sp-3, 12px);
+  border-radius: var(--r-control, 16px);
+  background: var(--canvas, #f6f6f4);
+}
+
+.lead-monitor__reason-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2, 8px);
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.lead-monitor__reason-text {
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink, #141312);
+  overflow-wrap: anywhere;
+}
+
+.lead-monitor__draft-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2, 8px);
+  padding: var(--sp-3, 12px);
+  border-radius: var(--r-control, 16px);
+  background: var(--canvas, #f6f6f4);
+}
+
+.lead-monitor__draft-label {
+  margin: 0;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  font-weight: var(--w-strong, 600);
+  color: var(--ink-2, #4d4943);
+}
+
+.lead-monitor__draft-text {
+  margin: 0;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink, #141312);
+  overflow-wrap: anywhere;
+}
+
+.lead-monitor__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+}
+
+.lead-monitor__pause-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+}
+
+.lead-monitor__check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  min-height: var(--hit, 44px);
+  min-width: var(--hit, 44px);
+  padding: 0 var(--sp-1, 4px);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--ink, #141312);
+  cursor: pointer;
+}
+
+.lead-monitor__check input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+
+.lead-monitor__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--hit, 44px);
+  min-width: var(--hit, 44px);
+  padding: 0 var(--sp-3, 12px);
+  border-radius: var(--r-control, 16px);
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  font-weight: var(--w-strong, 600);
+  cursor: pointer;
+}
+
+.lead-monitor__btn--primary {
+  border: 0;
+  background: var(--ink, #141312);
+  color: var(--on-ink, #ffffff);
+}
+
+.lead-monitor__btn--secondary {
+  border: 1px solid var(--rule-strong, #c9c5bc);
+  background: var(--surface, #ffffff);
+  color: var(--ink, #141312);
+}
+
+.lead-monitor__btn--ghost {
+  border: 1px solid var(--rule-strong, #c9c5bc);
+  background: transparent;
+  color: var(--ink, #141312);
+}
+
+.lead-monitor__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lead-monitor__error {
+  margin: 0;
+  font-size: var(--fs-meta, 15px);
+  line-height: var(--lh-meta, 1.4);
+  color: var(--red, #be2a14);
+}

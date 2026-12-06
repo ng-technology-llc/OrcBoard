@@ -4,7 +4,9 @@
  */
 
 import type { Lead, Project } from '../../../api/types';
+import { getLeadHealth, type LeadInspectStatus, type LeadMonitorLevel } from '../../../api/guards';
 import { doingLine } from '../../../model/progress';
+import type { StatusTone } from '../../../model/status';
 import { clock, type TimeInput } from '../../../model/time';
 
 /** 简报生成超过这个时长算超时（3 分钟）。 */
@@ -148,4 +150,56 @@ export function modelChangeView(lead: LeadData, now?: TimeInput): ModelChangeVie
  */
 export function benchStateText(project: Project): string {
   return doingLine(project);
+}
+
+export interface LeadMonitorSummaryView {
+  level: LeadMonitorLevel;
+  tone: StatusTone;
+  mark: string;
+  badge: string;
+  reason: string;
+  dispatchPaused: boolean;
+  mergePaused: boolean;
+  inspectStatus: LeadInspectStatus;
+  checkedAt: string | null;
+  lastInspectAt: string | null;
+  inspectSummary: string | null;
+  inspectReasons: string[];
+  draftNudge: string | null;
+}
+
+const MONITOR_META: Record<LeadMonitorLevel, { tone: StatusTone; mark: string; badge: string }> = {
+  red: { tone: 'red', mark: '●', badge: '需介入' },
+  amber: { tone: 'amber', mark: '▲', badge: '预警' },
+  normal: { tone: 'green', mark: '✓', badge: '正常' },
+};
+
+/** 读取领队监控与异构巡检视图；老快照未附带 monitor 字段时返回 null。 */
+export function leadMonitorView(lead: Lead | null | undefined): LeadMonitorSummaryView | null {
+  const mon = getLeadHealth(lead)?.monitor;
+  if (!mon) return null;
+  const meta = MONITOR_META[mon.level];
+  const primary = mon.reasons.find((r) => r.level === mon.level) ?? mon.reasons[0];
+  let reason = primary?.message.trim() ?? '';
+  if (!reason && mon.level !== 'normal') {
+    reason = (mon.inspect_summary ?? '').trim();
+  }
+  if (!reason && mon.dispatch_paused) {
+    reason = mon.merge_paused ? '已暂停派单与自动合并' : '已暂停派单';
+  }
+  return {
+    level: mon.level,
+    tone: meta.tone,
+    mark: meta.mark,
+    badge: meta.badge,
+    reason,
+    dispatchPaused: mon.dispatch_paused,
+    mergePaused: mon.merge_paused,
+    inspectStatus: mon.inspect_status,
+    checkedAt: mon.checked_at || null,
+    lastInspectAt: mon.last_inspect_at ?? null,
+    inspectSummary: mon.inspect_summary ?? null,
+    inspectReasons: mon.inspect_reasons ?? [],
+    draftNudge: mon.draft_nudge ?? null,
+  };
 }

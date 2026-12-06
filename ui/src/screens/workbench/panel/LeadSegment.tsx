@@ -14,6 +14,7 @@ import type { Board, Project } from '../../../api/types';
 import { Text } from '../../../parts/Text';
 import { lazyPart } from '../lazy-part';
 import { PanelBrief } from './PanelBrief';
+import { LeadMonitorCard } from './LeadMonitorCard';
 import type { LeadSettingsProps } from '../header/LeadSettings';
 import { LeadTerminal } from '../dock/LeadTerminal';
 import { leadAttention, leadStatusRows, type PanelSegment } from './model';
@@ -34,6 +35,7 @@ export interface LeadSegmentProps {
   ws: string;
   board?: Board;
   offline: boolean;
+  onFilled?: () => void;
 }
 
 /** 每分钟取一次当前时刻：看守程序那一行的「N 分钟」 */
@@ -46,7 +48,7 @@ function useMinuteClock(): number {
   return now;
 }
 
-export function LeadSegment({ project, ws, board, offline }: LeadSegmentProps): JSX.Element {
+export function LeadSegment({ project, ws, board, offline, onFilled }: LeadSegmentProps): JSX.Element {
   const now = useMinuteClock();
   const lead = project?.lead ?? null;
   if (!project || !lead) {
@@ -69,6 +71,8 @@ export function LeadSegment({ project, ws, board, offline }: LeadSegmentProps): 
         </p>
       ) : null}
       <PanelBrief ws={project.id} lead={lead} doneLog={project.done_log} offline={offline} />
+
+      <LeadMonitorCard projectId={project.id} pane={lead.pane} lead={lead} offline={offline} onFilled={onFilled} />
 
       <section className="lead-panel__group" data-panel-group="lead-status" aria-labelledby="lead-panel-status-title">
         <h3 id="lead-panel-status-title" className="group-title">

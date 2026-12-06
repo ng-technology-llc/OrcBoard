@@ -69,7 +69,19 @@ function PinToggle({ row, onUnpin }: { row: LeadListRow; onUnpin: (id: string) =
   );
 }
 
-function LeadLink({ row, onUnpin }: { row: LeadListRow; onUnpin: (id: string) => void }): React.JSX.Element {
+function LeadLink({
+  row,
+  isDisconnected,
+  onUnpin,
+}: {
+  row: LeadListRow;
+  isDisconnected: boolean;
+  onUnpin: (id: string) => void;
+}): React.JSX.Element {
+  const mon = row.monitor;
+  const showMonitorSub = Boolean(mon && (mon.level !== 'normal' || mon.paused || mon.inspecting));
+  const showRestrainedNormal = Boolean(mon && !showMonitorSub);
+
   return (
     <li className={row.pinned ? 'leads__item leads__item--pinned' : 'leads__item'}>
       <a
@@ -77,13 +89,14 @@ function LeadLink({ row, onUnpin }: { row: LeadListRow; onUnpin: (id: string) =>
         href={`#leads/${encodeURIComponent(row.id)}`}
         data-lead-pick={row.id}
         data-need={row.need ? 1 : 0}
+        data-monitor-level={mon?.level}
       >
         <Avatar name={row.name} />
         <span className="group-row__main">
           <span className="group-row__title leads__name">
             <Text>{row.name}</Text>
           </span>
-          {!row.idle && (
+          {!row.idle && (!showMonitorSub || row.wordShown || row.line !== '') && (
             <span
               className={
                 row.wordShown
@@ -111,8 +124,54 @@ function LeadLink({ row, onUnpin }: { row: LeadListRow; onUnpin: (id: string) =>
               )}
             </span>
           )}
+          {mon && showMonitorSub && (
+            <span
+              className={`group-row__sub leads__monitor leads__monitor--${mon.level}`}
+              data-testid={`lead-monitor-${row.id}`}
+              data-monitor-level={mon.level}
+            >
+              <StatusWord
+                status={{
+                  tone: mon.tone,
+                  mark: markWithGap(mon.mark),
+                  word: mon.word,
+                }}
+                offline={isDisconnected}
+                className="leads__health"
+              />
+              {mon.paused && (
+                <span className="leads__monitor-paused">
+                  {mon.mergePaused ? ' · 已暂停派单与自动合并' : ' · 已暂停派单'}
+                </span>
+              )}
+              {mon.inspecting && <span className="leads__monitor-inspecting"> · 正在巡检…</span>}
+              {mon.reason !== '' && (
+                <span className="leads__monitor-reason">
+                  {' · '}
+                  <Text>{mon.reason}</Text>
+                </span>
+              )}
+            </span>
+          )}
         </span>
-        {row.idle && <span className="group-row__end leads__idle">空闲</span>}
+        {(row.idle || showRestrainedNormal) && (
+          <span className="group-row__end leads__end">
+            {row.idle && <span className="leads__idle">空闲</span>}
+            {mon && showRestrainedNormal && (
+              <span data-testid={`lead-monitor-${row.id}`} data-monitor-level={mon.level}>
+                <StatusWord
+                  status={{
+                    tone: mon.tone,
+                    mark: markWithGap(mon.mark),
+                    word: mon.word,
+                  }}
+                  offline={isDisconnected}
+                  className="leads__health leads__health--normal"
+                />
+              </span>
+            )}
+          </span>
+        )}
       </a>
       {row.pinned && <PinToggle row={row} onUnpin={onUnpin} />}
     </li>
@@ -195,7 +254,7 @@ export function LeadsScreen(): React.JSX.Element {
           )}
           <ul className="group leads__list" aria-label="领队">
             {leads.map((row) => (
-              <LeadLink key={row.id} row={row} onUnpin={unpin} />
+              <LeadLink key={row.id} row={row} isDisconnected={isDisconnected} onUnpin={unpin} />
             ))}
           </ul>
         </>

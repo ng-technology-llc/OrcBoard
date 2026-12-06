@@ -19,7 +19,33 @@ export interface RequestRow {
   issue_facts?: IssueFact[] | null; handed_to?: string | null;
 }
 export interface RequestsData { present?: boolean | null; error?: string | null; stale?: boolean | null; rows?: RequestRow[] | null; }
-export interface LeadHealth { problems?: string[] | null; auto_notify?: { kind?: string | null; state?: string | null; at?: number | null }[] | null; }
+export type LeadMonitorLevel = 'normal' | 'amber' | 'red';
+export type LeadInspectStatus = 'idle' | 'running' | 'done' | 'failed';
+export interface LeadMonitorReason {
+  key: string;
+  level: LeadMonitorLevel;
+  message: string;
+  detail?: Record<string, unknown> | null;
+  fingerprint?: string | null;
+}
+export interface LeadMonitor {
+  level?: LeadMonitorLevel | null;
+  reasons?: LeadMonitorReason[] | null;
+  dispatch_paused?: boolean | null;
+  merge_paused?: boolean | null;
+  inspect_status?: LeadInspectStatus | null;
+  checked_at?: string | null;
+  last_inspect_at?: string | null;
+  inspect_summary?: string | null;
+  inspect_reasons?: string[] | null;
+  draft_nudge?: string | null;
+}
+export interface LeadHealth {
+  problems?: string[] | null;
+  notice?: string | null;
+  auto_notify?: { kind?: string | null; state?: string | null; at?: number | null }[] | null;
+  monitor?: LeadMonitor | null;
+}
 export interface LeadAgent extends Agent { open_asks?: number | null; needs_you?: boolean | null; decide?: boolean | null; health?: LeadHealth | null; }
 export interface Project {
   id: string; lead?: LeadAgent | null; all_agents?: Agent[] | null; rows?: RowItem[] | null; requests?: RequestsData | null;
