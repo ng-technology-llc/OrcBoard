@@ -758,25 +758,59 @@ def cmd_successor() -> int:
     return 1
 
 
+def _is_lead_loop_argv(argv: object) -> bool:
+    """Return True when *argv* before ``--`` invokes ``orcboard lead-loop`` directly or via Python."""
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2:
+        return False
+    head: list[str] = []
+    for item in argv:
+        text = str(item)
+        if text == "--":
+            break
+        head.append(text)
+    if len(head) < 2:
+        return False
+    cmd0 = os.path.basename(head[0])
+    if cmd0 == "orcboard" and head[1] == "lead-loop":
+        return True
+    if cmd0.lower().startswith("python"):
+        for idx in range(1, len(head) - 1):
+            if os.path.basename(head[idx]) == "orcboard" and head[idx + 1] == "lead-loop":
+                return True
+    return False
+
+
+def _proc_host_tag(argv: object, argv0_hint: str = "") -> str | None:
+    """Return host tag (``claude``, ``codex``, or ``lead-loop``) for a process."""
+    argv0 = os.path.basename(str(argv[0])) if isinstance(argv, (list, tuple)) and argv else ""
+    if not argv0 and argv0_hint:
+        argv0 = os.path.basename(str(argv0_hint))
+    if argv0 in {"claude", "codex"}:
+        return argv0
+    if _is_lead_loop_argv(argv):
+        return "lead-loop"
+    return None
+
+
 def _foreground_host_proc(
     foreground: tuple[terminal.Proc, ...],
 ) -> tuple[str | None, int | None]:
     for proc in foreground:
-        argv0 = os.path.basename(proc.argv[0]) if proc.argv else ""
-        if argv0 in {"claude", "codex"}:
+        tag = _proc_host_tag(proc.argv)
+        if tag is not None:
             pid = (
                 proc.pid
                 if isinstance(proc.pid, int) and not isinstance(proc.pid, bool) and proc.pid > 0
                 else None
             )
-            return argv0, pid
+            return tag, pid
     return None, None
 
 
 def foreground_agent_host(process_info: object) -> str | None:
     if isinstance(process_info, terminal.ProcInfo):
         host, _ = _foreground_host_proc(process_info.foreground)
-        return host
+        return "claude" if host == "lead-loop" else host
     if not isinstance(process_info, dict):
         return None
     fg_procs = process_info.get("foreground_processes", [])
@@ -785,14 +819,9 @@ def foreground_agent_host(process_info: object) -> str | None:
     for proc in fg_procs:
         if not isinstance(proc, dict):
             continue
-        argv0 = proc.get("argv0") or ""
-        if not argv0:
-            argv = proc.get("argv") or []
-            if isinstance(argv, list) and argv:
-                argv0 = os.path.basename(str(argv[0]))
-        argv0 = os.path.basename(str(argv0))
-        if argv0 in {"claude", "codex"}:
-            return argv0
+        tag = _proc_host_tag(proc.get("argv") or [], str(proc.get("argv0") or ""))
+        if tag is not None:
+            return "claude" if tag == "lead-loop" else tag
     return None
 
 
@@ -809,6 +838,32 @@ def is_benign_background_child(host: str, command: str) -> bool:
             and path.parts[-2] == "bin"
             and path.parts[-3] == "cua_node"
         )
+    return False
+
+
+def _has_active_background_child(
+    host: str,
+    host_pid: int,
+    children_by_ppid: dict[int, list[tuple[int, str]]],
+) -> bool:
+    """Return True if *host_pid* has non-benign descendants (allowing 1 hosted claude under lead-loop)."""
+    if host != "lead-loop":
+        return any(
+            not is_benign_background_child(host, command)
+            for _pid, command in children_by_ppid.get(host_pid, ())
+        )
+    claude_pids: list[int] = []
+    for child_pid, command in children_by_ppid.get(host_pid, ()):
+        if os.path.basename(command) == "claude":
+            claude_pids.append(child_pid)
+        elif not is_benign_background_child("claude", command):
+            return True
+    if len(claude_pids) > 1:
+        return True
+    for claude_pid in claude_pids:
+        for _grand_pid, command in children_by_ppid.get(claude_pid, ()):
+            if not is_benign_background_child("claude", command):
+                return True
     return False
 
 
@@ -832,20 +887,18 @@ def background_failure(pane: str, visible_lines: list[str]) -> str | None:
             except OSError:
                 ps_res = None
             if ps_res is not None and ps_res.returncode == 0:
-                has_bg_child = False
+                children_by_ppid: dict[int, list[tuple[int, str]]] = {}
                 for ps_line in ps_res.stdout.splitlines():
                     parts = ps_line.strip().split(None, 2)
                     if len(parts) >= 3:
                         try:
+                            pid = int(parts[0])
                             ppid = int(parts[1])
                         except ValueError:
                             continue
-                        if ppid == host_pid:
-                            command = parts[2].strip()
-                            if not is_benign_background_child(host, command):
-                                has_bg_child = True
-                                break
-                if has_bg_child:
+                        command = parts[2].strip()
+                        children_by_ppid.setdefault(ppid, []).append((pid, command))
+                if _has_active_background_child(host, host_pid, children_by_ppid):
                     return "background"
                 bg_process_check_ok = True
 
