@@ -315,7 +315,11 @@ class EntryTermCliTest(unittest.TestCase):
 
         lead_usage = run.orcboard("lead", cwd=self.tmp)
         self.assertEqual(lead_usage.code, 2)
-        self.assertIn("用法：orcboard lead", lead_usage.out)
+        self.assertIn("用法：orcboard lead <project> [--hc | --backend <hc|herdr>]", lead_usage.out)
+
+        lead_conflict = run.orcboard("lead", "alpha", "--hc", "--backend", "herdr", cwd=self.tmp)
+        self.assertEqual(lead_conflict.code, 2)
+        self.assertIn("orcboard lead <project>", lead_conflict.out + lead_conflict.err)
 
 
 class EntryErrorMappingTest(unittest.TestCase):

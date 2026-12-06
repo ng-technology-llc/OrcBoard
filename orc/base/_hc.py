@@ -400,7 +400,7 @@ def _project_for_term(term: dict) -> str:
         return orc_project.strip()
     where = labels.get("where")
     if isinstance(where, str) and where.strip():
-        parts = [part for part in where.strip().split("/") if part]
+        parts = [part.strip() for part in where.strip().split("/") if part.strip()]
         if parts:
             return parts[0]
 
@@ -1636,9 +1636,15 @@ def _resolve_event_term_meta(
             else:
                 labels[k] = str(v)
 
-    project = labels.get("orc.project") or data.get("project")
+    raw_project = labels.get("orc.project")
+    if isinstance(raw_project, str) and raw_project.strip():
+        project: object = raw_project.strip()
+    else:
+        raw_data_project = data.get("project")
+        project = raw_data_project.strip() if isinstance(raw_data_project, str) and raw_data_project.strip() else None
     if (not isinstance(project, str) or not project.strip()) and raw_type != "labels":
-        project = cached.get("project")
+        raw_cached_project = cached.get("project")
+        project = raw_cached_project.strip() if isinstance(raw_cached_project, str) and raw_cached_project.strip() else None
     if not isinstance(project, str) or not project.strip():
         cwd = (data.get("cwd") if raw_type != "foreground" else None) or cached.get("cwd")
         if labels or (isinstance(cwd, str) and cwd):
@@ -1666,7 +1672,11 @@ def _resolve_event_term_meta(
     if not isinstance(name, str) or not name:
         title = data.get("title") or cached.get("title")
         name = _strip_ansi(title) if isinstance(title, str) and title else None
-    return labels, project if isinstance(project, str) and project else None, name if isinstance(name, str) and name else None
+    return (
+        labels,
+        project.strip() if isinstance(project, str) and project.strip() else None,
+        name if isinstance(name, str) and name else None,
+    )
 
 
 def _make_event(
