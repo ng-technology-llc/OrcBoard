@@ -24,7 +24,6 @@ import readonly
 import common.beats as beats
 from collect import transcript_locate, transcript_progress, transcript_reader
 from domain import lead_wake as domain_lead_wake
-from domain import question_text
 import store.db as store_db
 from collect import relays
 from common.names import is_lead_name
@@ -676,16 +675,13 @@ class Watcher:
                     first_read_bytes += path.stat().st_size
                 except OSError:
                     pass
-            messages, _ = self.reader.read(path, a["agent"])
+            self.reader.read(path, a["agent"])
             if a["agent_status"] != "working":
                 # When a stopped agent last wrote its transcript is when its turn ended.
                 try:
                     facts["stopped"][a["pane_id"]] = path.stat().st_mtime
                 except OSError:
                     pass
-                # Herdr judges a stopped agent by its screen; the transcript knows whether anyone answered its last words.
-                if messages and messages[-1].role == "agent":
-                    facts["replies"][a["pane_id"]] = {"asks": question_text.asks_user(self.reader.last_reply(path))}
                 if a["agent_status"] == "idle":
                     continue
             streak = transcript_progress.failure_streak(self.reader.commands(path))

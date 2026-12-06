@@ -1,4 +1,4 @@
-"""Recognition of Owner answers and lead waiting lists from conversation."""
+"""Recognition of lead waiting lists and recent lead turns from conversation."""
 
 from __future__ import annotations
 
@@ -6,21 +6,36 @@ import re
 from datetime import datetime
 
 from common import timefmt
-from domain.chat import same_lead_turn
-from domain.lead_asks import is_clarification_answer, lead_ask_state
-from domain.question_text import (
-    _LEAD_ASK_LIST,
-    _LEAD_WAITING_ISSUE,
-    _MARKDOWN_HEADING,
-    _OWNER_ANSWER,
-    _OWNER_ANSWER_LINE,
-    _lead_waiting_head,
-    _plain_lead_text,
-    similar_questions,
-)
 
 CHAT_RETENTION_SECONDS = 7 * 86400
-ANSWER_LEAD_SECONDS = 7 * 86400
+
+_LEAD_ASK_LIST = re.compile(r"^\s*(?:\d+[.、)]|[-*+])\s+(.+)$")
+_LEAD_WAITING_HEAD = re.compile(
+    r"^(在等你、现在不用回的|在等你|等你动手)\s*[：:]\s*(.*)$"
+)
+_LEAD_WAITING_ISSUE = re.compile(r"#(\d+)")
+_MARKDOWN_HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
+
+
+def _plain_lead_text(text):
+    text = str(text or "").strip()
+    text = re.sub(r"^\s*[-*+]\s+", "", text)
+    text = text.replace("**", "").replace("__", "")
+    text = re.sub(r"^`([^`]*)`$", r"\1", text)
+    return text.strip()
+
+
+def _lead_waiting_head(line):
+    """The text after a 「在等你、现在不用回的：」 heading, or None when the line is something else."""
+    raw = str(line or "").strip()
+    if not raw:
+        return None
+    if raw.startswith(">"):
+        raw = raw.lstrip(">").strip()
+    raw = _MARKDOWN_HEADING.sub("", raw)
+    match = _LEAD_WAITING_HEAD.match(_plain_lead_text(raw))
+    return match[2] if match else None
+
 
 def _message_ts(message):
     value = (message or {}).get("at")
@@ -32,96 +47,6 @@ def _message_ts(message):
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
     except (TypeError, ValueError):
         return None
-
-
-def _answer_record(question, answer, at):
-    question = str(question or "").strip()
-    answer = str(answer or "").strip()
-    if not question or not answer or is_clarification_answer(answer):
-        return None
-    return {"question": question, "answer": answer, "at": at}
-
-
-def owner_answers(text):
-    """Each ``回答「Q」：A`` line of one Owner message, as (question, answer).
-
-    A line without the prefix continues the answer above it, so a multi-line
-    answer stays whole and a batch of answers gives one pair per line.
-    """
-    found = []
-    for line in str(text or "").split("\n"):
-        match = _OWNER_ANSWER_LINE.match(line)
-        if match:
-            found.append([match.group("question"), match.group("answer")])
-        elif found:
-            found[-1][1] = f"{found[-1][1]}\n{line}"
-    return [(question, answer.strip()) for question, answer in found]
-
-
-def answered_questions(chat, now=None):
-    """Recover explicit and chat-only answers from one lead conversation.
-
-    Explicit ``回答「Q」：A`` messages are answers. A normal Owner message also
-    answers the lead's open asks when the next lead reply no longer lists them.
-    """
-    now = timefmt.utc_now().timestamp() if now is None else float(now)
-    cutoff = now - ANSWER_LEAD_SECONDS
-    items = [item for item in (chat or []) if isinstance(item, dict)]
-    records = []
-    previous_asks = []
-    owner_reply = None
-
-    def remember(question, answer, at):
-        record = _answer_record(question, answer, at)
-        if record and record not in records:
-            records.append(record)
-
-    def flush_lead(item):
-        nonlocal previous_asks, owner_reply
-        state = lead_ask_state(item.get("text"), item.get("at"))
-        current = state["asks"] if state["fixed"] else []
-        if owner_reply is not None and previous_asks:
-            for ask in previous_asks:
-                question = str(ask.get("question") or "").strip()
-                if question and not any(
-                    similar_questions(question, listed.get("question"))
-                    for listed in current
-                ):
-                    remember(question, "（聊天中回复）", owner_reply.get("at"))
-        previous_asks = [dict(ask) for ask in current]
-        owner_reply = None
-
-    pending_lead = None
-    for item in items:
-        who = item.get("who")
-        text = item.get("text")
-        at = item.get("at")
-        ts = _message_ts(item)
-        if ts is not None and ts < cutoff:
-            pending_lead = None
-            previous_asks = []
-            owner_reply = None
-            continue
-        if who == "lead" and isinstance(text, str):
-            if pending_lead is not None and not same_lead_turn(pending_lead, item):
-                flush_lead(pending_lead)
-            pending_lead = item
-            continue
-        if pending_lead is not None:
-            flush_lead(pending_lead)
-            pending_lead = None
-        if who == "you" and isinstance(text, str):
-            explicit = _OWNER_ANSWER.match(text)
-            if explicit:
-                for question, answer in owner_answers(text):
-                    if not is_clarification_answer(answer):
-                        remember(question, answer, at)
-                owner_reply = None
-            elif not is_clarification_answer(text):
-                owner_reply = {"text": text, "at": at}
-    if pending_lead is not None:
-        flush_lead(pending_lead)
-    return records
 
 
 def recent_leads(chat, now=None):

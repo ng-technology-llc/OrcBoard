@@ -3,25 +3,20 @@
 import re
 from datetime import datetime, timezone
 
-import infer
-from domain import catchup, chat, hook_asks, lead_asks, owner_answers, question_text
+from domain import catchup, chat, hook_asks, owner_answers
 from collect.relays import running_relays
 from collect.seat import _workspace_seat
-from common.log import _log_line
 from common.models import model_display_name
 from common.names import is_lead_name
 from common.timefmt import _age, _parse_ts
 from domain.anomalies import stamp_anomaly_since, watchdog_view
 from domain.ask_cards import (
-    _mark_conversation_cards,
     _shown_file_cards,
     clean_summary,
     file_answer_cards,
-    open_file_question_ids,
     operate_steps,
     owner_turn,
     resolve_lead_dialog,
-    split_answered_asks,
     track_operate,
 )
 from domain.asks import (
@@ -29,21 +24,7 @@ from domain.asks import (
     SHELVE_SECONDS,
     WAIT_ALERT_SECONDS,
     _brief_operate,
-    _only_referred_report,
-    _waiting_question,
-    active_ask_records,
-    ask_answered,
-    ask_dismissed,
-    ask_id,
-    card_key,
-    clear_conversation_asks,
-    enrich_ask,
-    fallback_lead_ask,
-    fallback_question,
-    fallback_waiting_ask,
-    lead_referred_only,
     resolve_lead_question,
-    sync_ask_records,
     terminal_approval,
 )
 from domain.glance import (
@@ -72,7 +53,6 @@ from domain.lead import (
     DONE_LOG_SECONDS,
     _blank_lead_report,
     _brief_done,
-    _clear_inferred_lead_ask,
     _lead_mode,
     done_log,
     lead_health_view,
@@ -231,7 +211,6 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
 
     ws_leads = {}
     ws_conflicts = {}
-    lead_panes = {}
     for ws in snapshot.get("workspaces") or []:
         wid = ws["workspace_id"]
         rows = by_ws.get(wid, [])
@@ -241,15 +220,12 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
             if fallback:
                 lead_cand["seat_fallback"] = True
             ws_leads[wid] = lead_cand
-            lead_panes[wid] = lead_cand["pane"]
         if conflict:
             ws_conflicts[wid] = conflict
 
     # #2615: the remote agents, after the leads are settled (a remote agent never becomes a lead) and before the
     # projects are built, so the ones a project's prefix takes go through the same steps as its local agents.
     remote_loose, remote_pointers = _add_remote_rows(by_ws, snapshot, machines, tracker, now, gh, facts)
-
-    claimed_questions = open_file_question_ids(facts, lead_panes)
 
     names = project_names(snapshot.get("workspaces"), gh.get("repos"),
                           panes=snapshot.get("panes"), agents=snapshot.get("agents"))
@@ -264,7 +240,6 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
         panes = [r["pane"] for r in rows if r.get("pane")]
         last_activity_at = _project_last_activity(wid, panes, tracker, now, facts, gh)
         state = tracker.projects.get(wid) or {}
-        herdr_status = {r["pane"]: r["status"] for r in rows}
         _unanswered(rows, facts.get("replies") or {})
         _annotate(rows, facts, state.get("children") or {})
         lead = ws_leads.get(wid)
@@ -312,9 +287,7 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
             current_fp = lead_facts.get("fp")
             last_you_at = lead_facts.get("last_you_at")
             last_lead = lead_facts.get("last_lead") or {}
-            recent_leads = lead_facts.get("messages") or []
             lead_turns = (facts.get("lead_turns") or {}).get(wid) or {} if facts else {}
-            last_reply = lead_turns.get("last_reply")
             pending_tool = lead_turns.get("pending_tool")
             screen_dialogs = facts.get("screen_dialogs") or {}
             # A question the hook registered is the card, ahead of the screen and the transcript (#1380).
@@ -327,67 +300,27 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
                 )
                 if dialog:
                     dialog = {**dialog, "source": "screen" if dialog["tool_id"].startswith("screen:") else "transcript"}
-            latest_asks = lead_asks.lead_ask_state(
-                last_lead.get("text"),
-                last_lead.get("at"),
-            )
-            parsed_asks = [
-                {**ask, "ask_id": ask_id(ask)}
-                for ask in latest_asks["asks"]
-            ]
-            latest_asks["asks"] = parsed_asks
-            referred_only = lead_referred_only(last_lead.get("text"), last_lead.get("at"))
-            no_real_ask = _only_referred_report(last_lead.get("text"))
-            if no_real_ask:
-                _clear_inferred_lead_ask(lead, herdr_status[lead["pane"]])
-            # #546/#681: a usable questions.json of this lead is the only source of its questions. Every card guessed
-            # from its words is cleared (once, logged) and none is written while the file is in use.
+            # #546/#681/#285: a usable questions.json of this lead and terminal dialogs are the sole sources of its questions.
             takeover = file_answer_cards(
                 (facts.get("lead_questions") or {}).get(wid), lead.get("pane"),
             )
             file_in_use = takeover is not None
-            if file_in_use:
-                gone = clear_conversation_asks(tracker, wid, now)
-                if gone:
-                    _log_line(f"#681 {wid}: questions.json in use, cleared {len(gone)} guessed question(s): "
-                              + " | ".join(gone))
             entry = tracker.lead_reports.get(wid)
             lead_report = None
-            from_brief = False
             operate = ""
-            if referred_only:
-                rep = {
-                    "headline": "",
-                    "asks": [],
-                    "done": [],
-                    "next": "",
-                    "covered_at": last_lead.get("at") or "",
-                }
-                entry = {}
-            elif entry and entry.get("pane") == lead["pane"] and entry.get("report"):
+            if entry and entry.get("pane") == lead["pane"] and entry.get("report"):
                 rep = dict(entry["report"])
-                from_brief = True
-            elif parsed_asks or (lead.get("status") == "blocked" and not dialog):
+            elif lead.get("status") == "blocked" and not dialog:
                 entry = {}
                 rep = {
                     "headline": "",
                     "asks": [],
                     "done": [],
-                    "next": "",
+                    "next": [],
                     "covered_at": last_lead.get("at") or "",
                 }
             else:
                 rep = None
-            waits_for_reply = lead_asks.lead_waits_for_owner(last_lead.get("text"))
-            if rep is None and waits_for_reply:
-                entry = {}
-                rep = {
-                    "headline": "",
-                    "asks": [],
-                    "done": [],
-                    "next": "",
-                    "covered_at": last_lead.get("at") or "",
-                }
             if rep is not None:
                 covered_at = rep.get("covered_at") or ""
                 stale = not chat.fingerprints_match(entry.get("fp"), current_fp)
@@ -405,135 +338,14 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
                         default=None,
                     )
                 covered_ts = _parse_ts(covered_at)
-                clicked_after_covered = any(
-                    isinstance(record, dict)
-                    and (answer_ts := _parse_ts(record.get("at"))) is not None
-                    and covered_ts is not None
-                    and answer_ts > covered_ts
-                    for record in answers.values()
-                )
                 # The Owner's newest message, a click included, that the brief has not covered yet.
                 owner_replied = (
                     covered_ts is not None
                     and last_you_ts is not None
                     and last_you_ts > covered_ts
                 )
-                answered_by_message = owner_replied and not clicked_after_covered
-                if not latest_asks["fixed"] and not owner_replied:
+                if not owner_replied:
                     operate = _brief_operate(rep, last_lead.get("at"), covered_ts, now)
-                if not file_in_use:
-                    sync_ask_records(
-                        tracker,
-                        wid,
-                        [dict(ask) for ask in parsed_asks] if latest_asks["fixed"]
-                        else [
-                            dict(ask) for ask in rep.get("asks", [])
-                            if isinstance(ask, dict) and not infer.asks_owner_to_operate(ask)
-                        ],
-                        None if latest_asks["fixed"] else rep.get("cleared"),
-                        latest_asks["fixed"],
-                        now,
-                        brief=from_brief and not latest_asks["fixed"],
-                    )
-                merged_asks = (
-                    [dict(ask) for ask in parsed_asks]
-                    if latest_asks["fixed"]
-                    else active_ask_records(tracker, wid)
-                )
-                if latest_asks["fixed"]:
-                    merged_asks = [
-                        ask for ask in merged_asks
-                        if last_you_ts is None
-                        or (
-                            ask.get("q")
-                            and str(ask.get("from_at") or "") == str(last_lead.get("at") or "")
-                        )
-                        or (
-                            ask.get("q")
-                            and ask_id(ask) in answers
-                        )
-                        or _parse_ts(ask.get("from_at")) is None
-                        or _parse_ts(ask.get("from_at")) > last_you_ts
-                    ]
-                elif owner_replied:
-                    # A free-form lead message keeps its brief cards until the brief has
-                    # read the Owner's newer message; they come back unless it resolved them.
-                    merged_asks = []
-                dismissed = tracker.lead_dismissed.get(wid) or {}
-                merged_asks = [
-                    ask for ask in merged_asks
-                    if not ask_dismissed(ask, dismissed)
-                ]
-                ask_again = lead_asks.asks_again(last_lead.get("text"))
-                merged_asks, answered_notes = split_answered_asks(
-                    merged_asks,
-                    tracker.lead_answered.get(wid),
-                    now,
-                    ask_again=ask_again,
-                )
-                merged_asks = [
-                    enrich_ask(
-                        {**ask, "ask_id": ask_id(ask)},
-                        recent_leads,
-                        now,
-                        relisted=(
-                            bool(ask.get("relisted"))
-                            or any(
-                                question_text.same_question(ask, prior)
-                                for prior in parsed_asks
-                            )
-                        ),
-                    )
-                    for ask in merged_asks
-                ]
-                asks = [
-                    {
-                        **ask,
-                        "ask_id": ask_id(ask),
-                        "card_key": card_key(ask),
-                        "answered": False,
-                    }
-                    for ask in merged_asks
-                ]
-                if waits_for_reply and not asks and not lead.get("dialog") and not answered_notes and not operate:
-                    question = _waiting_question(last_lead.get("text"), names.get(wid) or wid)
-                    fallback = fallback_waiting_ask(last_lead.get("text"), question, last_lead.get("at"))
-                    dismissed = tracker.lead_dismissed.get(wid) or {}
-                    if (
-                        not ask_answered(fallback, tracker.lead_answers.get(wid), last_lead.get("at"))
-                        and not ask_dismissed(fallback, dismissed)
-                        and not lead.get("answered_notes")
-                    ):
-                        asks = [{
-                            **fallback,
-                            "ask_id": ask_id(fallback),
-                            "card_key": card_key(fallback),
-                            "answered": False,
-                        }]
-                # #2310: a lead using questions.json asks only through that file, never through waiting_on_owner.
-                waiting_on_owner = (
-                    "" if latest_asks["fixed"] or file_in_use
-                    else str(rep.get("waiting_on_owner") or "").strip()
-                )
-                waiting_answered = bool(waiting_on_owner and answered_by_message)
-                if waiting_on_owner and not waiting_answered and not owner_replied and not asks and not operate:
-                    # The lead waits on something no card lists: one card answers it.
-                    fallback = fallback_lead_ask(waiting_on_owner, last_lead.get("at"), last_lead.get("text"))
-                    dismissed = tracker.lead_dismissed.get(wid) or {}
-                    if (
-                        fallback
-                        and not ask_answered(fallback, tracker.lead_answers.get(wid), last_lead.get("at"))
-                        and not ask_dismissed(fallback, dismissed)
-                    ):
-                        asks = [{
-                            **fallback,
-                            "ask_id": ask_id(fallback),
-                            "card_key": card_key(fallback),
-                            "answered": False,
-                        }]
-                if not asks:
-                    # 需要你回 is only written beside a card the Owner can answer.
-                    waiting_on_owner = ""
                 rep_model = rep.get("model")
                 if rep_model:
                     rep_model = model_display_name(rep_model, available=available_models)
@@ -543,9 +355,9 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
                     rep_model = model_display_name(fallback_to, available=available_models)
                 lead_report = {
                     "headline": rep.get("headline", ""),
-                    "waiting_on_owner": waiting_on_owner,
-                    "waiting_answered": waiting_answered,
-                    "asks": asks,
+                    "waiting_on_owner": "",
+                    "waiting_answered": False,
+                    "asks": [],
                     "done": _brief_done(
                         (gh.get("repos") or {}).get(wid), gh, tracker, now
                     ),
@@ -556,22 +368,19 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
                     "model": rep_model,
                     "fallback": rep.get("fallback"),
                 }
-                lead["answered_notes"] = answered_notes
+                lead["answered_notes"] = []
                 if isinstance(rep.get("meta"), dict):
                     lead_report["meta"] = dict(rep["meta"])
             lead["report"] = lead_report
             lead["recently_cleared"] = list(reversed((tracker.lead_ask_cleared.get(wid) or [])[-10:]))
             lead["last_exchange"] = lead_facts.get("last_exchange")
             # A wait only the transcript's words suggest (#425) names no question and gets no card.
-            guessed = (
-                bool(lead.get("inferred_wait")) and not dialog and not waits_for_reply
-                and not (lead_report or {}).get("asks")
-            )
+            guessed = bool(lead.get("inferred_wait")) and not dialog
             lead["question"] = "" if guessed else resolve_lead_question(
                 lead_report,
-                last_reply,
+                None,
                 pending_tool,
-                lead.get("status")
+                lead.get("status"),
             )
             lead["dialog"] = dialog
             lead["terminal_approval"] = (
@@ -580,59 +389,14 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
             question_decides = str(lead.get("question") or "").startswith("lead 请你决定：")
             if question_decides and lead_report is None and not lead.get("dialog"):
                 lead_report = _blank_lead_report((gh.get("repos") or {}).get(wid), gh, tracker, now)
-            if referred_only or no_real_ask:
-                _clear_inferred_lead_ask(lead, herdr_status[lead["pane"]])
-            if lead_report is not None:
-                report_asks = lead_report.get("asks") or []
-                if lead.get("answered_notes") and not report_asks and not lead.get("dialog"):
-                    lead["decide"] = False
-                    lead["needs_you"] = False
-                    lead["alert"] = False
-                    lead["question"] = ""
-                waits_on_you = (
-                    lead["decide"]
-                    or waits_for_reply
-                    or str(lead.get("question") or "").startswith("lead 请你决定：")
-                )
-                if (
-                    waits_on_you
-                    and not report_asks
-                    and not lead.get("dialog")
-                    and not lead.get("terminal_approval")
-                    and not referred_only
-                    and not no_real_ask
-                    and not operate
-                ):
-                    question = fallback_question(lead, last_reply, last_lead)
-                    fallback = fallback_lead_ask(
-                        question, last_lead.get("at"), last_lead.get("text"),
-                    )
-                    dismissed = tracker.lead_dismissed.get(wid) or {}
-                    if (
-                        fallback
-                        and not ask_answered(fallback, tracker.lead_answers.get(wid), last_lead.get("at"))
-                        and not ask_dismissed(fallback, dismissed)
-                        and not lead.get("answered_notes")
-                    ):
-                        lead_report["asks"] = [{
-                            **fallback,
-                            "ask_id": ask_id(fallback),
-                            "card_key": card_key(fallback),
-                            "answered": False,
-                        }]
-                        lead["report"] = lead_report
-            # #546: a usable questions.json replaces conversation cards, including the fallbacks above.
+                lead["report"] = lead_report
+            # #546: a usable questions.json replaces any empty asks list.
             if takeover and lead_report is None:
                 # #650: the file's open questions are cards whether or not a brief was made: a successor lead with no
                 # brief yet used to show none of them, while its questions were open on file.
                 lead_report = _blank_lead_report((gh.get("repos") or {}).get(wid), gh, tracker, now)
             if lead_report is not None and takeover is not None:
                 lead_report["asks"] = _shown_file_cards(takeover, tracker, wid, last_lead.get("at"))
-                lead["report"] = lead_report
-            elif lead_report is not None:
-                lead_report["asks"] = _mark_conversation_cards(
-                    lead_report.get("asks") or [], claimed_questions,
-                )
                 lead["report"] = lead_report
             report_asks = (lead_report or {}).get("asks") or []
             # #692: a card the Owner already answered (已回答待确认) waits on the lead, not on the Owner. It stays in
@@ -704,10 +468,7 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
                 }
             else:
                 lead["report_status"] = None
-            if (
-                operate and not lead["open_asks"] and not lead.get("terminal_approval")
-                and not referred_only and not no_real_ask
-            ):
+            if operate and not lead["open_asks"] and not lead.get("terminal_approval"):
                 # #681: the lead asked the Owner to act (run a command): 待你操作, no card, not in 待你回答.
                 lead.pop("inferred_wait", None)
                 lead.update(needs_you=True, decide=True, question=f"{OPERATE_PREFIX}{operate}")
@@ -734,7 +495,7 @@ def build_board(snapshot, tracker, now, facts=None, running_brief=None, availabl
                     "said": operate_steps(last_lead.get("text")),
                     "at": last_lead.get("at") or "",
                 }
-            if lead["open_asks"] and not referred_only:
+            if lead["open_asks"]:
                 if lead.pop("inferred_wait", None):
                     # A sure card answers the wait the words only hinted at: shown as the card always was (asked keeps
                     # the prompt box live, alert after the usual half hour).

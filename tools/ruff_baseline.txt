@@ -4,18 +4,13 @@
 # 修掉一条后运行：python3 -I tools/check_ruff.py --update-baseline
 act/send.py | F401 | 2
 auto_notify.py | F401 | 1
-autoresume.py | F401 | 1
 domain/anomalies.py | F401 | 1
 domain/anomalies.py | F811 | 1
 domain/ask_cards.py | F401 | 2
-domain/asks.py | F401 | 2
-domain/owner_answers.py | F401 | 1
-domain/question_text.py | F401 | 1
 jobs/inferrer.py | F401 | 1
 jobs/inferrer.py | F601 | 1
 jobs/inferrer.py | F841 | 3
 jobs/ui_publish.py | F841 | 1
-outcomes.py | F841 | 1
 perf.py | F401 | 1
 replies.py | F401 | 8
 resources.py | F841 | 1
@@ -24,5 +19,5 @@ tools/check_layers.py | F401 | 1
 tools/check_patch_targets.py | F401 | 1
 tools/perf_budget.py | F401 | 2
 tools/perf_budget.py | F841 | 3
-web/app.py | F401 | 6
+web/app.py | F401 | 5
 web/static.py | F401 | 1
