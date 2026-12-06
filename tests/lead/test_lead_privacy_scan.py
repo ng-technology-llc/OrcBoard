@@ -1480,8 +1480,9 @@ class RefNameTests(unittest.TestCase):
 
     def test_ref_option_names_refs_to_scan(self):
         """新参数 `commits --ref <引用名>`，可以给多次：只当名字扫（CI 给的 REF 本地不一定有这个引用），
-        剥掉层级前缀；`refs/pull/<编号>/merge` 这种照旧不报。"""
-        repo = refs_checkout()
+        剥掉层级前缀；`refs/pull/<编号>/merge` 这种照旧不报。
+        检出用停在第二个提交的普通分支（`HEAD~1..HEAD` 要有父提交可取；当前分支名干净，不掺进结论）。"""
+        repo = worktree_of("clean", CLEAN_BRANCH)
         cases = [(name, (value,), True) for name, value in self.HITS]
         cases += [
             ("远端分支「组织/名字#数字」", (remotes(ref(ORG_REPO, 3)),), True),
