@@ -20,6 +20,7 @@ from unittest import mock
 from orc.base import terminal
 from tests.lead.test_base_watch import (
     BLOCKED_TEXT,
+    PREFIX,
     BaseCase,
     PR,
     REMOTE,
@@ -507,6 +508,92 @@ class MergeBatchRemovedCase(BaseCase):
         finally:
             os.chdir(prev_cwd)
 
+
+class WatchLockCleanupCase(BaseCase):
+    """watch.lock 只由仍持锁的后台循环 watch.py 在退出时清掉；一次性运行与被替代退出不动别人的锁（#283）。"""
+
+    RED_LINE = "wake: main-red c9c9c9c9c 编的失败：单元测试"
+
+    def seed_seen(self):
+        (self.coord / "watch.json").write_text(
+            json.dumps({"seen_wakes": {}, "seen_merged": {}, "seen_red": {}}), encoding="utf-8"
+        )
+
+    def seed_seen_and_red(self):
+        """watch.json 已有全空的 seen_* 基线，再放一个红标：下一轮快扫就报它并退出。"""
+        self.seed_seen()
+        (self.coord / "main-red").write_text(
+            json.dumps({"last_sha": "c9" * 20, "failure": "编的失败：单元测试"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def run_replaced_loop(self, new_owner):
+        """后台循环跑完第一轮、等下一轮快扫时，一个新的 watch.py 认领了协作目录；返回 (退出码, 输出行, 等待次数)。"""
+        sleeps = []
+
+        class _StopLoop(BaseException):
+            pass
+
+        def take_over(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) > 1:
+                raise _StopLoop
+            watch.claim_watch(str(self.coord), pid=new_owner)
+
+        argv = [
+            "watch.py", "--prefix", PREFIX, "--coord-dir", str(self.coord),
+            "--interval", "300", "--quick-interval", "45",
+        ]
+        env = {**self.env(), **fake_env()}
+        out = io.StringIO()
+        prev_cwd = os.getcwd()
+        os.chdir(self.project)
+        try:
+            with mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(watch, "orphan_reason", return_value=""), \
+                    mock.patch.object(watch, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=take_over)), \
+                    contextlib.redirect_stdout(out):
+                code = watch.main()
+        finally:
+            os.chdir(prev_cwd)
+        return code, out.getvalue().splitlines(), sleeps
+
+    def test_watch_lock_is_removed_only_by_its_loop_mode_owner(self):
+        lock = self.coord / "watch.lock"
+
+        with self.subTest(run="--interval 1 叫醒退出"):
+            self.seed_seen_and_red()
+            done = lead(
+                "watch.py", "--prefix", PREFIX, "--coord-dir", self.coord,
+                "--interval", "1", "--quick-interval", "0.2",
+                cwd=self.project, env=self.env(),
+            )
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertEqual(done.out.splitlines(), [self.RED_LINE])
+            self.assertFalse(lock.exists(), "后台循环正常叫醒退出后仍留着自己的 watch.lock")
+
+        for extra in (["--once"], ["--interval", "0"]):
+            with self.subTest(run=" ".join(extra)):
+                self.seed_seen_and_red()
+                lock.write_text("424242\n", encoding="utf-8")
+                done = lead(
+                    "watch.py", "--prefix", PREFIX, "--coord-dir", self.coord, *extra,
+                    cwd=self.project, env=self.env(),
+                )
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(done.out.splitlines(), [self.RED_LINE])
+                self.assertEqual(lock.read_text(encoding="utf-8"), "424242\n")
+
+        with self.subTest(run="被新的 watch.py 替代后退出"):
+            (self.coord / "main-red").unlink(missing_ok=True)
+            self.seed_seen()
+            new_owner = 424243 if os.getpid() != 424243 else 424244
+            code, lines, sleeps = self.run_replaced_loop(new_owner)
+            self.assertEqual(code, 0)
+            self.assertEqual(sleeps, [45.0])
+            self.assertEqual(lines, [f"watch: replaced by {new_owner}"])
+            self.assertEqual(lock.read_text(encoding="utf-8"), f"{new_owner}\n")
 
 if __name__ == "__main__":
     unittest.main()
