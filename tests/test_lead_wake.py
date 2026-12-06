@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -14,6 +15,7 @@ from unittest import mock
 import act.lead_wake as lead_wake_act
 from act import owner_nudge, sendlog, web_push_runner
 import auto_notify
+import collect.relays
 import domain.anomalies as anomalies
 import domain.lead_wake as domain_lead_wake
 import lead_health
@@ -23,6 +25,10 @@ import readonly
 import store.db as store_db
 import store.state
 import watcher as watcher_mod
+
+
+# `_make_runner(pid_alive=_DEFAULT_PROBE)` leaves `pid_alive_fn` out, so the runner uses its default probe.
+_DEFAULT_PROBE = object()
 
 
 class _DummyPoller:
@@ -103,7 +109,7 @@ class TestLeadWake(unittest.TestCase):
 
     def _make_runner(self, *, snap_state, sent_list, gh_recent=None, gh_call=None, read_screen=None,
                      run_cmd=None, pid_alive=None, load_reader=None, sync_home=None,
-                     ntfy_calls=None, push_calls=None, events_fn=None, env=None):
+                     ntfy_calls=None, push_calls=None, events_fn=None, env=None, snapshot_fn=None):
         def _send_now(raw, now=None, poller=None, reader=None):
             sent_list.append(dict(raw))
             return {"id": f"lw-{len(sent_list)}", "status": "delivered", **raw}
@@ -123,10 +129,11 @@ class TestLeadWake(unittest.TestCase):
                 return 1, "", ""
             return 0, "", ""
 
+        probe_kwargs = {} if pid_alive is _DEFAULT_PROBE else {"pid_alive_fn": pid_alive or (lambda _pid: False)}
         return lead_wake_act.LeadWakeRunner(
             _DummyPoller(),
             use_events=False,
-            snapshot_fn=lambda: {"agents": list(snap_state["agents"]), "panes": [], "workspaces": []},
+            snapshot_fn=snapshot_fn or (lambda: {"agents": list(snap_state["agents"]), "panes": [], "workspaces": []}),
             events_fn=events_fn,
             read_screen_fn=read_screen or (lambda _pane: ""),
             github_recent_fn=gh_recent or _default_recent,
@@ -134,7 +141,7 @@ class TestLeadWake(unittest.TestCase):
             send_now_fn=_send_now,
             send_ntfy_fn=(lambda t, b: (ntfy_calls.append((t, b)) or True)) if ntfy_calls is not None else None,
             send_push_fn=(lambda t, b: (push_calls.append((t, b)) or {"sent": 1, "total": 1})) if push_calls is not None else None,
-            pid_alive_fn=pid_alive or (lambda _pid: False),
+            **probe_kwargs,
             run_cmd_fn=run_cmd or _default_cmd,
             load_reader=load_reader,
             load_alert_enabled_fn=lambda: load_reader is not None,
@@ -690,7 +697,7 @@ class TestLeadWake(unittest.TestCase):
         # Record a #250 20-min wait wake for issue 22 to verify conflict avoidance
         lead_wake_act.send_lead_wake(
             "alpha", "t1", "wait #22", dedup_key="wait:alpha:22", kind="wait_20m", issue=22, now=1767226000.0,
-            send_now_fn=lambda raw, **_kw: {"id": "w22", **raw},
+            send_now_fn=lambda raw, **_kw: {"id": "w22", "status": "delivered", **raw},
         )
         self.assertTrue(lead_wake_act.was_woken("", project="alpha", issue=22, within_seconds=600.0, now=1767226200.0))
 
@@ -862,7 +869,7 @@ class TestLeadWake(unittest.TestCase):
             github_recent_fn=lambda **_kw: github.ConditionalResult(
                 status=304, not_modified=True, from_cache=False, etag=None, body="", data=None, items=()
             ),
-            send_now_fn=lambda raw, **_kw: (sent_hc.append(dict(raw)) or {"id": "hc-1", **raw}),
+            send_now_fn=lambda raw, **_kw: (sent_hc.append(dict(raw)) or {"id": "hc-1", "status": "delivered", **raw}),
             sync_home=self.tmp / "missing-sync-hc",
             env={"ORCBOARD_LEAD_WAKE": "1"},
         )
@@ -931,7 +938,7 @@ class TestLeadWake(unittest.TestCase):
             github_recent_fn=lambda **_kw: github.ConditionalResult(
                 status=304, not_modified=True, from_cache=False, etag=None, body="", data=None, items=()
             ),
-            send_now_fn=lambda raw, **_kw: (sent_hr.append(dict(raw)) or {"id": "hr-1", **raw}),
+            send_now_fn=lambda raw, **_kw: (sent_hr.append(dict(raw)) or {"id": "hr-1", "status": "delivered", **raw}),
             sync_home=self.tmp / "missing-sync-hr",
             env={"ORCBOARD_LEAD_WAKE": "1"},
         )
@@ -972,7 +979,7 @@ class TestLeadWake(unittest.TestCase):
             if deliver_mode["fail"]:
                 raise TerminalError("pane unavailable", kind="transport")
             sent.append(dict(raw))
-            return {"id": f"lw-{len(sent)}", **raw}
+            return {"id": f"lw-{len(sent)}", "status": "delivered", **raw}
 
         def gh_recent(**_kw):
             if gh_mode["phase"] == "baseline":
@@ -1127,7 +1134,7 @@ class TestLeadWake(unittest.TestCase):
             github_recent_fn=lambda **_kw: github.ConditionalResult(
                 status=304, not_modified=True, from_cache=False, etag=None, body="", data=None, items=()
             ),
-            send_now_fn=lambda raw, **_kw: (sent1.append(dict(raw)) or {"id": f"r1-{len(sent1)}", **raw}),
+            send_now_fn=lambda raw, **_kw: (sent1.append(dict(raw)) or {"id": f"r1-{len(sent1)}", "status": "delivered", **raw}),
             sync_home=self.tmp / "missing-sync-r1",
             env={"ORCBOARD_LEAD_WAKE": "1"},
         )
@@ -1153,7 +1160,7 @@ class TestLeadWake(unittest.TestCase):
             github_recent_fn=lambda **_kw: github.ConditionalResult(
                 status=304, not_modified=True, from_cache=False, etag=None, body="", data=None, items=()
             ),
-            send_now_fn=lambda raw, **_kw: (sent2.append(dict(raw)) or {"id": f"r2-{len(sent2)}", **raw}),
+            send_now_fn=lambda raw, **_kw: (sent2.append(dict(raw)) or {"id": f"r2-{len(sent2)}", "status": "delivered", **raw}),
             send_ntfy_fn=lambda t, b: (ntfy2.append((t, b)) or True),
             send_push_fn=lambda t, b: (push2.append((t, b)) or {"sent": 1, "total": 1}),
             sync_home=self.tmp / "missing-sync-r2",
@@ -1382,7 +1389,7 @@ class TestLeadWake(unittest.TestCase):
                 use_events=False,
                 snapshot_fn=lambda: {"agents": list(agents), "panes": [], "workspaces": []},
                 github_recent_fn=fake_recent,
-                send_now_fn=lambda raw, **_kw: (sent.append(dict(raw)) or {"id": f"p-{len(sent)}", **raw}),
+                send_now_fn=lambda raw, **_kw: (sent.append(dict(raw)) or {"id": f"p-{len(sent)}", "status": "delivered", **raw}),
                 sync_home=self.tmp / "missing-sync-priv",
                 projects_provider=lambda snap, _p: [{
                     "project_key": "alpha",
@@ -1514,7 +1521,7 @@ class TestLeadWake(unittest.TestCase):
             if fail_send["on"]:
                 raise TerminalError("pane offline", kind="transport")
             sent.append(dict(raw))
-            return {"id": f"s4-{len(sent)}", **raw}
+            return {"id": f"s4-{len(sent)}", "status": "delivered", **raw}
 
         runner = lead_wake_act.LeadWakeRunner(
             _DummyPoller(),
@@ -1627,6 +1634,562 @@ class TestLeadWake(unittest.TestCase):
         missing_db_state = self.tmp / "uncreated-state-dir"
         with mock.patch.object(store.state, "STATE_PATH", missing_db_state / "state.json"):
             self.assertFalse(lead_wake_act.was_woken("missing-key", project="alpha", issue=1))
+
+    # -- #283 ①: unconfirmed sends and a blocked lead pane keep the wake unrecorded and every cursor in place --
+
+    def _confirm_runner(self, *, send_now, lead_status="idle"):
+        """Runner for project alpha whose lead pane `t1` reports `lead_status`; `send_now` stands in for outbox.send_now."""
+        agents, _ = self._project_ctx()
+        agents[0]["agent_status"] = lead_status
+        return lead_wake_act.LeadWakeRunner(
+            _DummyPoller(),
+            use_events=False,
+            snapshot_fn=lambda: {"agents": [dict(a) for a in agents], "panes": [], "workspaces": []},
+            read_screen_fn=lambda _pane: "",
+            github_recent_fn=lambda **_kw: github.ConditionalResult(
+                status=304, not_modified=True, from_cache=False, etag=None, body="", data=None, items=()
+            ),
+            send_now_fn=send_now,
+            pid_alive_fn=lambda _pid: False,
+            run_cmd_fn=lambda _argv, **_kw: (0, "", ""),
+            sync_home=self.tmp / "missing-sync-confirm",
+            projects_provider=lambda snap, _p: [{
+                "project_key": "alpha",
+                "checkout": self.repo_dir,
+                "coord_dir": self.coord_dir,
+                "coord_dirs": [self.coord_dir],
+                "prefix": "alp",
+                "repo": "example-org/alpha",
+                "agents": snap["agents"],
+                "lead_pane": "t1",
+            }],
+            env={"ORCBOARD_LEAD_WAKE": "1"},
+        )
+
+    def test_deliver_wake_status_fails_when_send_is_not_confirmed_delivered(self):
+        def raise_transport(_raw):
+            raise TerminalError("pane unavailable", kind="transport")
+
+        cases = (
+            ("verifying", 51, lambda raw: {"id": "lw-v", "status": "verifying", **raw}),
+            ("uncertain", 52, lambda raw: {"id": "lw-u", "status": "uncertain", **raw}),
+            ("no status", 53, lambda raw: {"id": "lw-n", **raw}),
+            ("not a mapping", 54, lambda _raw: None),
+            ("TerminalError", 55, raise_transport),
+        )
+        for label, issue, reply in cases:
+            with self.subTest(send_now=label):
+                attempts: list[dict] = []
+
+                def send_now(raw, *, _reply=reply, _attempts=attempts, **_kw):
+                    _attempts.append(dict(raw))
+                    return _reply(raw)
+
+                runner = self._confirm_runner(send_now=send_now)
+                dkey = f"s1:alpha:t2:blocked:{label}"
+                wake = {
+                    "project_key": "alpha",
+                    "lead_pane": "t1",
+                    "text": f"工人 alp-x{issue} 卡在阻塞状态",
+                    "dedup_key": dkey,
+                    "kind": "worker_alert",
+                    "issue": issue,
+                }
+                self.assertEqual(runner._deliver_wake_status(**wake, now=2000.0), "failed")
+                self.assertFalse(runner._deliver_wake(**wake, now=2015.0))
+                # Both attempts reached the sender: nothing was taken as already woken.
+                self.assertEqual(len(attempts), 2, attempts)
+                self.assertIsNone(lead_wake_act.get_wake_record(dkey))
+                self.assertFalse(lead_wake_act.was_woken(dkey))
+                self.assertFalse(lead_wake_act.was_woken("", project="alpha", issue=issue))
+
+    def test_deliver_wake_status_retries_after_unconfirmed_send_then_dedups(self):
+        reply = {"status": "uncertain"}
+        attempts: list[dict] = []
+
+        def send_now(raw, **_kw):
+            attempts.append(dict(raw))
+            return {"id": f"lw-{len(attempts)}", "status": reply["status"], **raw}
+
+        runner = self._confirm_runner(send_now=send_now)
+        dkey = "s3:red:alpha:main-red:deadbeef:1"
+        wake = {
+            "project_key": "alpha",
+            "lead_pane": "t1",
+            "text": "红标告警（main-red）：deadbeef failed CI",
+            "dedup_key": dkey,
+            "kind": "red_event",
+        }
+        self.assertEqual(runner._deliver_wake_status(**wake, now=3000.0), "failed")
+        self.assertIsNone(lead_wake_act.get_wake_record(dkey))
+
+        reply["status"] = "delivered"
+        self.assertEqual(runner._deliver_wake_status(**wake, now=3015.0), "sent")
+        record = lead_wake_act.get_wake_record(dkey)
+        self.assertIsNotNone(record)
+        self.assertEqual(record["meta"]["outbox_id"], "lw-2")
+
+        # A real ledger hit stays "deduped" and does not reach the sender again.
+        self.assertEqual(runner._deliver_wake_status(**wake, now=3030.0), "deduped")
+        self.assertFalse(runner._deliver_wake(**wake, now=3045.0))
+        self.assertEqual(len(attempts), 2, attempts)
+
+    def test_deliver_wake_status_skips_send_while_lead_pane_is_blocked(self):
+        attempts: list[dict] = []
+
+        def send_now(raw, **_kw):
+            attempts.append(dict(raw))
+            return {"id": f"lw-{len(attempts)}", "status": "delivered", **raw}
+
+        runner = self._confirm_runner(send_now=send_now, lead_status="blocked")
+        dkey = "s1:alpha:t2:blocked:4000"
+        wake = {
+            "project_key": "alpha",
+            "lead_pane": "t1",
+            "text": "工人 alp-x6 卡在阻塞状态",
+            "dedup_key": dkey,
+            "kind": "worker_alert",
+        }
+        self.assertEqual(runner._deliver_wake_status(**wake, now=4000.0), "failed")
+        self.assertFalse(runner._deliver_wake(**wake, now=4015.0))
+        self.assertEqual(attempts, [])
+        self.assertIsNone(lead_wake_act.get_wake_record(dkey))
+
+    def _hold_every_signal_until_delivered(self, mode):
+        """Baseline, then one round where every signal fires while delivery is not confirmed (`mode`), then recovery.
+
+        `mode` is a send_now status ("verifying", "uncertain") or "lead-blocked" (the lead pane reports blocked
+        while sends would succeed). Nothing may be recorded or advanced in that round; recovery delivers each
+        signal once and the round after it repeats none of them.
+        """
+        agents, _ = self._project_ctx(
+            extra_agents=[
+                {
+                    "pane_id": "t2",
+                    "name": "alp-x10",
+                    "agent_status": "idle",
+                    "turn": 1,
+                    "workspace": "alpha",
+                    "path": str(self.repo_dir),
+                },
+                {
+                    "pane_id": "t3",
+                    "name": "alp-x15",
+                    "agent_status": "working",
+                    "turn": 1,
+                    "workspace": "alpha",
+                    "path": str(self.repo_dir),
+                },
+            ]
+        )
+        snap_state = {"agents": agents}
+        reply = {"status": "delivered"}
+        attempts: list[dict] = []
+        delivered: list[dict] = []
+        gh_mode = {"phase": "baseline"}
+        load_state = {"high": False}
+
+        def send_now(raw, **_kw):
+            attempts.append(dict(raw))
+            if reply["status"] == "delivered":
+                delivered.append(dict(raw))
+            return {"id": f"lw-{len(attempts)}", "status": reply["status"], **raw}
+
+        def gh_recent(**_kw):
+            if gh_mode["phase"] == "baseline":
+                return github.ConditionalResult(
+                    status=200, not_modified=False, from_cache=False, etag='"c1"', body="[]", data=[],
+                    items=[{"number": 30, "state": "open", "title": "Existing", "labels": []}],
+                )
+            if gh_mode["phase"] == "new_issue":
+                return github.ConditionalResult(
+                    status=200, not_modified=False, from_cache=False, etag='"c2"', body="[]", data=[],
+                    items=[
+                        {"number": 30, "state": "open", "title": "Existing", "labels": []},
+                        {"number": 31, "state": "open", "title": "Pending retry issue", "labels": ["ready-for-agent"]},
+                    ],
+                )
+            return github.ConditionalResult(
+                status=304, not_modified=True, from_cache=False, etag='"c2"', body="", data=None, items=()
+            )
+
+        def gh_call(argv, **_kw):
+            if "issue" in argv and "view" in argv:
+                num = argv[argv.index("view") + 1]
+                return github.Result(
+                    argv=tuple(argv), returncode=0,
+                    stdout=json.dumps({"state": "CLOSED" if num == "10" else "OPEN"}), stderr="", kind=None,
+                )
+            return github.Result(argv=tuple(argv), returncode=0, stdout="{}", stderr="", kind=None)
+
+        runner = lead_wake_act.LeadWakeRunner(
+            _DummyPoller(),
+            use_events=False,
+            snapshot_fn=lambda: {"agents": [dict(a) for a in snap_state["agents"]], "panes": [], "workspaces": []},
+            read_screen_fn=lambda _pane: "› idle prompt waiting",
+            github_recent_fn=gh_recent,
+            github_call_fn=gh_call,
+            send_now_fn=send_now,
+            pid_alive_fn=lambda _pid: False,
+            run_cmd_fn=lambda _argv, **_kw: (0, "", ""),
+            load_reader=lambda: (
+                ((45.0, 45.0), 10.0, (lambda: (2, 4.0)), (lambda: ["pid 1 90.0% t"]))
+                if load_state["high"]
+                else ((1.0, 1.0), 60.0, (lambda: (0, 1.0)), (lambda: []))
+            ),
+            load_alert_enabled_fn=lambda: load_state["high"],
+            sync_home=self.tmp / "missing-sync-unconfirmed",
+            projects_provider=lambda snap, _p: [{
+                "project_key": "alpha",
+                "checkout": self.repo_dir,
+                "coord_dir": self.coord_dir,
+                "coord_dirs": [self.coord_dir],
+                "prefix": "alp",
+                "repo": "example-org/alpha",
+                "agents": snap["agents"],
+                "lead_pane": "t1",
+            }],
+            env={"ORCBOARD_LEAD_WAKE": "1"},
+        )
+
+        runner.run_once(now=1000.0)
+        self.assertEqual(attempts, [])
+
+        holds_path = self.coord_dir / "holds.json"
+        holds_path.write_text(
+            json.dumps({
+                "10": {"reason": "blocked", "until_merged": [10]},
+                "11": {"reason": "keep", "until_merged": [11]},
+            }),
+            encoding="utf-8",
+        )
+        (self.coord_dir / "main-red").write_text("deadbeef failed CI", encoding="utf-8")
+        (self.coord_dir / "relay-40.json").write_text(
+            json.dumps({"step": "merged", "issue": 40, "merged_sha": "4040404040404040404040404040404040404040"}),
+            encoding="utf-8",
+        )
+        (self.coord_dir / "relay-41.json").write_text(
+            json.dumps({
+                "step": "woken",
+                "issue": 41,
+                "stage_times": {"wakes": [{"reason": "review-failed", "woken_at": "1970-01-01T01:15:00Z"}]},
+            }),
+            encoding="utf-8",
+        )
+        (self.coord_dir / "relay-41.log").write_text(
+            "WAKE EMITTED: wake: review-failed 编的评审意见\n", encoding="utf-8"
+        )
+        snap_state["agents"][1]["agent_status"] = "blocked"  # Signal 1 on alp-x10
+        gh_mode["phase"] = "new_issue"
+        load_state["high"] = True
+        if mode == "lead-blocked":
+            snap_state["agents"][0]["agent_status"] = "blocked"
+        else:
+            reply["status"] = mode
+
+        # t=4600: holds, Signals 1-4 (alp-x15 has worked 60m unchanged) and the load alert all fire unconfirmed.
+        runner.run_once(now=4600.0)
+        if mode == "lead-blocked":
+            self.assertEqual(attempts, [])
+        else:
+            self.assertTrue(attempts)
+        self.assertEqual(delivered, [])
+        self.assertEqual(store_db.lead_wake_recent("alpha"), [])
+        self.assertEqual(set(json.loads(holds_path.read_text(encoding="utf-8")).keys()), {"10", "11"})
+
+        # t=4615: sends are confirmed and the lead is idle again (GitHub stays 304) -> every signal arrives once.
+        reply["status"] = "delivered"
+        snap_state["agents"][0]["agent_status"] = "idle"
+        gh_mode["phase"] = "not_modified"
+        runner.run_once(now=4615.0)
+        joined = "\n".join(s["text"] for s in delivered)
+        self.assertIn("alp-x10", joined)
+        self.assertIn("alp-x15", joined)
+        self.assertIn("红标告警（main-red）", joined)
+        self.assertIn("#40", joined)
+        self.assertIn("接力唤醒（#41）", joined)
+        self.assertIn("#31", joined)
+        self.assertIn("挂起条件已满足", joined)
+        self.assertIn("本机负载过高", joined)
+        self.assertEqual(list(json.loads(holds_path.read_text(encoding="utf-8")).keys()), ["11"])
+
+        # t=4630: everything above is now recorded; the next round repeats none of it.
+        before = len(delivered)
+        runner.run_once(now=4630.0)
+        self.assertEqual(delivered[before:], [])
+
+    def test_verifying_send_holds_every_signal_and_guard_until_delivered(self):
+        self._hold_every_signal_until_delivered("verifying")
+
+    def test_uncertain_send_holds_every_signal_and_guard_until_delivered(self):
+        self._hold_every_signal_until_delivered("uncertain")
+
+    def test_blocked_lead_pane_holds_every_signal_and_guard_without_sending(self):
+        self._hold_every_signal_until_delivered("lead-blocked")
+
+    # -- #283 ②: watch.lock counts only when its PID still runs watch.py (default probe) --
+
+    def _spawn_idle_process(self, argv):
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+        def _reap():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+        self.addCleanup(_reap)
+        return proc
+
+    def _live_non_watch_and_watch_pids(self):
+        """A live process whose command line has no watch.py, and a live one started as `.../watch.py`."""
+        other = self._spawn_idle_process([sys.executable, "-c", "import time; time.sleep(300)"])
+        script = self.tmp / "lead-scripts" / "watch.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("import time\ntime.sleep(300)\n", encoding="utf-8")
+        watcher = self._spawn_idle_process(
+            [sys.executable, str(script), "--prefix", "alp", "--coord-dir", str(self.coord_dir)]
+        )
+        return other.pid, watcher.pid
+
+    def test_is_legacy_watch_active_default_probe_checks_watch_py_command_line(self):
+        other_pid, watch_pid = self._live_non_watch_and_watch_pids()
+        lock = self.coord_dir / "watch.lock"
+        for label, probe in (("None", None), ("collect.relays.alive", collect.relays.alive)):
+            with self.subTest(pid_alive_fn=label, holder="reused pid, not watch.py"):
+                lock.write_text(f"{other_pid}\n", encoding="utf-8")
+                self.assertFalse(lead_wake_act.is_legacy_watch_active([self.coord_dir], pid_alive_fn=probe))
+            with self.subTest(pid_alive_fn=label, holder="watch.py"):
+                lock.write_text(f"{watch_pid}\n", encoding="utf-8")
+                self.assertTrue(lead_wake_act.is_legacy_watch_active([self.coord_dir], pid_alive_fn=probe))
+
+        # A custom hook keeps its contract: its answer alone decides, whatever the command line is.
+        with self.subTest(pid_alive_fn="custom hook says alive"):
+            lock.write_text(f"{other_pid}\n", encoding="utf-8")
+            self.assertTrue(
+                lead_wake_act.is_legacy_watch_active([self.coord_dir], pid_alive_fn=lambda pid: pid == other_pid)
+            )
+        with self.subTest(pid_alive_fn="custom hook says dead"):
+            lock.write_text(f"{watch_pid}\n", encoding="utf-8")
+            self.assertFalse(lead_wake_act.is_legacy_watch_active([self.coord_dir], pid_alive_fn=lambda _pid: False))
+
+    def test_runner_default_probe_wakes_through_watch_lock_of_reused_pid(self):
+        other_pid, watch_pid = self._live_non_watch_and_watch_pids()
+        lock = self.coord_dir / "watch.lock"
+        lock.write_text(f"{other_pid}\n", encoding="utf-8")
+        agents, _ = self._project_ctx()
+        snap_state = {"agents": agents}
+        snap_ok = {"on": True}
+
+        def snapshot():
+            if not snap_ok["on"]:
+                raise TerminalError("herdr unreachable", kind="transport")
+            return {"agents": list(snap_state["agents"]), "panes": [], "workspaces": []}
+
+        sent: list[dict] = []
+        runner = self._make_runner(
+            snap_state=snap_state, sent_list=sent, pid_alive=_DEFAULT_PROBE, snapshot_fn=snapshot
+        )
+
+        # Snapshot path (`run_once` project loop): the stale lock of a reused PID does not hold the wake back.
+        runner.push_event(
+            TerminalEvent(type="status", ref="t2", project="alpha", name="alp-x1", status="blocked", changed_at=30.0)
+        )
+        runner.run_once(now=40.0)
+        self.assertEqual(len([s for s in sent if "alp-x1" in s["text"]]), 1, sent)
+
+        # Snapshot-failure path: the same lock does not hold back "herdr 调不通".
+        snap_ok["on"] = False
+        runner.run_once(now=55.0)
+        self.assertEqual(len([s for s in sent if "herdr 调不通" in s["text"]]), 1, sent)
+
+        # A live watch.py still owns the project: the single backend stays out of its way.
+        snap_ok["on"] = True
+        lock.write_text(f"{watch_pid}\n", encoding="utf-8")
+        before = len(sent)
+        runner.push_event(
+            TerminalEvent(type="status", ref="t3", project="alpha", name="alp-x2", status="blocked", changed_at=60.0)
+        )
+        runner.run_once(now=70.0)
+        self.assertEqual(sent[before:], [])
+
+    # -- #283 ③: first takeover inherits watch.json's seen_* cursor instead of swallowing a fresh baseline --
+
+    def _write_coord_json(self, name, data, coord=None):
+        (coord or self.coord_dir).joinpath(name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    @staticmethod
+    def _texts_with(sent, needle):
+        return [s["text"] for s in sent if needle in s["text"]]
+
+    # 1767300000.0 is 2026-01-01T20:40:00Z; the relay wakes below are a few minutes older, so the
+    # 10-minute unhandled-wake guard stays quiet and only Signal 3 speaks about them.
+    _T0 = 1767300000.0
+    _OLD_WAKE_AT = "2026-01-01T20:36:00Z"
+    _NEW_WAKE_AT = "2026-01-01T20:38:00Z"
+    _OLD_MERGE_SHA = "7070707070707070707070707070707070707070"
+    _NEW_MERGE_SHA = "7171717171717171717171717171717171717171"
+    _OLD_RED_SHA = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+    _NEW_RED_SHA = "b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8"
+
+    def _seed_switch_relays(self, coord=None):
+        """Relay #70 merged and #72 woken were already seen by watch.py; #71 merged and #73 woken came after."""
+        self._write_coord_json("relay-70.json", {"issue": 70, "step": "merged", "merged_sha": self._OLD_MERGE_SHA}, coord)
+        self._write_coord_json("relay-71.json", {"issue": 71, "step": "merged", "merged_sha": self._NEW_MERGE_SHA}, coord)
+        self._write_coord_json("relay-72.json", {
+            "issue": 72,
+            "step": "woken",
+            "stage_times": {"wakes": [{"reason": "blocked", "woken_at": self._OLD_WAKE_AT}]},
+        }, coord)
+        self._write_coord_json("relay-73.json", {
+            "issue": 73,
+            "step": "woken",
+            "stage_times": {"wakes": [{"reason": "review-failed", "woken_at": self._NEW_WAKE_AT}]},
+        }, coord)
+        self._write_coord_json("main-red", {"last_sha": self._OLD_RED_SHA, "failure": "编的失败：单元测试"}, coord)
+        self._write_coord_json("dev-ci-red", {"last_sha": self._NEW_RED_SHA, "failure": "编的失败：格式检查"}, coord)
+
+    def test_first_takeover_inherits_watch_json_seen_and_wakes_new_reds_and_relay_wakes(self):
+        self._seed_switch_relays()
+        # Only the merged relays differ in this case: #71 is treated as seen so the merge batch stays out of it.
+        self._write_coord_json("watch.json", {
+            "updated_at": "2026-01-01T20:39:00Z",
+            "seen_wakes": {"72": self._OLD_WAKE_AT},
+            "seen_merged": {"70": self._OLD_MERGE_SHA, "71": self._NEW_MERGE_SHA},
+            "seen_red": {"main-red": self._OLD_RED_SHA},
+        })
+        agents, _ = self._project_ctx()
+        sent: list[dict] = []
+        runner = self._make_runner(snap_state={"agents": agents}, sent_list=sent)
+
+        runner.run_once(now=self._T0)
+        self.assertEqual(len(self._texts_with(sent, "接力唤醒（#73）")), 1, sent)
+        self.assertEqual(len(self._texts_with(sent, "红标告警（dev-ci-red）")), 1, sent)
+        self.assertEqual(self._texts_with(sent, "接力唤醒（#72）"), [])
+        self.assertEqual(self._texts_with(sent, "红标告警（main-red）"), [])
+        self.assertEqual(self._texts_with(sent, "接力已合入"), [])
+        self.assertEqual(self._texts_with(sent, "接力批合入汇总"), [])
+
+        # The next round repeats nothing.
+        sent.clear()
+        runner.run_once(now=self._T0 + 15.0)
+        self.assertEqual(self._texts_with(sent, "接力唤醒"), [])
+        self.assertEqual(self._texts_with(sent, "红标告警"), [])
+
+        # Once the board holds its own cursor, watch.json is not imported again.
+        self._write_coord_json("watch.json", {"seen_wakes": {}, "seen_merged": {}, "seen_red": {}})
+        runner.run_once(now=self._T0 + 30.0)
+        self.assertEqual(self._texts_with(sent, "接力唤醒"), [])
+        self.assertEqual(self._texts_with(sent, "红标告警"), [])
+        self.assertEqual(self._texts_with(sent, "接力已合入"), [])
+
+    def test_first_takeover_batches_a_standalone_new_merge_from_watch_json_cursor(self):
+        self._write_coord_json("relay-70.json", {"issue": 70, "step": "merged", "merged_sha": self._OLD_MERGE_SHA})
+        self._write_coord_json("relay-71.json", {"issue": 71, "step": "merged", "merged_sha": self._NEW_MERGE_SHA})
+        self._write_coord_json("watch.json", {
+            "seen_wakes": {},
+            "seen_merged": {"70": self._OLD_MERGE_SHA},
+            "seen_red": {},
+        })
+        agents, _ = self._project_ctx()
+        sent: list[dict] = []
+        runner = self._make_runner(snap_state={"agents": agents}, sent_list=sent)
+
+        runner.run_once(now=self._T0)
+        runner.run_once(now=self._T0 + 3.0)
+        self.assertEqual(self._texts_with(sent, "合入"), [])  # waiting inside the 5 s batch window
+
+        runner.run_once(now=self._T0 + 5.0)
+        merged = self._texts_with(sent, "合入")
+        self.assertEqual(len(merged), 1, sent)
+        self.assertIn("接力已合入：merged: #71 717171717", merged[0])
+        self.assertNotIn("#70", merged[0])
+
+        runner.run_once(now=self._T0 + 20.0)
+        self.assertEqual(len(self._texts_with(sent, "合入")), 1, sent)
+
+    def test_first_takeover_with_all_empty_watch_json_seen_wakes_everything_present(self):
+        self._seed_switch_relays()
+        self._write_coord_json("watch.json", {"seen_wakes": {}, "seen_merged": {}, "seen_red": {}})
+        agents, _ = self._project_ctx()
+        sent: list[dict] = []
+        runner = self._make_runner(snap_state={"agents": agents}, sent_list=sent)
+
+        runner.run_once(now=self._T0)
+        self.assertEqual(len(self._texts_with(sent, "接力唤醒（#72）")), 1, sent)
+        self.assertEqual(len(self._texts_with(sent, "接力唤醒（#73）")), 1, sent)
+        self.assertEqual(len(self._texts_with(sent, "红标告警（main-red）")), 1, sent)
+        self.assertEqual(len(self._texts_with(sent, "红标告警（dev-ci-red）")), 1, sent)
+        # The red and relay wakes flush the merge batch at once: #70 and #71 arrive in one summary.
+        merged = self._texts_with(sent, "接力批合入汇总")
+        self.assertEqual(len(merged), 1, sent)
+        self.assertIn("#70", merged[0])
+        self.assertIn("#71", merged[0])
+
+    def test_first_takeover_fills_missing_or_malformed_watch_json_seen_keys_with_empty(self):
+        self._write_coord_json("relay-72.json", {
+            "issue": 72,
+            "step": "woken",
+            "stage_times": {"wakes": [{"reason": "blocked", "woken_at": self._OLD_WAKE_AT}]},
+        })
+        self._write_coord_json("main-red", {"last_sha": self._OLD_RED_SHA, "failure": "编的失败：单元测试"})
+        # seen_wakes is not a mapping and seen_merged is missing: both count as empty, seen_red is kept.
+        self._write_coord_json("watch.json", {"seen_wakes": ["72"], "seen_red": {"main-red": self._OLD_RED_SHA}})
+        agents, _ = self._project_ctx()
+        sent: list[dict] = []
+        runner = self._make_runner(snap_state={"agents": agents}, sent_list=sent)
+
+        runner.run_once(now=self._T0)
+        self.assertEqual(len(self._texts_with(sent, "接力唤醒（#72）")), 1, sent)
+        self.assertEqual(self._texts_with(sent, "红标告警（main-red）"), [])
+
+    def test_first_takeover_picks_scratch_coord_with_watch_json_over_empty_claude_coord(self):
+        repo = self.tmp / "repo-beta"
+        (repo / ".claude" / "coord").mkdir(parents=True)
+        scratch = repo / ".scratch" / "coord"
+        scratch.mkdir(parents=True)
+        self._write_coord_json("watch.json", {"seen_wakes": {}, "seen_merged": {}, "seen_red": {}}, scratch)
+        self._write_coord_json("dev-ci-red", {"last_sha": self._NEW_RED_SHA, "failure": "编的失败：格式检查"}, scratch)
+        agents = [{
+            "pane_id": "t1",
+            "name": "lead-beta",
+            "agent_status": "idle",
+            "workspace": "beta",
+            "path": str(repo),
+            "backend": "hc",
+        }]
+        sent: list[dict] = []
+
+        def send_now(raw, **_kw):
+            sent.append(dict(raw))
+            return {"id": f"b-{len(sent)}", "status": "delivered", **raw}
+
+        runner = lead_wake_act.LeadWakeRunner(
+            _DummyPoller(),
+            use_events=False,
+            snapshot_fn=lambda: {"agents": [dict(a) for a in agents], "panes": [], "workspaces": []},
+            read_screen_fn=lambda _pane: "",
+            github_recent_fn=lambda **_kw: github.ConditionalResult(
+                status=304, not_modified=True, from_cache=False, etag=None, body="", data=None, items=()
+            ),
+            send_now_fn=send_now,
+            pid_alive_fn=lambda _pid: False,
+            run_cmd_fn=lambda _argv, **_kw: (0, "", ""),
+            sync_home=self.tmp / "missing-sync-beta",
+            # No coord_dir given: the runner picks the coordination directory itself.
+            projects_provider=lambda snap, _p: [{
+                "project_key": "beta",
+                "checkout": repo,
+                "prefix": "bet",
+                "repo": "example-org/beta",
+                "agents": snap["agents"],
+                "lead_pane": "t1",
+            }],
+            env={"ORCBOARD_LEAD_WAKE": "1"},
+        )
+        runner.run_once(now=self._T0)
+        self.assertEqual(len(self._texts_with(sent, "红标告警（dev-ci-red）")), 1, sent)
 
 
 if __name__ == "__main__":

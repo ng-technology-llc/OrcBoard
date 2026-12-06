@@ -1593,12 +1593,51 @@ def claim_watch(coord_dir: str, pid: int | None = None) -> None:
     The flock is held only while the pid is written, so a newer watch.py takes over at once. The
     older one finds another pid before its next quick scan and exits (issue #1022).
     """
-    fd = os.open(watch_lock_path(coord_dir), os.O_RDWR | os.O_CREAT, 0o600)
+    lock_path = watch_lock_path(coord_dir)
+    payload = f"{os.getpid() if pid is None else pid}\n".encode("ascii")
+    for _ in range(10):
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                st_fd = os.fstat(fd)
+                try:
+                    st_path = os.stat(lock_path)
+                except FileNotFoundError:
+                    continue
+                if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+                    continue
+                os.ftruncate(fd, 0)
+                os.write(fd, payload)
+                return
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def release_watch(coord_dir: str, pid: int | None = None) -> None:
+    """Remove watch.lock only when it still records `pid` (default: this process) under flock."""
+    lock_path = watch_lock_path(coord_dir)
+    target_pid = os.getpid() if pid is None else pid
+    try:
+        fd = os.open(lock_path, os.O_RDONLY)
+    except OSError:
+        return
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        os.ftruncate(fd, 0)
-        os.write(fd, f"{os.getpid() if pid is None else pid}\n".encode("ascii"))
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        try:
+            st_fd = os.fstat(fd)
+            st_path = os.stat(lock_path)
+            if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+                return
+            text = os.read(fd, 128).decode("utf-8", errors="replace").strip()
+            if text.isdigit() and int(text) == target_pid:
+                os.unlink(lock_path)
+        except OSError:
+            pass
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -1677,98 +1716,102 @@ def main() -> int:
 
     held: frozenset[int] = frozenset()
     next_full = 0.0
-    while True:
-        if loop_mode:
-            owner = watch_owner(coord_dir)
-            if owner is not None and owner != os.getpid():
-                print(f"watch: replaced by {owner}", flush=True)
+    try:
+        while True:
+            if loop_mode:
+                owner = watch_owner(coord_dir)
+                if owner is not None and owner != os.getpid():
+                    print(f"watch: replaced by {owner}", flush=True)
+                    return 0
+
+            now = datetime.now(timezone.utc)
+            prev_watch = load_watch_json(coord_dir)
+            full = args.once or time.monotonic() >= next_full
+            new_items: list[tuple[str, str, str]] = []
+
+            if full:
+                github_reads: dict[str, Any] = {}
+                hold_items, held, changed_holds = hold_pass(coord_dir, now, prev_watch, github_reads)
+                if changed_holds is not None:
+                    save_holds(coord_dir, changed_holds)
+
+            event_items, seen_state = seen_pass(coord_dir, held, prev_watch)
+
+            if full:
+                stuck_items, updated_reported, new_workers = scan_once(
+                    prefix=args.prefix,
+                    coord_dir=coord_dir,
+                    prev_watch=prev_watch,
+                    now=now,
+                    held=held,
+                    github_reads=github_reads,
+                )
+                relay_items, relay_keys = relay_pass(
+                    prefix=args.prefix,
+                    coord_dir=coord_dir,
+                    prev_watch=prev_watch,
+                    now=now,
+                    held=held,
+                )
+                background_items = background_pass(coord_dir, now)
+                gate_items = project_gate_pass(coord_dir)
+                unsure_items = unsure_pile_pass(coord_dir)
+                try:
+                    load_items = load_alert_pass(coord_dir, now) if load_alert_enabled() else []
+                except OSError:
+                    # An unwritable state directory must not stop the watchdog; the overload is then not registered.
+                    load_items = []
+                stuck_items = [*stuck_items, *relay_items, *background_items, *gate_items, *unsure_items, *load_items, *hold_items]
+
+                prev_reported = prev_watch.get("reported", {})
+                if not isinstance(prev_reported, dict):
+                    prev_reported = {}
+                # A relay still stopped, or a background, project-gate or unsure-pile cause still present, keeps its report.
+                for target, kind, message in [*relay_items, *background_items, *gate_items, *unsure_items]:
+                    if is_already_reported(target, kind, prev_reported):
+                        updated_reported[f"{target}::{kind}"] = message
+
+                # Every stuck item that has not already been reported in this round
+                new_items = [
+                    (target, kind, message)
+                    for target, kind, message in stuck_items
+                    if not is_already_reported(target, kind, prev_reported)
+                ]
+                for target, kind, message in new_items:
+                    updated_reported[f"{target}::{kind}"] = message
+                # A wake that this round already prints as unhandled (case b) is one line, not two.
+                unhandled = {target for target, kind, _message in new_items if kind == "unhandled_wake"}
+                event_items = [
+                    item for item in event_items if not (item[1] == "wake_event" and item[0] in unhandled)
+                ]
+
+                save_watch_json(coord_dir, {
+                    "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "reported": updated_reported,
+                    "workers": new_workers,
+                    **relay_keys,
+                    **seen_state,
+                    "github_reads": github_reads,
+                })
+                next_full = time.monotonic() + interval
+            else:
+                persist_seen(coord_dir, now, prev_watch, seen_state)
+
+            lines = [*new_items, *event_items]
+            if lines:
+                if loop_mode and not new_items and all(kind == "merged_event" for _target, kind, _message in lines):
+                    lines = wait_for_merge_batch(lines, lambda: scan_seen(coord_dir, held), step=quick_interval)
+                for target, kind, message in lines:
+                    print(message if kind in EVENT_KINDS else f"stuck: {target} {message}", flush=True)
                 return 0
 
-        now = datetime.now(timezone.utc)
-        prev_watch = load_watch_json(coord_dir)
-        full = args.once or time.monotonic() >= next_full
-        new_items: list[tuple[str, str, str]] = []
+            if args.once or interval <= 0:
+                return 0
 
-        if full:
-            github_reads: dict[str, Any] = {}
-            hold_items, held, changed_holds = hold_pass(coord_dir, now, prev_watch, github_reads)
-            if changed_holds is not None:
-                save_holds(coord_dir, changed_holds)
-
-        event_items, seen_state = seen_pass(coord_dir, held, prev_watch)
-
-        if full:
-            stuck_items, updated_reported, new_workers = scan_once(
-                prefix=args.prefix,
-                coord_dir=coord_dir,
-                prev_watch=prev_watch,
-                now=now,
-                held=held,
-                github_reads=github_reads,
-            )
-            relay_items, relay_keys = relay_pass(
-                prefix=args.prefix,
-                coord_dir=coord_dir,
-                prev_watch=prev_watch,
-                now=now,
-                held=held,
-            )
-            background_items = background_pass(coord_dir, now)
-            gate_items = project_gate_pass(coord_dir)
-            unsure_items = unsure_pile_pass(coord_dir)
-            try:
-                load_items = load_alert_pass(coord_dir, now) if load_alert_enabled() else []
-            except OSError:
-                # An unwritable state directory must not stop the watchdog; the overload is then not registered.
-                load_items = []
-            stuck_items = [*stuck_items, *relay_items, *background_items, *gate_items, *unsure_items, *load_items, *hold_items]
-
-            prev_reported = prev_watch.get("reported", {})
-            if not isinstance(prev_reported, dict):
-                prev_reported = {}
-            # A relay still stopped, or a background, project-gate or unsure-pile cause still present, keeps its report.
-            for target, kind, message in [*relay_items, *background_items, *gate_items, *unsure_items]:
-                if is_already_reported(target, kind, prev_reported):
-                    updated_reported[f"{target}::{kind}"] = message
-
-            # Every stuck item that has not already been reported in this round
-            new_items = [
-                (target, kind, message)
-                for target, kind, message in stuck_items
-                if not is_already_reported(target, kind, prev_reported)
-            ]
-            for target, kind, message in new_items:
-                updated_reported[f"{target}::{kind}"] = message
-            # A wake that this round already prints as unhandled (case b) is one line, not two.
-            unhandled = {target for target, kind, _message in new_items if kind == "unhandled_wake"}
-            event_items = [
-                item for item in event_items if not (item[1] == "wake_event" and item[0] in unhandled)
-            ]
-
-            save_watch_json(coord_dir, {
-                "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "reported": updated_reported,
-                "workers": new_workers,
-                **relay_keys,
-                **seen_state,
-                "github_reads": github_reads,
-            })
-            next_full = time.monotonic() + interval
-        else:
-            persist_seen(coord_dir, now, prev_watch, seen_state)
-
-        lines = [*new_items, *event_items]
-        if lines:
-            if loop_mode and not new_items and all(kind == "merged_event" for _target, kind, _message in lines):
-                lines = wait_for_merge_batch(lines, lambda: scan_seen(coord_dir, held), step=quick_interval)
-            for target, kind, message in lines:
-                print(message if kind in EVENT_KINDS else f"stuck: {target} {message}", flush=True)
-            return 0
-
-        if args.once or interval <= 0:
-            return 0
-
-        time.sleep(quick_interval)
+            time.sleep(quick_interval)
+    finally:
+        if loop_mode:
+            release_watch(coord_dir)
 
 
 if __name__ == "__main__":

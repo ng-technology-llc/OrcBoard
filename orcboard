@@ -10,7 +10,7 @@
     orcboard open       open the page in the browser (on Linux without a desktop: print the address)
     orcboard logs       show the last lines of the log (-f to follow)
     orcboard run        run in the foreground (Ctrl+C stops)
-    orcboard lead <project>   open a new tab in that Herdr workspace and start its lead:
+    orcboard lead <project> [--hc | --backend <hc|herdr>]   open a new tab in that workspace and start its lead:
                                  Claude Code with the lead skill's model and effort, then /lead
     orcboard lead-loop [-- <claude 参数>…]
                                in-place supervisor loop for hc lead sessions: assigns orc.session_id
@@ -1140,6 +1140,20 @@ def _coord_dir(repo):
     return claude_coord if claude_coord.is_dir() else Path(repo) / ".scratch" / "coord"
 
 
+def _read_dispatch_json(repo):
+    """Read `<repo>`'s coord `dispatch.json`; return `(path, data_or_none, error_or_none)`."""
+    path = _coord_dir(repo) / "dispatch.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return path, None, None
+    except (OSError, ValueError) as error:
+        return path, None, f"{path} 读不了（{error}）"
+    if not isinstance(data, dict):
+        return path, None, f"{path} 不是 JSON 对象"
+    return path, data, None
+
+
 def lead_guard_env_args(repo):
     """`--env` arguments for the lead window when `<repo>`'s coord dir (`dispatch.json`) says `privacy: required` (#2764, #5).
 
@@ -1148,15 +1162,11 @@ def lead_guard_env_args(repo):
     `gh` and `git` files, then puts it first on PATH and sets LEAD_PRIVACY. No file, no key, or `off`: no arguments.
     Returns (args, None), or (None, reason) when the setting cannot be honoured and the lead must not start.
     """
-    path = _coord_dir(repo) / "dispatch.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    path, data, error = _read_dispatch_json(repo)
+    if error is not None:
+        return None, error
+    if data is None:
         return [], None
-    except (OSError, ValueError) as error:
-        return None, f"{path} 读不了（{error}）"
-    if not isinstance(data, dict):
-        return None, f"{path} 不是 JSON 对象"
     privacy = data.get("privacy", "off")
     if privacy == "off":
         return [], None
@@ -1245,70 +1255,234 @@ def _fallback_tab_cwd(ws, panes):
     return (top.stdout.strip() or cwd) if top.returncode == 0 else cwd
 
 
-def lead(project):
-    """Start the lead of one project: a new tab in its Herdr workspace, Claude Code at full strength, /lead."""
-    here = str(HERE)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    from orc.base import terminal
+_VALID_LEAD_BACKENDS = frozenset({"hc", "herdr"})
+_WORKSPACE_ID_RE = re.compile(r"^(?:ws[0-9a-f]{8}|w[0-9A-Za-z]*[0-9A-Z][0-9A-Za-z]*)\Z")
+LEAD_USAGE = "用法：orcboard lead <project> [--hc | --backend <hc|herdr>]"
 
-    try:
-        label = terminal.place_name(project) or project
-        terms = terminal.list_terms(project=label)
-    except terminal.TerminalError as err:
-        print(f"读 herdr 失败：{_redact_path_value(str(err).strip())[:300]}")
-        return 1
 
-    new_workspace = not terms
-    if new_workspace:
-        agents = []
-        current = None
-        repo = Path.home() / "project" / project
-        if not repo.is_dir():
-            print(f"Herdr 里没有叫 {project} 的 workspace，{repo} 也不存在。"
-                  f"先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
-            return 1
-        try:
-            top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
-                                 capture_output=True, text=True)
-        except (OSError, subprocess.SubprocessError):
-            print(f"{repo} 无法检查 Git 仓库状态。先确认 git 可用，再运行 orcboard lead {project}。")
-            return 1
-        if top.returncode != 0:
-            print(f"{repo} 不是 Git 仓库。先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
-            return 1
-        main = main_checkout_of(repo)
-        if main is None:
-            cwd = top.stdout.strip() or str(repo)
-            guard = []
-            print(f"没有找到 {project} 的主检出，这次没有带拦截。")
-        else:
-            cwd = str(main)
-            guard, reason = lead_guard_env_args(main)
-            if guard is None:
+def _is_workspace_id(value):
+    return isinstance(value, str) and bool(_WORKSPACE_ID_RE.match(value))
+
+
+def _lead_backend_from_repo(repo):
+    """Read optional `"backend"` (`"hc"` / `"herdr"`) from `<repo>`'s coord `dispatch.json`."""
+    path, data, error = _read_dispatch_json(repo)
+    if error is not None:
+        return None, error
+    if data is None or "backend" not in data:
+        return None, None
+    value = data["backend"]
+    if not isinstance(value, str) or value not in _VALID_LEAD_BACKENDS:
+        return None, f"{path} 的 backend 只能是 hc 或 herdr，现在是 {value!r}"
+    return value, None
+
+
+def _backend_for_checkouts(checkouts):
+    """Resolve optional `"backend"` across main checkouts; fail on invalid or conflicting values."""
+    chosen = None
+    for mc in checkouts:
+        mc_backend, reason = _lead_backend_from_repo(mc)
+        if reason is not None:
+            return None, reason
+        if mc_backend is not None:
+            if chosen is not None and chosen != mc_backend:
+                return None, f"{mc} 的 backend（{mc_backend}）与前面检出（{chosen}）冲突"
+            chosen = mc_backend
+    return chosen, None
+
+
+def _resolve_lead_target_backend(project, cli_backend):
+    """Determine initial backend from CLI > ORCBOARD_TERMINAL_BACKEND > project dispatch.json."""
+    if cli_backend is not None and (not isinstance(cli_backend, str) or cli_backend not in _VALID_LEAD_BACKENDS):
+        print(f"没有起领队：--backend 只能是 hc 或 herdr，现在是 {cli_backend!r}。")
+        return None, 2
+
+    raw_env_backend = os.environ.get("ORCBOARD_TERMINAL_BACKEND")
+    env_backend = None
+    if raw_env_backend:
+        if raw_env_backend not in _VALID_LEAD_BACKENDS:
+            print(f"没有起领队：ORCBOARD_TERMINAL_BACKEND 只能是 hc 或 herdr，现在是 {raw_env_backend!r}。")
+            return None, 1
+        env_backend = raw_env_backend
+
+    target_backend = cli_backend or env_backend
+    if target_backend is None and not _is_workspace_id(project):
+        pre_main = main_checkout_of(Path.home() / "project" / project)
+        if pre_main is not None:
+            cfg_backend, reason = _lead_backend_from_repo(pre_main)
+            if reason is not None:
                 print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
-                return 1
-        place_project = project
-    else:
+                return None, 1
+            target_backend = cfg_backend
+    return target_backend, None
+
+
+def _prepare_new_workspace_lead(project, target_backend):
+    """Validate git repo at `~/project/<project>` and compute `(cwd, guard)` for a new workspace."""
+    repo = Path.home() / "project" / project
+    if not repo.is_dir():
+        backend_label = target_backend or "Herdr"
+        print(f"{backend_label} 里没有叫 {project} 的 workspace，{repo} 也不存在。"
+              f"先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
+        return None, None, 1
+    try:
+        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError):
+        print(f"{repo} 无法检查 Git 仓库状态。先确认 git 可用，再运行 orcboard lead {project}。")
+        return None, None, 1
+    if top.returncode != 0:
+        print(f"{repo} 不是 Git 仓库。先 clone 或 git init 这个项目，再运行 orcboard lead {project}。")
+        return None, None, 1
+    main = main_checkout_of(repo)
+    if main is None:
+        print(f"没有找到 {project} 的主检出，这次没有带拦截。")
+        return top.stdout.strip() or str(repo), [], None
+    guard, reason = lead_guard_env_args(main)
+    if guard is None:
+        print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
+        return None, None, 1
+    return str(main), guard, None
+
+
+def _resolve_lead_context(terminal, project, target_backend):
+    """Query workspace terms (rechecking if checkouts discover `backend`) and return launch context or exit code."""
+    rechecked = False
+    while True:
+        try:
+            label = terminal.place_name(project, backend=target_backend) or project
+            terms = terminal.list_terms(project=label, backend=target_backend)
+        except terminal.TerminalError as err:
+            err_backend = target_backend or "herdr"
+            print(f"读 {err_backend} 失败：{_redact_path_value(str(err).strip())[:300]}")
+            return None, 1
+
+        new_workspace = not terms
+        if new_workspace:
+            cwd, guard, err_code = _prepare_new_workspace_lead(project, target_backend)
+            if err_code is not None:
+                return None, err_code
+            return {
+                "target_backend": target_backend,
+                "label": label,
+                "new_workspace": True,
+                "agents": [],
+                "current": None,
+                "cwd": cwd,
+                "guard": guard,
+                "place_project": project,
+            }, None
+
         agents = [t for t in terms if t.kind is not None]
         current = next((t for t in agents if is_lead_name(t.name)), None)
         panes = [{"pane_id": t.ref, "cwd": t.pane_cwd} for t in terms if t.pane_cwd]
         ws_stub = {"label": label}
         checkouts, pane_checkouts = _workspace_checkouts(ws_stub, panes)
+        if target_backend is None and not rechecked and checkouts:
+            cfg_backend, reason = _backend_for_checkouts(checkouts)
+            if reason is not None:
+                print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
+                return None, 1
+            if cfg_backend is not None:
+                target_backend = cfg_backend
+                rechecked = True
+                continue
         if checkouts:
             guard, reason = _guard_args_for_checkouts(checkouts)
             if guard is None:
                 print(f"没有起领队：{reason}。改好 dispatch.json 或装好领队技能后再运行 orcboard lead {project}。")
-                return 1
+                return None, 1
             lead_mc = pane_checkouts.get(current.ref) if current else None
             cwd = str(lead_mc or checkouts[0])
         else:
             cwd = _fallback_tab_cwd(ws_stub, panes)
             guard = []
             print(f"没有找到 {label} 的主检出，这次没有带拦截。")
-        place_project = label
+        return {
+            "target_backend": target_backend,
+            "label": label,
+            "new_workspace": False,
+            "agents": agents,
+            "current": current,
+            "cwd": cwd,
+            "guard": guard,
+            "place_project": label,
+        }, None
 
-    place = terminal.Place(project=place_project, create=new_workspace)
+
+def parse_lead_args(args):
+    """解析 `orcboard lead` 参数，返回 `(project_or_none, backend_or_none, exit_code_or_none)`。"""
+    project = None
+    cli_backend = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-h", "--help"):
+            print(LEAD_USAGE)
+            return None, None, 0
+        if arg == "--hc":
+            if cli_backend is not None and cli_backend != "hc":
+                print(f"参数冲突：--hc 不能与 --backend {cli_backend} 同时使用。\n{LEAD_USAGE}")
+                return None, None, 2
+            cli_backend = "hc"
+            i += 1
+            continue
+        if arg == "--backend" or arg.startswith("--backend="):
+            if arg == "--backend":
+                if i + 1 >= len(args):
+                    print(f"--backend 缺少取值（只能是 hc 或 herdr）。\n{LEAD_USAGE}")
+                    return None, None, 2
+                val = args[i + 1]
+                i += 2
+            else:
+                val = arg.split("=", 1)[1]
+                i += 1
+            if val not in _VALID_LEAD_BACKENDS:
+                print(f"--backend 只能是 hc 或 herdr，收到 {val!r}。\n{LEAD_USAGE}")
+                return None, None, 2
+            if cli_backend is not None and cli_backend != val:
+                print(f"参数冲突：不能同时指定多个不同的后端（{cli_backend} 与 {val}）。\n{LEAD_USAGE}")
+                return None, None, 2
+            cli_backend = val
+            continue
+        if arg.startswith("-"):
+            print(f"未知参数：{arg}\n{LEAD_USAGE}")
+            return None, None, 2
+        if project is not None:
+            print(f"多余参数：{arg}\n{LEAD_USAGE}")
+            return None, None, 2
+        project = arg
+        i += 1
+    if not project or not project.strip():
+        print(LEAD_USAGE)
+        return None, None, 2
+    return project, cli_backend, None
+
+
+def lead(project, *, backend=None):
+    """Start the lead of one project: a new tab in its workspace, Claude Code at full strength, /lead."""
+    here = str(HERE)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from orc.base import terminal
+
+    target_backend, err_code = _resolve_lead_target_backend(project, backend)
+    if err_code is not None:
+        return err_code
+    ctx, err_code = _resolve_lead_context(terminal, project, target_backend)
+    if err_code is not None:
+        return err_code
+
+    target_backend = ctx["target_backend"]
+    label = ctx["label"]
+    new_workspace = ctx["new_workspace"]
+    agents = ctx["agents"]
+    current = ctx["current"]
+    cwd = ctx["cwd"]
+    guard = ctx["guard"]
+    place_project = ctx["place_project"]
+
+    place = terminal.Place(project=place_project, create=new_workspace, backend=target_backend)
     is_hc = terminal.backend(place) == "hc"
     if current:
         used = {t.name for t in agents}
@@ -1416,7 +1590,7 @@ def lead(project):
         return 1
 
     try:
-        terminal.send(name, prompt)
+        terminal.send(pane, prompt)
     except terminal.TerminalError as err:
         print(f"发 {prompt} 失败：{_redact_path_value(str(err).strip())[:300]}")
         return 1
@@ -1648,10 +1822,10 @@ def main(argv):
     if cmd == "logs":
         return logs("-f" in argv[1:])
     if cmd == "lead":
-        if len(argv) < 2:
-            print("用法：orcboard lead <项目名或 workspace id>")
-            return 2
-        return lead(argv[1])
+        project_arg, cli_backend, code = parse_lead_args(argv[1:])
+        if code is not None:
+            return code
+        return lead(project_arg, backend=cli_backend)
     if cmd == "lead-loop":
         return lead_loop(argv[1:])
     if cmd == "autostart":

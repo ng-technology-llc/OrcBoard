@@ -67,7 +67,7 @@ PROCESS_LIBRARY = "sub" + "process"
 
 # 单子里写死的各个类型的字段，照定义的先后。
 FIELDS = {
-    "Place": ("project", "create"),
+    "Place": ("project", "create", "backend"),
     "LaunchSpec": ("name", "place", "cwd", "argv", "kind", "prelude", "env", "labels", "session_id", "focus",
                    "start_timeout", "title"),
     "TermInfo": ("ref", "name", "project", "cwd", "pane_cwd", "status", "kind", "session_id", "completion_seq",
@@ -907,6 +907,12 @@ class TypesTest(ModuleCase):
              spec.start_timeout, spec.title),
             (None, None, {}, {}, None, False, 30.0, None))
 
+    def test_place_backend_defaults_and_explicit_field(self):
+        t = self.terminal
+        self.assertIsNone(t.Place().backend)
+        hc_place = t.Place(project="demo-app", create=True, backend="hc")
+        self.assertEqual((hc_place.project, hc_place.create, hc_place.backend), ("demo-app", True, "hc"))
+
     def test_a_term_ref_is_a_plain_string(self):
         self.assertIs(self.terminal.TermRef, str)
 
@@ -1703,6 +1709,145 @@ class HcAndDualWorldTest(ModuleCase):
                     self.assertEqual(self.terminal.read("box/t7a", source="visible"), "remote box t7a screen\n")
                     self.assertEqual(fhc.killed(self.hc), [])
                     self.assertEqual(fhc.removed(self.hc), [])
+
+    def test_hc_where_and_project_label_strip_keeps_lead_and_worker_in_same_workspace(self):
+        self.assertEqual(self.hc_backend._project_for_term({"labels": {"where": "demo-app / 1"}}), "demo-app")
+        self.assertEqual(self.hc_backend._project_for_term({"labels": {"orc.project": " demo-app "}}), "demo-app")
+        self.assertEqual(
+            self.hc_backend._resolve_event_term_meta("t1", {"labels": {"orc.project": " demo-app "}}, {})[1],
+            "demo-app",
+        )
+        self.assertEqual(
+            self.hc_backend._resolve_event_term_meta("t1", {"project": " demo-app "}, {})[1],
+            "demo-app",
+        )
+        self.assertEqual(
+            self.hc_backend._resolve_event_term_meta("t1", {"labels": {"where": "demo-app / 1"}}, {})[1],
+            "demo-app",
+        )
+        self.assertEqual(
+            self.hc_backend._resolve_event_term_meta(
+                "t1",
+                {"labels": {"orc.project": "   "}, "project": "   "},
+                {"t1": {"project": "cached-app"}},
+            )[1],
+            "cached-app",
+        )
+
+        lead_dir = self.tmp / "demo-lead-dir"
+        worker_dir = self.tmp / "demo-worker-dir"
+        lead_dir.mkdir()
+        worker_dir.mkdir()
+        fh.add_workspace(self.herdr, "w3", label="demo-app", cwd=lead_dir)
+        fh.add_tab(self.herdr, "w3:t1", ws="w3", label="herdr-tab")
+        fh.add_pane(self.herdr, "w3:p1", tab="w3:t1", cwd=lead_dir)
+
+        fhc.add_terminal(
+            self.hc,
+            str(lead_dir),
+            tid="t3a",
+            name="lead-demo-app",
+            template="claude",
+            status="idle",
+            labels={"where": "demo-app / 1", "orc.kind": "claude"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(worker_dir),
+            tid="t3b",
+            name="orc-w1",
+            template="codex",
+            status="working",
+            labels={"orc.project": "demo-app", "orc.kind": "codex"},
+        )
+
+        expected_ws = self.hc_backend._workspace_id_for_name("demo-app")
+        self.assertEqual(self.hc_backend.place_name(expected_ws), "demo-app")
+        with self.env(HC_TERMINAL_ID="t3a", ORC_PROJECT=None):
+            self.assertEqual(self.terminal.current_place(), expected_ws)
+            here_terms = self.terminal.list_terms(here=True)
+            self.assertEqual({t.ref for t in here_terms}, {"w3:p1", "t3a", "t3b"})
+            hc_only_here = self.terminal.list_terms(here=True, backend="hc")
+            self.assertEqual({t.ref for t in hc_only_here}, {"t3a", "t3b"})
+            self.assertEqual({t.project for t in hc_only_here}, {"demo-app"})
+        self.assertEqual(
+            self.terminal.backend(self.terminal.Place(project="demo-app", backend="hc")),
+            "hc",
+        )
+
+    def test_hc_only_where_strip_makes_backend_return_hc_without_explicit_backend(self):
+        lead_dir = self.tmp / "solo-lead-dir"
+        worker_dir = self.tmp / "solo-worker-dir"
+        lead_dir.mkdir()
+        worker_dir.mkdir()
+        fhc.add_terminal(
+            self.hc,
+            str(lead_dir),
+            tid="t4a",
+            name="lead-solo",
+            template="claude",
+            status="idle",
+            labels={"where": "solo-app / 1", "orc.kind": "claude"},
+        )
+        fhc.add_terminal(
+            self.hc,
+            str(worker_dir),
+            tid="t4b",
+            name="orc-s1",
+            template="codex",
+            status="working",
+            labels={"orc.project": "solo-app", "orc.kind": "codex"},
+        )
+        with self.env(HC_TERMINAL_ID="t4a", ORC_PROJECT=None):
+            here_terms = self.terminal.list_terms(here=True)
+            self.assertEqual({t.ref for t in here_terms}, {"t4a", "t4b"})
+        self.assertEqual(self.terminal.backend(self.terminal.Place(project="solo-app")), "hc")
+
+    def test_list_terms_and_place_name_with_explicit_backend_isolate_worlds(self):
+        alpha_ws = self.hc_backend._workspace_id_for_name("alpha")
+        self.assertEqual({t.ref for t in self.terminal.list_terms(project="alpha", backend="hc")}, {"t1b", "t1q"})
+        self.assertEqual({t.ref for t in self.terminal.list_terms(project="alpha", backend="herdr")}, {"w1:p1", "w2:p1"})
+
+        with self.env(HC_TERMINAL_ID="t1b", HERDR_PANE_ID="w1:p1", HERDR_WORKSPACE_ID="w1", ORC_PROJECT=None):
+            self.assertEqual({t.ref for t in self.terminal.list_terms(here=True, backend="hc")}, {"t1b", "t1q"})
+            self.assertEqual({t.ref for t in self.terminal.list_terms(here=True, backend="herdr")}, {"w1:p1"})
+            self.assertEqual({t.ref for t in self.terminal.list_terms(here=True)}, {"w1:p1", "w2:p1", "t1b", "t1q"})
+
+        with self.env(HC_TERMINAL_ID=None, HERDR_WORKSPACE_ID="w1"):
+            self.error("invalid", self.terminal.list_terms, here=True, backend="hc")
+        with self.env(HC_TERMINAL_ID="t1b", HERDR_WORKSPACE_ID=None):
+            self.error("invalid", self.terminal.list_terms, here=True, backend="herdr")
+
+        self.assertEqual(self.terminal.place_name(alpha_ws, backend="hc"), "alpha")
+        self.assertIsNone(self.terminal.place_name("alpha", backend="hc"))
+        self.assertIsNone(self.terminal.place_name("w1", backend="hc"))
+        self.assertEqual(self.terminal.place_name("w1", backend="herdr"), "alpha")
+        self.assertIsNone(self.terminal.place_name(alpha_ws, backend="herdr"))
+        self.assertIsNone(self.terminal.place_name("alpha", backend="herdr"))
+
+        for bad_backend in ("tmux", "", 123):
+            self.error("invalid", self.terminal.list_terms, backend=bad_backend)
+            self.error("invalid", self.terminal.place_name, "w1", backend=bad_backend)
+        self.error("invalid", self.terminal.place_name, "", backend="hc")
+        self.error("invalid", self.terminal.place_name, "m1/w1", backend="herdr")
+
+        fh.set_down(self.herdr, True)
+        try:
+            self.assertEqual({t.ref for t in self.terminal.list_terms(project="alpha", backend="hc")}, {"t1b", "t1q"})
+            self.assertEqual(self.terminal.place_name(alpha_ws, backend="hc"), "alpha")
+            self.error("not_running", self.terminal.list_terms, backend="herdr")
+            self.error("not_running", self.terminal.place_name, "w1", backend="herdr")
+        finally:
+            fh.set_down(self.herdr, False)
+
+        fhc.set_down(self.hc, True)
+        try:
+            self.assertEqual({t.ref for t in self.terminal.list_terms(project="alpha", backend="herdr")}, {"w1:p1", "w2:p1"})
+            self.assertEqual(self.terminal.place_name("w1", backend="herdr"), "alpha")
+            self.error("not_running", self.terminal.list_terms, backend="hc")
+            self.error("not_running", self.terminal.place_name, alpha_ws, backend="hc")
+        finally:
+            fhc.set_down(self.hc, False)
 
 
 if __name__ == "__main__":
