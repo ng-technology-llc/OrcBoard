@@ -195,9 +195,9 @@ class MessageCase(unittest.TestCase):
     def head(self):
         return self.git("rev-parse", "HEAD").stdout.strip()
 
-    def make_repo(self):
+    def make_repo(self, name="work"):
         """一个有一次初始提交的仓库。闸跑的是检出里的那一份扫描程序：拷进去不提交、不让 git 看见。"""
-        repo = self.tmp / "work"
+        repo = self.tmp / name
         run(["git", "init", "-q", "-b", "main", repo], cwd=self.tmp, env=self.env)
         self.repo = repo
         for key, value in (("user.name", "Gate Tester"), ("user.email", NOREPLY), ("commit.gpgsign", "false")):
@@ -523,6 +523,170 @@ class RealHookSecretGateTest(MessageCase):
             self.assertNotIn("permission denied", res.stdout + res.stderr, "把 gitleaks 的原文转出来了")
             self.assertSilent(res)
 
+
+
+# ═══ #286：分支名去掉 refs/heads/ 再扫；提交前的闸读暂存区 ═══════════════════════════════════════
+
+# 别的仓库的名字和组织：编的，运行时才和井号、数字拼成整串（本文件自己被扫时不命中）。
+OTHER_REPO = "".join(("brindle", "wick"))
+OTHER_ORG = "".join(("oskerry", "-labs"))
+REF_HIT = re.compile(r"^project \S+ 1$", re.MULTILINE)
+SCHEDULE_HIT = re.compile(r"^account notes/schedule\.txt:4 L1$", re.MULTILINE)
+
+
+def other_ref(number, org=False):
+    """别的仓库的单号写法：「名字#数字」，org=True 时是「组织/名字#数字」。"""
+    name = f"{OTHER_ORG}/{OTHER_REPO}" if org else OTHER_REPO
+    return "#".join((name, str(number)))
+
+
+def utf16(lines, codec, bom):
+    return bom + "".join(f"{line}\n" for line in lines).encode(codec)
+
+
+class BranchNameTest(MessageCase):
+    """要做的事「修死角 2」、验收第 2 条：`message` 检查里送扫的分支名去掉 refs/heads/ 以后照通用规则扫。"""
+
+    def test_branch_name_is_scanned_without_the_ref_prefix(self):
+        cases = (
+            ("名字#数字", other_ref(1), True),
+            ("组织/名字#数字", other_ref(1, org=True), True),
+            ("对照（保持）：普通分支", "issue-286-tidy", False),
+            ("对照（保持）：内置通用词的分支", "fix#3", False),
+        )
+        for label, branch, hit in cases:
+            with self.subTest(分支=label):
+                self.git("checkout", "-q", "-B", branch, "main")
+                res = self.check(text_of(self.rows[12]))
+                self.git("checkout", "-q", "main")
+                if hit:
+                    self.assertExit(res, 1, f"分支名是「{label}」")
+                    self.assertRegex(res.stdout + res.stderr, REF_HIT, "输出里没有 project 的命中行" + shown(res))
+                else:
+                    self.assertExit(res, 0, f"分支名是「{label}」")
+                self.assertSilent(res, OTHER_REPO, OTHER_ORG)
+
+
+class PreCommitIndexTest(MessageCase):
+    """要做的事「修死角 3」、验收第 2 条：提交前的闸（`privacy_gate.py` 不带参数，.githooks/pre-commit 跑的就是它）
+    扫的是这次要提交的内容（暂存区），工作区里没暂存的不算。`git commit -a`、`git commit <路径>` 时 git 给钩子的是
+    另一份暂存区（GIT_INDEX_FILE），照样要扫到（保持）。"""
+
+    serial = 0
+
+    def setUp(self):
+        super().setUp()
+        self.schedule = self.repo / "notes" / "schedule.txt"
+        self.clean_schedule = self.schedule.read_text(encoding="utf-8")
+
+    def fresh(self):
+        PreCommitIndexTest.serial += 1
+        self.repo = self.make_repo(f"work-{PreCommitIndexTest.serial}")
+        self.schedule = self.repo / "notes" / "schedule.txt"
+        return self.repo
+
+    def gate(self):
+        return run([sys.executable, "-I", GATE], cwd=self.repo, env=self.env, check=False)
+
+    def dirty_schedule(self):
+        self.schedule.write_text(self.clean_schedule + f"{self.dirty}\n", encoding="utf-8")
+
+    def install_pre_commit(self):
+        """照 .githooks/pre-commit 的头两步写一个提交前钩子：回到检出根，跑检出里的隐私闸（密钥闸和快检不在这组）。"""
+        target = self.repo / "tools" / "privacy_gate.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(GATE, target)
+        hook = self.repo / ".githooks" / "pre-commit"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\nset -e\ncd \"$(git rev-parse --show-toplevel)\"\n"
+                        f"exec {shlex.quote(sys.executable)} -I tools/privacy_gate.py\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.git("config", "core.hooksPath", ".githooks")
+
+    def test_gate_reads_the_index_not_the_work_tree(self):
+        with self.subTest("暂存区里有、工作区已经改回去"):
+            self.fresh()
+            self.dirty_schedule()
+            self.git("add", "notes/schedule.txt")
+            self.schedule.write_text(self.clean_schedule, encoding="utf-8")
+            res = self.gate()
+            self.assertExit(res, 1, "要提交的内容带名单词")
+            self.assertRegex(res.stdout + res.stderr, SCHEDULE_HIT, "输出里没有那一行的命中" + shown(res))
+            self.assertSilent(res)
+        with self.subTest("工作区有、没有暂存，暂存区另有一处干净的改动"):
+            self.fresh()
+            self.dirty_schedule()
+            with open(self.repo / "notes" / "roster.txt", "a", encoding="utf-8") as handle:
+                handle.write(f"{self.rows[12]}\n")
+            self.git("add", "notes/roster.txt")
+            self.assertExit(self.gate(), 0, "没暂存的改动不会被提交，不该拦")
+        with self.subTest("新文件暂存以后在工作区删掉了"):
+            self.fresh()
+            (self.repo / "notes" / "rollout.md").write_text(text_of(self.rows[13], self.dirty), encoding="utf-8")
+            self.git("add", "notes/rollout.md")
+            (self.repo / "notes" / "rollout.md").unlink()
+            res = self.gate()
+            self.assertExit(res, 1, "要提交的新文件带名单词")
+            self.assertSilent(res)
+        for label, codec, bom in (("UTF-16LE", "utf-16-le", b"\xff\xfe"), ("UTF-16BE", "utf-16-be", b"\xfe\xff")):
+            with self.subTest(f"暂存的 {label} 文件带名单词，工作区里已经删掉"):
+                self.fresh()
+                (self.repo / "notes" / "export.txt").write_bytes(
+                    utf16(["Weekly export of the hall bookings", f"Checked by {ACCOUNT}", "End of export"], codec, bom))
+                self.git("add", "notes/export.txt")
+                (self.repo / "notes" / "export.txt").unlink()
+                res = self.gate()
+                self.assertExit(res, 1, f"要提交的 {label} 文件带名单词")
+                self.assertRegex(res.stdout + res.stderr, re.compile(r"^account notes/export\.txt:2 L1$", re.MULTILINE),
+                                 "输出里没有那一行的命中" + shown(res))
+                self.assertSilent(res)
+
+    def test_real_pre_commit_hook_judges_what_is_being_committed(self):
+        def attempt(*args):
+            start = self.head()
+            res = self.git("commit", "-q", *args, check=False)
+            return res, self.head() != start
+
+        with self.subTest("git commit：暂存区带词、工作区已经改回去，拦"):
+            self.fresh()
+            self.install_pre_commit()
+            self.dirty_schedule()
+            self.git("add", "notes/schedule.txt")
+            self.schedule.write_text(self.clean_schedule, encoding="utf-8")
+            res, moved = attempt("-m", self.rows[14])
+            self.assertFalse(moved, "带名单词的内容进了历史" + shown(res))
+            self.assertSilent(res)
+        with self.subTest("git commit：只有工作区带词、没暂存，放行"):
+            self.fresh()
+            self.install_pre_commit()
+            self.dirty_schedule()
+            with open(self.repo / "notes" / "roster.txt", "a", encoding="utf-8") as handle:
+                handle.write(f"{self.rows[12]}\n")
+            self.git("add", "notes/roster.txt")
+            res, moved = attempt("-m", self.rows[14])
+            self.assertTrue(moved, "干净的提交没提交成" + shown(res))
+            self.assertNotIn(ACCOUNT, self.git("show", "HEAD").stdout, "没暂存的那一行进了提交")
+        with self.subTest("保持：git commit -a 把带词的改动一起提交，拦"):
+            self.fresh()
+            self.install_pre_commit()
+            self.dirty_schedule()
+            res, moved = attempt("-a", "-m", self.rows[14])
+            self.assertFalse(moved, "git commit -a 带着名单词进了历史" + shown(res))
+        with self.subTest("保持：git commit <路径> 提交工作区里带词的那份，拦"):
+            self.fresh()
+            self.install_pre_commit()
+            self.dirty_schedule()
+            res, moved = attempt("-m", self.rows[14], "--", "notes/schedule.txt")
+            self.assertFalse(moved, "git commit <路径> 带着名单词进了历史" + shown(res))
+        with self.subTest("保持：暂存区带词，但 git commit -a 提交的是改回去的工作区，放行"):
+            self.fresh()
+            self.install_pre_commit()
+            self.dirty_schedule()
+            self.git("add", "notes/schedule.txt")
+            self.schedule.write_text(self.clean_schedule + f"{self.rows[15]}\n", encoding="utf-8")
+            res, moved = attempt("-a", "-m", self.rows[14])
+            self.assertTrue(moved, "这次提交的内容是干净的，不该拦" + shown(res))
+            self.assertNotIn(ACCOUNT, self.git("show", "HEAD").stdout, "暂存区里那一行进了提交")
 
 if __name__ == "__main__":
     unittest.main()

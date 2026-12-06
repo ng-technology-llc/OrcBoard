@@ -9,17 +9,21 @@ from __future__ import annotations
 import ast
 from collections import Counter
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 from typing import Callable, Iterable, NamedTuple
 import unittest
+import zipfile
+import zlib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "skills" / "lead" / "scripts"
@@ -1333,6 +1337,443 @@ class SameRuleElsewhereNewRulesTests(unittest.TestCase):
                 self.assertEqual(res.returncode, code, f"{name}，要退出 {code}" + shown(res))
                 counts = dict(COUNT_RE.fullmatch(row).groups() for row in lines_of(res.stdout))
                 self.assertEqual({cls for cls, count in counts.items() if count != "0"}, classes, shown(res))
+
+
+
+# ====================================================================================================
+# issue #286：扫引用名时剥掉 refs/heads/ 这类层级前缀；`tree --staged` 读暂存区；UTF-16 和夹带 NUL 的文本照扫，
+# 真二进制照旧跳过。
+#
+# 被测的还是命令行入口（`python3 -I`），不打桩。别的仓库的名字、组织沿用上面 #13 那一段（REPO、ORG_REPO），
+# 「名字加井号加数字」照旧运行时才拼成整串。正文规则 REF_RE 不放宽（OtherRepoRefTests 守着），这里只看引用名。
+# ====================================================================================================
+
+ZERO = "0" * 40
+CLEAN_BRANCH = "issue-286-tidy"
+COMMON_BRANCH = "fix#3"  # 内置通用词，不带组织时不报
+
+
+def heads(name: str) -> str:
+    return glue("refs/heads/", name)
+
+
+def tags(name: str) -> str:
+    return glue("refs/tags/", name)
+
+
+def remotes(name: str, remote: str = "origin") -> str:
+    return glue("refs/remotes/", remote, "/", name)
+
+
+def scan_bytes(*args: object, stdin: bytes, cwd: Path | None = None,
+               terms: str | None = TERMS_JSON) -> subprocess.CompletedProcess:
+    """和 scan 一样，只是标准输入是原样的字节（UTF-16 那几条用）。"""
+    res = subprocess.run([sys.executable, "-I", str(SCAN), *map(str, args)], cwd=str(cwd or World.tmp),
+                         env=child_env(terms), input=stdin, capture_output=True, timeout=TIMEOUT)
+    return subprocess.CompletedProcess(res.args, res.returncode, res.stdout.decode("utf-8", "replace"),
+                                       res.stderr.decode("utf-8", "replace"))
+
+
+def refs_checkout() -> Path:
+    """main 上一个提交。第二个提交在分支「名字#1」上；「组织/名字#1」、干净的分支、通用词分支、标签「名字#2」、
+    远端分支「组织/名字#3」都指着第二个提交。HEAD 回到 main。"""
+    def build() -> Path:
+        rows = World.rows
+        repo = new_repo("refnames", (("start the shed notes", {"notes/tools.txt": rows[10:12]}),))
+        git(repo, "checkout", "-q", "-b", ref(REPO, 1))
+        write_lines(repo, {"notes/watering.txt": rows[0:3]})
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "water the east beds")
+        for name in (ref(ORG_REPO, 1), CLEAN_BRANCH, COMMON_BRANCH):
+            git(repo, "branch", name)
+        git(repo, "tag", ref(REPO, 2))
+        git(repo, "update-ref", remotes(ref(ORG_REPO, 3)), "HEAD")
+        git(repo, "checkout", "-q", "main")
+        return repo
+    return once("refnames", build)
+
+
+def worktree_of(label: str, *where: str) -> Path:
+    """refs_checkout() 的一个工作树：where 是 `git worktree add` 在路径后面要的参数（分支名，或 --detach 加提交）。"""
+    def build() -> Path:
+        repo = refs_checkout()
+        path = World.tmp / f"wt-{label}"
+        if where[:1] == ("--detach",):
+            git(repo, "worktree", "add", "-q", "--detach", str(path), *where[1:])
+        else:
+            git(repo, "worktree", "add", "-q", str(path), *where)
+        return path
+    return once(f"wt-{label}", build)
+
+
+class RefNameTests(unittest.TestCase):
+    """要做的事「修死角 2」、验收第 2 条：引用名去掉 refs/heads/、refs/tags/、refs/remotes/<远端>/ 以后再送扫，
+    「名字#数字」「组织/名字#数字」照通用规则 project 1 报；推送钩子给的引用行、当前分支、修订里写的引用名、
+    `--ref` 给的引用名四处都一样。"""
+
+    HITS = (
+        ("分支：名字#数字", heads(ref(REPO, 1))),
+        ("分支：组织/名字#数字", heads(ref(ORG_REPO, 1))),
+        ("标签：名字#数字", tags(ref(REPO, 2))),
+    )
+    CLEAN = (
+        ("对照（保持）：普通分支", heads(CLEAN_BRANCH)),
+        ("对照（保持）：内置通用词的分支", heads(COMMON_BRANCH)),
+    )
+
+    def assert_verdict(self, res: subprocess.CompletedProcess, hit: bool, what: str) -> None:
+        rows = lines_of(res.stdout)
+        if hit:
+            self.assertEqual(res.returncode, 1, f"{what}：引用名去掉层级前缀后是别的仓库的单号写法，要报" + shown(res))
+            self.assertTrue([row for row in rows if re.fullmatch(r"project \S+ 1", row)],
+                            f"{what}：要有一行 project 的通用规则 1" + shown(res))
+        else:
+            self.assertEqual((res.returncode, rows), (0, []), f"{what}：不该报" + shown(res))
+        assert_no_new_values(self, res, what)
+
+    def test_pre_push_ref_lines_are_scanned_without_the_ref_prefix(self):
+        """`commits --pre-push`（推送钩子、tools/privacy_gate.py push 都走这里）：查的是远端引用名那一列。"""
+        repo = refs_checkout()
+        tip = git(repo, "rev-parse", heads(ref(REPO, 1))).strip()
+        cases = [(name, remote, remote, True) for name, remote in self.HITS]
+        cases += [("本地是 main，推成远端的「组织/名字#数字」", heads("main"), heads(ref(ORG_REPO, 4)), True)]
+        cases += [(name, remote, remote, False) for name, remote in self.CLEAN]
+        for name, local, remote, hit in cases:
+            with self.subTest(name):
+                res = scan("commits", "--rules-only", "--parts", "message,ref", "--pre-push", "--repo-dir", repo,
+                           stdin=f"{local} {tip} {remote} {ZERO}\n")
+                self.assert_verdict(res, hit, name)
+
+    def test_current_branch_is_scanned_without_the_ref_prefix(self):
+        """`commits <范围>` 在分支上：git symbolic-ref 给的是 refs/heads/<分支>，剥掉再扫。"""
+        cases = (
+            ("当前分支：名字#数字", worktree_of("plain", ref(REPO, 1)), True),
+            ("当前分支：组织/名字#数字", worktree_of("org", ref(ORG_REPO, 1)), True),
+            ("对照（保持）：当前分支是普通分支", worktree_of("clean", CLEAN_BRANCH), False),
+            ("对照（保持）：当前分支是 main", refs_checkout(), False),
+        )
+        for name, checkout, hit in cases:
+            with self.subTest(name):
+                res = scan("commits", "--rules-only", "--repo-dir", checkout, "HEAD")
+                self.assert_verdict(res, hit, name)
+
+    def test_ref_names_in_the_revisions_are_scanned_on_a_detached_head(self):
+        """分离头（CI 的检出就是这样）：没有当前分支可查，修订里写的引用名（范围两端、^ 后面）剥掉前缀再扫；
+        纯提交号和 HEAD 不算引用名。"""
+        tip = git(refs_checkout(), "rev-parse", heads(ref(REPO, 1))).strip()
+        checkout = worktree_of("detached", "--detach", tip)
+        cases = (
+            ("范围的右端是分支「名字#数字」", (glue("main..", ref(REPO, 1)),), True),
+            ("范围的右端写全了 refs/heads/「组织/名字#数字」", (glue("main..", heads(ref(ORG_REPO, 1))),), True),
+            ("^main 加上标签「名字#数字」", ("^main", tags(ref(REPO, 2))), True),
+            ("三个点的范围，右端是远端分支", (glue("main...", remotes(ref(ORG_REPO, 3))),), True),
+            ("只写一个分支名「组织/名字#数字」", (ref(ORG_REPO, 1),), True),
+            ("对照（保持）：普通分支", (glue("main..", CLEAN_BRANCH),), False),
+            ("对照（保持）：提交号", (glue("main..", tip),), False),
+            ("对照（保持）：HEAD 的范围", ("HEAD~1..HEAD",), False),
+        )
+        for name, revs, hit in cases:
+            with self.subTest(name):
+                res = scan("commits", "--rules-only", "--repo-dir", checkout, *revs)
+                self.assertNotEqual(res.returncode, 2, f"{name}：这一段修订认得出，不该拒绝" + shown(res))
+                self.assert_verdict(res, hit, name)
+
+    def test_ref_option_names_refs_to_scan(self):
+        """新参数 `commits --ref <引用名>`，可以给多次：只当名字扫（CI 给的 REF 本地不一定有这个引用），
+        剥掉层级前缀；`refs/pull/<编号>/merge` 这种照旧不报。"""
+        repo = refs_checkout()
+        cases = [(name, (value,), True) for name, value in self.HITS]
+        cases += [
+            ("远端分支「组织/名字#数字」", (remotes(ref(ORG_REPO, 3)),), True),
+            ("本地没有的分支名", (heads(ref(ORG_REPO, 9)),), True),
+            ("给两次，第二个带井号", (heads("main"), heads(ref(REPO, 1))), True),
+            ("对照：合并请求的引用", ("refs/pull/7/merge",), False),
+        ]
+        cases += [(name, (value,), False) for name, value in self.CLEAN]
+        for name, values, hit in cases:
+            with self.subTest(name):
+                flags = [part for value in values for part in ("--ref", value)]
+                res = scan("commits", "--rules-only", *flags, "--repo-dir", repo, "HEAD~1..HEAD")
+                self.assert_verdict(res, hit, name)
+
+
+# ---------- `tree --staged` ----------
+
+
+def staged_checkout(name: str) -> Path:
+    """两份干净的笔记、一个指着本目录文件的符号链接、一个子模块（暂存区里的 160000 项），都已提交。
+    之后只按路径 git add：`git add -A` 会把没检出的子模块当成删掉。"""
+    rows = World.rows
+    repo = new_repo(name, (("start the shed notes", {"notes/watering.txt": rows[0:3],
+                                                     "notes/tools.txt": rows[10:12]}),))
+    os.symlink("watering.txt", repo / "notes" / "current")
+    (repo / "vendor" / "seed-catalog").mkdir(parents=True)
+    head = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/seed-catalog")
+    git(repo, "add", "notes/current")
+    git(repo, "commit", "-q", "-m", "link the current notes")
+    modes = {line.split()[0] for line in git(repo, "ls-files", "-s").splitlines()}
+    if not {"120000", "160000"} <= modes:
+        raise RuntimeError("夹具不对：暂存区里要有符号链接和子模块")
+    return repo
+
+
+def utf16(lines: Iterable[str], codec: str, bom: bytes = b"", newline: str = "\n") -> bytes:
+    """几行字照 codec（utf-16-le 或 utf-16-be）写成字节，每行以 newline 结尾；bom 给了就放在最前面。"""
+    return bom + "".join(f"{line}{newline}" for line in lines).encode(codec)
+
+
+class StagedTreeTests(unittest.TestCase):
+    """要做的事「修死角 3」、验收第 2 条：`tree --staged` 读暂存区里的内容（子模块跳过、符号链接读链接本身），
+    工作区怎么样不影响它；不带 `--staged` 的 `tree` 照旧读工作区（保持）。"""
+
+    serial = 0
+
+    def fresh(self) -> Path:
+        StagedTreeTests.serial += 1
+        return staged_checkout(f"staged-{StagedTreeTests.serial}")
+
+    def verdict(self, repo: Path, *flags: str) -> tuple[int, set[str]]:
+        res = scan("tree", *flags, "--repo-dir", repo)
+        self.assertIn(res.returncode, (0, 1), "扫描没给出结论" + shown(res))
+        assert_no_new_values(self, res, "tree " + " ".join(flags))
+        return res.returncode, normal(self, lines_of(res.stdout))
+
+    def test_clean_index_with_a_submodule_and_a_symlink_passes(self):
+        repo = self.fresh()
+        self.assertEqual(self.verdict(repo, "--staged"), (0, set()), "暂存区干净：子模块跳过，符号链接照读，不报")
+
+    def test_only_the_index_is_read(self):
+        rows = World.rows
+        dirty = tagged(rows[4], ACCOUNT)
+        with self.subTest("暂存区里有、工作区已经改回去"):
+            repo = self.fresh()
+            write_lines(repo, {"notes/watering.txt": [*rows[0:3], dirty]})
+            git(repo, "add", "notes/watering.txt")
+            write_lines(repo, {"notes/watering.txt": rows[0:3]})
+            self.assertEqual(self.verdict(repo, "--staged"), (1, {"account notes/watering.txt:4 L1"}))
+            self.assertEqual(self.verdict(repo), (0, set()), "保持：不带 --staged 读工作区")
+            self.assertEqual(self.verdict(repo, "--staged", "notes/tools.txt"), (0, set()),
+                             "只扫给的路径：带词的那份不在里面")
+        with self.subTest("工作区有、没有暂存"):
+            repo = self.fresh()
+            write_lines(repo, {"notes/tools.txt": [*rows[10:12], dirty]})
+            self.assertEqual(self.verdict(repo, "--staged"), (0, set()), "没暂存的改动不会被提交，不该报")
+            self.assertEqual(self.verdict(repo), (1, {"account notes/tools.txt:3 L1"}), "保持：不带 --staged 读工作区")
+        with self.subTest("新文件暂存以后在工作区删掉了"):
+            repo = self.fresh()
+            write_lines(repo, {"notes/rollout.md": [rows[3], dirty]})
+            git(repo, "add", "notes/rollout.md")
+            (repo / "notes" / "rollout.md").unlink()
+            self.assertEqual(self.verdict(repo, "--staged"), (1, {"account notes/rollout.md:2 L1"}))
+            self.assertEqual(self.verdict(repo), (0, set()), "保持：不带 --staged 读工作区，文件不在就不读")
+        with self.subTest("暂存的符号链接指着用户目录，工作区里已经改指别处"):
+            repo = self.fresh()
+            os.symlink(glue(HOME_DIR, "/backup"), repo / "notes" / "backup")
+            git(repo, "add", "notes/backup")
+            (repo / "notes" / "backup").unlink()
+            os.symlink("watering.txt", repo / "notes" / "backup")
+            self.assertEqual(self.verdict(repo, "--staged"), (1, {"path notes/backup:1"}), "符号链接读的是链接本身")
+            self.assertEqual(self.verdict(repo), (0, set()), "保持：不带 --staged 读工作区里的链接")
+        with self.subTest("暂存的 UTF-16 文件，工作区里已经删掉"):
+            repo = self.fresh()
+            (repo / "notes" / "export.txt").write_bytes(
+                utf16(["Weekly export of the shed inventory", f"Checked by {ACCOUNT}"], "utf-16-le", b"\xff\xfe"))
+            git(repo, "add", "notes/export.txt")
+            (repo / "notes" / "export.txt").unlink()
+            self.assertEqual(self.verdict(repo, "--staged"), (1, {"account notes/export.txt:2 L1"}))
+
+
+# ---------- UTF-16、夹带 NUL 的文本、真二进制 ----------
+
+
+def noise(label: str, size: int) -> bytes:
+    """确定的一串「压缩过的数据」：每次一样，里面有 NUL 和不成 UTF-8 的字节。"""
+    out = b""
+    counter = 0
+    while len(out) < size:
+        out += hashlib.sha256(f"{label}-{counter}".encode("ascii")).digest()
+        counter += 1
+    return b"\x00\x9c" + out[:size]
+
+
+def png_bytes(text: str) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0))
+            + chunk(b"tEXt", b"Author\x00" + text.encode("ascii")) + chunk(b"IDAT", noise("png", 600))
+            + chunk(b"IEND", b""))
+
+
+def jpeg_bytes(text: str) -> bytes:
+    remark = text.encode("ascii")
+    return (b"\xff\xd8\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            + b"\xff\xfe" + struct.pack(">H", len(remark) + 2) + remark + b"\xff\xda" + noise("jpeg", 600) + b"\xff\xd9")
+
+
+def pdf_bytes(text: str) -> bytes:
+    stream = noise("pdf", 600)
+    return (b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Author (" + text.encode("ascii") + b") /Producer (shed scanner) >>\n"
+            b"endobj\n2 0 obj\n<< /Length " + str(len(stream)).encode("ascii") + b" /Filter /FlateDecode >>\nstream\n"
+            + stream + b"\nendstream\nendobj\ntrailer\n<< /Info 1 0 R >>\n%%EOF\n")
+
+
+def zip_bytes(text: str) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(f"{text}/inventory.txt", "spring bulbs, seed trays, two hoes\n" * 20)
+    return buffer.getvalue()
+
+
+def elf_bytes(text: str) -> bytes:
+    header = b"\x7fELF\x02\x01\x01" + b"\x00" * 9 + struct.pack("<HHIQQQIHHHHHH", 2, 0x3E, 1, 0x401000, 64, 0, 0, 64,
+                                                                56, 1, 64, 0, 0)
+    return header + noise("elf", 400) + b"\x00GCC: (shed) 13.2\x00" + text.encode("ascii") + b"\x00" + noise("elf2", 200)
+
+
+BINARIES = {
+    "assets/photo.png": png_bytes,
+    "assets/scan.jpg": jpeg_bytes,
+    "docs/manual.pdf": pdf_bytes,
+    "dist/bundle.zip": zip_bytes,
+    "bin/shed-tool": elf_bytes,
+}
+NUL_LOG = [f"step {index}: copied batch {index} of the shed notes" for index in range(1, 31)]
+NUL_LOG[1] = "artifact id\x00 7f3a91c2\x00"
+NUL_LOG[26] = f"approved by {ACCOUNT}"
+LEDGER = ["Ledger export", "Spring bulbs sorted", "Seed packets labelled", "Tools oiled"]
+HAN_EXPORT = ["种子交换日改到月底的周日上午，通知一起改掉", "菜园的浇水排班表先按地块编号排好再贴出来", f"钥匙交给 {ACCOUNT} 保管"]
+
+
+def encoded_files() -> dict[str, bytes]:
+    """第二个提交加进来的文件：各种 UTF-16、夹带 NUL 的日志、一份普通的 UTF-8，加上五种真二进制。"""
+    files = {
+        "notes/export-le-bom.txt": utf16(["Weekly export of the shed inventory", f"Checked by {ACCOUNT} before the sale",
+                                          "Totals match the paper ledger"], "utf-16-le", b"\xff\xfe", "\r\n"),
+        "notes/export-be-bom.txt": utf16(["Inventory export for the east beds", "Seed trays counted twice",
+                                          f"Tracked in {ref(REPO, 123)} until the audit", f"Signed off by {ACCOUNT}"],
+                                         "utf-16-be", b"\xfe\xff"),
+        "notes/export-le-plain.txt": utf16(["Plain export without a byte order mark", f"Handed over to {ACCOUNT}",
+                                            "End of export"], "utf-16-le"),
+        "notes/export-be-plain.txt": utf16(["Big endian export without a byte order mark", f"Copied to {ACCOUNT}",
+                                            "End of export"], "utf-16-be"),
+        "notes/export-le-han.txt": utf16(HAN_EXPORT, "utf-16-le", b"\xff\xfe"),
+        "notes/build-log.txt": "".join(f"{line}\n" for line in NUL_LOG).encode("utf-8"),
+        "notes/handover.txt": f"Keys handed to {ACCOUNT}\n".encode("utf-8"),
+    }
+    files.update({path: build(ACCOUNT) for path, build in BINARIES.items()})
+    return files
+
+
+# 第二个提交加的文件里该报的行（已经过 normal()）。真二进制一行都不报。
+ENCODED_ADDED = frozenset({
+    "account notes/export-le-bom.txt:2 L1",
+    "project notes/export-be-bom.txt:3 1",
+    "account notes/export-be-bom.txt:4 L1",
+    "account notes/export-le-plain.txt:2 L1",
+    "account notes/export-be-plain.txt:2 L1",
+    "account notes/build-log.txt:27 L1",
+    "account notes/handover.txt:1 L1",
+})
+HAN_ROW = "account notes/export-le-han.txt:3 L1"
+LEDGER_ROW = "account notes/ledger.txt:3 L1"
+
+
+def encoded_checkout() -> Path:
+    """三个提交：一、一份 UTF-16LE（带 BOM、CRLF）的台账，干净；二、加进 encoded_files()；三、台账中间插一行带词的
+    （多行增量：git 按 0x0a 切出来的行，开头是上一行换行符剩下的 NUL）。"""
+    def build() -> Path:
+        repo = World.tmp / "encoded"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "notes").mkdir()
+        (repo / "notes" / "ledger.txt").write_bytes(utf16(LEDGER, "utf-16-le", b"\xff\xfe", "\r\n"))
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "start the ledger")
+        for relative, data in encoded_files().items():
+            (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+            (repo / relative).write_bytes(data)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "add the exports")
+        ledger = [*LEDGER[:2], f"Loaned the hoe to {ACCOUNT}", *LEDGER[2:]]
+        (repo / "notes" / "ledger.txt").write_bytes(utf16(ledger, "utf-16-le", b"\xff\xfe", "\r\n"))
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "record the loan")
+        return repo
+    return once("encoded", build)
+
+
+class EncodedTextTests(unittest.TestCase):
+    """要做的事「修死角 4」、验收第 2 条：UTF-16LE/BE（带不带 BOM 都算）和夹带少量 NUL 的文本，在 `tree`、`commits`、
+    `text` 里照扫，行号是解码以后的行；按 0x0a 切出来的奇数长度、行首错位的 UTF-16 片段不许让扫描退出 2。
+    PNG、JPEG、PDF、ZIP、可执行文件照旧跳过（保持）。"""
+
+    def setUp(self) -> None:
+        files = encoded_files()
+        for path in BINARIES:
+            self.assertIn(b"\x00", files[path][:8000], f"夹具不对：{path} 的前 8000 字节里要有 NUL，今天就是跳过的")
+            self.assertIn(ACCOUNT.encode("ascii"), files[path], f"夹具不对：{path} 里要带名单词")
+        split = [line for line in HAN_EXPORT if b"\x0a" in line.encode("utf-16-le")]
+        if split != HAN_EXPORT[:1]:
+            raise RuntimeError("夹具不对：只有第一行该在 UTF-16LE 里带 0x0a 字节")
+
+    def test_tree_reads_utf16_and_text_with_nul(self):
+        repo = encoded_checkout()
+        with self.subTest("整个检出"):
+            res = scan("tree", "--repo-dir", repo)
+            self.assertEqual(res.returncode, 1, shown(res))
+            self.assertEqual(normal(self, lines_of(res.stdout)), ENCODED_ADDED | {HAN_ROW, LEDGER_ROW}, shown(res))
+            assert_no_new_values(self, res, "tree")
+        with self.subTest("--rules-only：UTF-16 里的别的仓库单号照报"):
+            res = scan("tree", "--rules-only", "--repo-dir", repo, "notes/export-be-bom.txt")
+            self.assertEqual((res.returncode, lines_of(res.stdout)), (1, ["project notes/export-be-bom.txt:3 1"]),
+                             shown(res))
+        with self.subTest("保持：rewrite 只改 UTF-8 文本，UTF-16 和真二进制一个字节都不动"):
+            copy = World.tmp / "encoded-rewrite"
+            shutil.copytree(repo, copy, symlinks=True)
+            mapping = World.tmp / "map-286.json"
+            mapping.write_text(json.dumps({ACCOUNT: "harborline"}), encoding="utf-8")
+            untouched = [path for path in encoded_files() if "export" in path] + list(BINARIES) + ["notes/ledger.txt"]
+            before = {path: (copy / path).read_bytes() for path in untouched}
+            res = scan("rewrite", "--map", mapping, "--repo-dir", copy)
+            self.assertEqual(res.returncode, 0, shown(res))
+            self.assertEqual({path: (copy / path).read_bytes() for path in untouched}, before,
+                             "rewrite 改坏了 UTF-16 或二进制文件")
+            self.assertEqual((copy / "notes" / "handover.txt").read_text(encoding="utf-8"), "Keys handed to harborline\n")
+
+    def test_commits_read_utf16_slices_and_text_with_nul(self):
+        repo = encoded_checkout()
+        with self.subTest("加进各种文件的那个提交"):
+            res = scan("commits", "--repo-dir", repo, "HEAD~2..HEAD~1")
+            self.assertEqual(res.returncode, 1, "奇数长度、行首错位的 UTF-16 片段也要给出结论，有命中退出 1" + shown(res))
+            rows = normal(self, lines_of(res.stdout))
+            expected = {re.sub(r"^(\S+) ", r"\1 <提交>/", row) for row in ENCODED_ADDED}
+            han = {row for row in rows if "/notes/export-le-han.txt:" in row}
+            self.assertEqual(rows - han, expected, shown(res))
+            # 中文的 UTF-16LE 里有的字自带 0x0a 字节，git 在字中间切行，行号对不上解码后的行：只要求报出来。
+            self.assertTrue(han and all(re.fullmatch(r"account <提交>/notes/export-le-han\.txt:\d+ L1", row) for row in han),
+                            "中文的 UTF-16LE 文件里带名单词，要报" + shown(res))
+            assert_no_new_values(self, res, "commits")
+        with self.subTest("UTF-16 文件中间插了一行"):
+            res = scan("commits", "--repo-dir", repo, "HEAD~1..HEAD")
+            self.assertEqual((res.returncode, normal(self, lines_of(res.stdout))),
+                             (1, {re.sub(r"^(\S+) ", r"\1 <提交>/", LEDGER_ROW)}), shown(res))
+
+    def test_text_reads_utf16_from_stdin(self):
+        lines = ["Inventory note for the shed", f"Keys held by {ACCOUNT}"]
+        cases = (
+            ("UTF-16LE，带 BOM", utf16(lines, "utf-16-le", b"\xff\xfe")),
+            ("UTF-16BE，带 BOM", utf16(lines, "utf-16-be", b"\xfe\xff")),
+            ("UTF-16LE，不带 BOM", utf16(lines, "utf-16-le")),
+        )
+        for name, data in cases:
+            with self.subTest(name):
+                res = scan_bytes("text", stdin=data)
+                self.assertEqual((res.returncode, lines_of(res.stdout)), (1, ["account stdin:2 L1"]), shown(res))
+                assert_no_new_values(self, res, name)
+        with self.subTest("--rules-only：别的仓库的单号"):
+            res = scan_bytes("text", "--rules-only", stdin=utf16([f"tracked in {ref(REPO, 123)}"], "utf-16-le", b"\xff\xfe"))
+            self.assertEqual((res.returncode, lines_of(res.stdout)), (1, ["project stdin:1 1"]), shown(res))
 
 
 if __name__ == "__main__":
