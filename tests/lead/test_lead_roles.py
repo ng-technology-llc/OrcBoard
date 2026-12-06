@@ -2215,6 +2215,93 @@ class DispatchPausedBrakeTest(WorldCase):
             self.assertNotIn(str(world.coord), text)
 
 
+class InFlightSoftBrakeTest(WorldCase):
+    """#284：默认软刹车（paused=true, pause_merge=false）只拦新单。接力给已在途的单派工时带 `--in-flight`：
+    review、fixer、merge-main、test-writer、implement 都放行（退出 0，工人起来，输出里没有 dispatch_paused）；
+    不带 `--in-flight` 的新派单照样拒（退出 4，带 dispatch_paused，什么都不起）；pause_merge=true（或刹车文件坏了、
+    按全停处理）时，带 `--in-flight` 的 merge-main 仍拒。"""
+
+    SOFT_BRAKE = json.dumps({
+        "paused": True, "pause_merge": False, "reason": "leader unresponsive",
+        "paused_at": "2026-12-01T10:00:00Z", "by": "owner",
+    })
+
+    def in_flight(self, world, role, *extra, risk="normal"):
+        """照接力的样子开新窗口派一个在途工人：`roles.py dispatch <role> --new-tab … --in-flight`。"""
+        worktree = world.worktrees / WORKER
+        worktree.mkdir(parents=True, exist_ok=True)
+        done = lead(
+            "roles.py", "dispatch", role, "--new-tab", "--cwd", str(worktree), "--prefix", "orc",
+            "--issue", str(ISSUE), "--risk", risk, "--prompt", PROMPT, "--coord-dir", str(world.coord),
+            "--in-flight", *extra, cwd=world.repo, env=world.env,
+        )
+        return done.code, done.out + done.err
+
+    def test_in_flight_dispatch_passes_the_soft_brake(self):
+        rows = (
+            ("review", f"orc-r{ISSUE}", "normal"),
+            ("fixer", f"orc-f{ISSUE}", "normal"),
+            ("merge-main", f"orc-m{ISSUE}", "normal"),
+            ("test-writer", f"orc-t{ISSUE}", "high"),
+            ("implement", f"orc-x{ISSUE}", "high"),
+        )
+        for role, name, risk in rows:
+            with self.subTest(role=role):
+                world = DispatchWorld(self)
+                world.write(world.coord / "dispatch-paused.json", self.SOFT_BRAKE)
+                code, text = self.in_flight(world, role, risk=risk)
+                self.assertEqual(code, 0, text)
+                self.assertNotIn("dispatch_paused", text)
+                self.assertEqual([agent for agent, _ in world.started()], [name], text)
+                self.assertEqual(world.opened_tabs(), [name], text)
+
+    def test_new_dispatch_without_in_flight_is_still_refused(self):
+        """go.py 那样起新单（implement --relay），和不带 --in-flight 的 test-writer：默认软刹车下都拒。
+        对照：同一个 test-writer 带上 --in-flight 就放行（只差这一个开关）。"""
+        with self.subTest(entry="implement --relay"):
+            world = DispatchWorld(self)
+            world.write(world.coord / "dispatch-paused.json", self.SOFT_BRAKE)
+            code, text = world.dispatch("normal")
+            self.assertEqual(code, 4, text)
+            self.assertIn("dispatch_paused", text)
+            self.assert_nothing_started(world, text)
+        with self.subTest(entry="test-writer"):
+            world = DispatchWorld(self)
+            world.write(world.coord / "dispatch-paused.json", self.SOFT_BRAKE)
+            worktree = world.worktrees / WORKER
+            worktree.mkdir(parents=True, exist_ok=True)
+            done = lead(
+                "roles.py", "dispatch", "test-writer", "--new-tab", "--cwd", str(worktree), "--prefix", "orc",
+                "--issue", str(ISSUE), "--risk", "high", "--prompt", PROMPT, "--coord-dir", str(world.coord),
+                cwd=world.repo, env=world.env,
+            )
+            text = done.out + done.err
+            self.assertEqual(done.code, 4, text)
+            self.assertIn("dispatch_paused", text)
+            self.assert_nothing_started(world, text)
+        with self.subTest(entry="test-writer --in-flight（对照）"):
+            world = DispatchWorld(self)
+            world.write(world.coord / "dispatch-paused.json", self.SOFT_BRAKE)
+            code, text = self.in_flight(world, "test-writer", risk="high")
+            self.assertEqual(code, 0, text)
+            self.assertEqual([agent for agent, _ in world.started()], [f"orc-t{ISSUE}"], text)
+
+    def test_in_flight_merge_main_is_refused_while_merge_is_paused(self):
+        rows = (
+            ("派单和合入一起停", json.dumps({"paused": True, "pause_merge": True, "reason": "owner pause merge"})),
+            ("只停合入", json.dumps({"paused": False, "pause_merge": True, "reason": "owner pause merge"})),
+            ("刹车文件坏了", "{bad json"),
+        )
+        for label, payload in rows:
+            with self.subTest(case=label):
+                world = DispatchWorld(self)
+                world.write(world.coord / "dispatch-paused.json", payload)
+                code, text = self.in_flight(world, "merge-main")
+                self.assertEqual(code, 4, text)
+                self.assertIn("dispatch_paused", text)
+                self.assert_nothing_started(world, text)
+
+
 class RelayRestartPausedAllowedTest(GuardCase):
     """dispatch-paused.json paused=true 时不拦 relay-restart（#249）。"""
 

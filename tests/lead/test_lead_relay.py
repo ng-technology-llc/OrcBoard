@@ -41,6 +41,14 @@ GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GI
 # 项目的 dispatch.json 里除了 privacy 还有别的设置，照真的样子写两项。
 DISPATCH_SETTINGS = {"privacy": "required", "required_checks": ["test", "drive"], "skippable_checks": ["lead-slow"]}
 
+# 假账号池（#284 软刹车用例让真的 roles.py 一路派通）：`pick` 发一个 Claude 账号，别的子命令什么都不做。
+FAKE_POOL = r"""
+import sys
+if sys.argv[1:2] == ["pick"]:
+    print("agent=claude account=2 model=claude-haiku-5-5 env=none "
+          "args='--model claude-haiku-5-5 --permission-mode auto' lock=held-2")
+"""
+
 
 def names_file(name):
     """报错里出现了这个文件名（整词：前后不是字母、数字、下划线）。"""
@@ -1350,7 +1358,13 @@ class RelayMultiRootResolutionTest(unittest.TestCase):
 
 
 class RelayPauseBrakeTest(unittest.TestCase):
-    """dispatch-paused.json 在 relay.py 的合入刹车与派工拒发传播（#249）。"""
+    """dispatch-paused.json 在 relay.py 的合入刹车与派工拒发传播（#249），以及默认软刹车只拦新单（#284）。
+
+    #284 起：`paused=true, pause_merge=false`（默认软刹车）只拦新单，接力给已在途的单派或重派
+    review、fixer、merge-main、test-writer、implement 照常放行（接力调 `roles.py dispatch` 时带 `--in-flight`），
+    窗口不关；`pause_merge=true` 时 merge-main 仍被拦，`step_merge` 在派 merge-main 前就原地等，`step` 一直是
+    `merging`，解除后再派。派工经检出里真的 `roles.py`（子进程），外部只换假 herdr、假账号池（`LEAD_POOL_SCRIPT`）。
+    """
 
     maxDiff = None
 
@@ -1414,6 +1428,52 @@ class RelayPauseBrakeTest(unittest.TestCase):
         runner.clock = lambda: 1000.0
         runner.sleep = lambda _sec: None
         return runner
+
+    def _pause(self, *, paused, pause_merge, reason="lead unresponsive"):
+        (self.coord / "dispatch-paused.json").write_text(
+            json.dumps({"paused": paused, "pause_merge": pause_merge, "reason": reason}),
+            encoding="utf-8",
+        )
+
+    def _real_dispatch_env(self):
+        """真的 roles.py 能一路派通要的环境（一条用例只调一次）：假账号池、本机角色表（全机上限放宽，不碰名额）、
+        隔离的状态目录、假 gh（派单前查 GitHub 额度，额度充足）；假 herdr 里新起的工人一收到提示词就开始干活。"""
+        pool = self.tmp / "pool.py"
+        pool.write_text(FAKE_POOL, encoding="utf-8")
+        local = self.tmp / "roles.local.json"
+        local.write_text(json.dumps({"max_working_workers": 20}), encoding="utf-8")
+        gh_world = fake_github.new_world(self.tmp / "gh" / "world.json")
+        gh_dir = fake_github.install_fake_gh(gh_world)
+        # 第 N 次发提示词走第 N 步：一条用例最多派十次。
+        fake_herdr.add_reaction(self.herdr, on="prompt", who=None, then=[{"status": "working"}] * 10)
+        return {
+            "LEAD_ROLES_LOCAL": str(local),
+            "LEAD_STATE_DIR": str(self.tmp / "lead-state"),
+            "LEAD_POOL_SCRIPT": str(pool),
+            "CLAUDE_CONFIG_PATH": str(self.tmp / "no-claude.json"),
+            fake_github.STATE_ENV: str(gh_world),
+            "PATH": f"{gh_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        }
+
+    @staticmethod
+    def _attempt(call, env):
+        """在 env 下调接力的方法：回 (返回值, SystemExit 的退出码或 None, 标准输出)。"""
+        printed = io.StringIO()
+        result, code = None, None
+        with contextlib.redirect_stdout(printed), mock.patch.dict(os.environ, env):
+            try:
+                result = call()
+            except SystemExit as stopped:
+                code = stopped.code
+        return result, code, printed.getvalue()
+
+    def _new_tab_labels(self, before):
+        return [t["label"] for t in fake_herdr.tabs(self.herdr) if t["tab_id"] not in before]
+
+    def _agents_by_name(self):
+        """假 herdr 里现有的 AI：{名字: 窗格}。"""
+        agents = fake_herdr.load(self.herdr)["machines"][""]["agents"]
+        return {agent.get("name"): pane for pane, agent in agents.items()}
 
     def _drive_step_merge_until_resumed(
         self,
@@ -1499,7 +1559,9 @@ class RelayPauseBrakeTest(unittest.TestCase):
         self.assertTrue(cleared[0], label)
         return gh_calls, post_merge_calls, sleep_count[0]
 
-    def test_dispatch_commands_include_coord_dir_and_abort_when_paused(self):
+    def test_dispatch_commands_include_coord_dir_and_in_flight_fixer_passes_soft_brake(self):
+        """派工命令都带 --coord-dir；默认软刹车（paused=true, pause_merge=false）下，接力给在途的单开新窗口派 fixer，
+        真的 roles.py 放行：工人起来了，接力不叫醒领队、不睡等（#249 的旧用例在这里断言拒发，#284 改成放行）。"""
         seen_cmds = []
 
         def fake_run_cmd(cmd, *_args, **_kwargs):
@@ -1528,70 +1590,240 @@ class RelayPauseBrakeTest(unittest.TestCase):
             idx = cmd.index("--coord-dir")
             self.assertEqual(cmd[idx + 1], str(self.coord))
 
-        # Write dispatch-paused.json with paused=true and invoke real roles.py via dispatch_worker_new_tab
-        (self.coord / "dispatch-paused.json").write_text(
-            json.dumps({"paused": True, "pause_merge": False, "reason": "lead unresponsive"}),
-            encoding="utf-8",
-        )
+        # 默认软刹车打开，再经真的 roles.py 给在途的单派 fixer。
+        self._pause(paused=True, pause_merge=False)
+        env = self._real_dispatch_env()
         tabs_before = {t["tab_id"] for t in fake_herdr.tabs(self.herdr)}
         sleep_calls = []
         self.runner.sleep = lambda sec: sleep_calls.append(sec)
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed), mock.patch.dict(
-            os.environ,
-            {
-                **os.environ,
-                "LEAD_ROLES_LOCAL": str(self.tmp / "no-local.json"),
-                "LEAD_STATE_DIR": str(self.tmp / "lead-state"),
-            },
-        ):
-            with self.assertRaises(SystemExit) as stopped:
-                self.runner.dispatch_worker_new_tab(
-                    "fixer", "orc-v7", self.worktrees / "orc-x7", "normal", "fix prompt", []
-                )
+        info, code, printed = self._attempt(
+            lambda: self.runner.dispatch_worker_new_tab(
+                "fixer", "orc-f7", self.worktrees / "orc-x7", "normal", "fix prompt", []
+            ),
+            env,
+        )
 
-        self.assertEqual(stopped.exception.code, 1)
-        self.assertIn("wake: no-start", printed.getvalue())
+        self.assertIsNone(code, f"默认软刹车拦下了在途的 fixer：{printed!r}")
+        self.assertNotIn("dispatch_paused", printed)
+        self.assertNotIn("wake:", printed)
+        self.assertEqual((info or {}).get("name"), "orc-f7", info)
+        self.assertTrue((info or {}).get("pane"), info)
+        self.assertEqual(self._new_tab_labels(tabs_before), ["orc-f7"])
+        self.assertIn("orc-f7", self._agents_by_name(), "fixer 没在新窗口里起来")
         self.assertEqual(sleep_calls, [])
-        self.assertEqual({t["tab_id"] for t in fake_herdr.tabs(self.herdr)}, tabs_before)
 
-    def test_dispatch_worker_closes_unstarted_tab_when_paused(self):
-        """dispatch_worker 带 unstarted_tab_id 且刹车打开时，拒发并关掉刚开的空标签。"""
+    def test_dispatch_worker_in_flight_review_passes_soft_brake_and_keeps_its_tab(self):
+        """dispatch_worker 带 unstarted_tab_id（接力先开好窗口再派）：默认软刹车下给在途的单派 review 放行，
+        工人在给的窗格里起来，那个窗口不关（#249 的旧用例在这里断言拒发并关窗，#284 改成放行）。"""
         fake_herdr.add_tab(self.herdr, "w1:t2", ws="w1", label="orc-r7")
         fake_herdr.add_pane(self.herdr, "w1:p2", tab="w1:t2", cwd=self.worktrees / "orc-x7")
-        (self.coord / "dispatch-paused.json").write_text(
-            json.dumps({"paused": True, "pause_merge": False, "reason": "lead unresponsive"}),
-            encoding="utf-8",
-        )
+        self._pause(paused=True, pause_merge=False)
+        env = self._real_dispatch_env()
         sleep_calls = []
         self.runner.sleep = lambda sec: sleep_calls.append(sec)
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed), mock.patch.dict(
-            os.environ,
-            {
-                **os.environ,
-                "LEAD_ROLES_LOCAL": str(self.tmp / "no-local.json"),
-                "LEAD_STATE_DIR": str(self.tmp / "lead-state"),
-            },
-        ):
-            with self.assertRaises(SystemExit) as stopped:
-                self.runner.dispatch_worker(
-                    "review",
-                    "orc-r7",
-                    "w1:p2",
-                    "normal",
-                    "review prompt",
-                    [],
-                    unstarted_tab_id="w1:t2",
-                )
+        info, code, printed = self._attempt(
+            lambda: self.runner.dispatch_worker(
+                "review",
+                "orc-r7",
+                "w1:p2",
+                "normal",
+                "review prompt",
+                [],
+                unstarted_tab_id="w1:t2",
+            ),
+            env,
+        )
 
-        self.assertEqual(stopped.exception.code, 1)
-        self.assertIn("wake: no-start", printed.getvalue())
-        self.assertIn("dispatch_paused", printed.getvalue())
+        self.assertIsNone(code, f"默认软刹车拦下了在途的 review：{printed!r}")
+        self.assertNotIn("dispatch_paused", printed)
+        self.assertNotIn("wake:", printed)
+        self.assertEqual((info or {}).get("name"), "orc-r7", info)
+        closed_tabs = [r["tab"] for r in fake_herdr.closed(self.herdr) if r["what"] == "tab"]
+        self.assertNotIn("w1:t2", closed_tabs, "放行的在途派工把已开好的窗口关了")
+        self.assertIn("w1:t2", {t["tab_id"] for t in fake_herdr.tabs(self.herdr)})
+        self.assertEqual(self._agents_by_name().get("orc-r7"), "w1:p2", "review 没在给的窗格里起来")
         self.assertEqual(sleep_calls, [])
+
+    def test_every_in_flight_role_is_dispatched_under_the_soft_brake(self):
+        """默认软刹车下，接力给在途的单开新窗口派的每一种工人都放行：验收点名的 review、fixer、merge-main，
+        以及 step_test_writer、start_queued_implementer、handoff_fixer_to_test_writer 经同一入口派的 test-writer、
+        implement。每一行开出一个以该角色命名的新窗口，工人起来，接力不叫醒领队。"""
+        (self.worktrees / "orc-x9").mkdir(parents=True)
+        runner = self._make_runner(issue=9)
+        self._pause(paused=True, pause_merge=False)
+        env = self._real_dispatch_env()
+        rows = (
+            ("review", "orc-r9", "normal"),
+            ("fixer", "orc-f9", "normal"),
+            ("merge-main", "orc-m9", "normal"),
+            ("test-writer", "orc-t9", "high"),
+            ("implement", "orc-x9", "high"),
+        )
+        for role, label, risk in rows:
+            with self.subTest(role=role):
+                tabs_before = {t["tab_id"] for t in fake_herdr.tabs(self.herdr)}
+                info, code, printed = self._attempt(
+                    lambda role=role, label=label, risk=risk: runner.dispatch_worker_new_tab(
+                        role, label, self.worktrees / "orc-x9", risk, f"{role} prompt", []
+                    ),
+                    env,
+                )
+                self.assertIsNone(code, f"{role}：默认软刹车拦下了在途派工：{printed!r}")
+                self.assertNotIn("dispatch_paused", printed, role)
+                self.assertNotIn("wake:", printed, role)
+                self.assertEqual((info or {}).get("name"), label, f"{role}: {info}")
+                self.assertEqual(self._new_tab_labels(tabs_before), [label], role)
+                self.assertIn(label, self._agents_by_name(), f"{role} 没起来")
+
+    def test_redispatch_worker_passes_soft_brake(self):
+        """工人因额度停下、接力在同一工作树里重派接班的：默认软刹车下 fixer、review、merge-main 都放行，
+        redispatch_worker 回新窗格，接力不叫醒领队。"""
+        mm_worktree = self.worktrees / "orc-m7"
+        mm_worktree.mkdir(parents=True)
+        self._pause(paused=True, pause_merge=False)
+        env = self._real_dispatch_env()
+        rows = (
+            ("fixer", "orc-f7", self.worktrees / "orc-x7"),
+            ("review", "orc-r7", self.worktrees / "orc-x7"),
+            ("merge-main", "orc-m7", mm_worktree),
+        )
+        for role, name, worktree in rows:
+            with self.subTest(role=role):
+                self.runner.state.setdefault("workers", {})[role] = {"name": name, "worktree": str(worktree)}
+                tabs_before = {t["tab_id"] for t in fake_herdr.tabs(self.herdr)}
+                pane, code, printed = self._attempt(
+                    lambda role=role: self.runner.redispatch_worker(role, "quota", error_line="usage limit reached"),
+                    env,
+                )
+                self.assertIsNone(code, f"{role}：默认软刹车拦下了重派：{printed!r}")
+                self.assertNotIn("dispatch_paused", printed, role)
+                self.assertNotIn("wake:", printed, role)
+                self.assertTrue(pane, f"{role}：重派没回窗格")
+                self.assertEqual(self._new_tab_labels(tabs_before), [name], role)
+                self.assertIn(name, self._agents_by_name(), f"{role} 没重派起来")
+
+    def test_merge_main_is_still_refused_while_merge_is_paused_and_its_empty_tab_closed(self):
+        """pause_merge=true 时在途的 merge-main 照样被拒：接力叫醒领队（no-start，带 dispatch_paused），
+        刚开好的空窗口关掉，没有工人起来。开新窗口派的那条路同样被拒、不多开窗口。
+        对照：把 pause_merge 改回 false（只剩默认软刹车），同一个 merge-main 就派得出去。"""
+        fake_herdr.add_tab(self.herdr, "w1:t2", ws="w1", label="orc-m7")
+        fake_herdr.add_pane(self.herdr, "w1:p2", tab="w1:t2", cwd=self.worktrees / "orc-x7")
+        self._pause(paused=True, pause_merge=True, reason="owner pause merge")
+        env = self._real_dispatch_env()
+        sleep_calls = []
+        self.runner.sleep = lambda sec: sleep_calls.append(sec)
+
+        _, code, printed = self._attempt(
+            lambda: self.runner.dispatch_worker(
+                "merge-main", "orc-m7", "w1:p2", "normal", "merge prompt", [], unstarted_tab_id="w1:t2"
+            ),
+            env,
+        )
+        self.assertEqual(code, 1, printed)
+        self.assertIn("wake: no-start", printed)
+        self.assertIn("dispatch_paused", printed)
         closed_tabs = [r["tab"] for r in fake_herdr.closed(self.herdr) if r["what"] == "tab"]
         self.assertIn("w1:t2", closed_tabs)
-        self.assertEqual({t["tab_id"] for t in fake_herdr.tabs(self.herdr)}, {"w1:t1"})
+        self.assertNotIn("orc-m7", self._agents_by_name())
+
+        tabs_before = {t["tab_id"] for t in fake_herdr.tabs(self.herdr)}
+        _, code, printed = self._attempt(
+            lambda: self.runner.dispatch_worker_new_tab(
+                "merge-main", "orc-m7", self.worktrees / "orc-x7", "normal", "merge prompt", []
+            ),
+            env,
+        )
+        self.assertEqual(code, 1, printed)
+        self.assertIn("dispatch_paused", printed)
+        self.assertEqual(self._new_tab_labels(tabs_before), [])
+        self.assertNotIn("orc-m7", self._agents_by_name())
+        self.assertEqual(sleep_calls, [])
+
+        self._pause(paused=True, pause_merge=False)
+        tabs_before = {t["tab_id"] for t in fake_herdr.tabs(self.herdr)}
+        info, code, printed = self._attempt(
+            lambda: self.runner.dispatch_worker_new_tab(
+                "merge-main", "orc-m7", self.worktrees / "orc-x7", "normal", "merge prompt", []
+            ),
+            env,
+        )
+        self.assertIsNone(code, f"只剩默认软刹车时在途的 merge-main 该放行：{printed}")
+        self.assertNotIn("dispatch_paused", printed)
+        self.assertEqual(self._new_tab_labels(tabs_before), ["orc-m7"])
+        self.assertIn("orc-m7", self._agents_by_name())
+
+    def test_step_merge_holds_before_merge_main_while_merge_is_paused(self):
+        """PR 冲突只在 memory/ 里、要派 merge-main 时 pause_merge=true：step_merge 先原地等（每轮睡一下，
+        存下的 step 一直是 merging），不派 merge-main、不叫醒领队；刹车解除后才派 merge-main（真的 roles.py 开出
+        orc-m<单号> 窗口），再往下走到合入。两行：派单和合入一起停、只停合入。"""
+        env = self._real_dispatch_env()
+        head = "d" * 40
+        for issue, paused in ((21, True), (22, False)):
+            with self.subTest(paused=paused):
+                runner = self._make_runner(issue=issue)
+                mm_name = f"orc-m{issue}"
+                (self.worktrees / mm_name).mkdir(parents=True)
+                self._pause(paused=paused, pause_merge=True, reason="owner pause merge")
+                runner.state["pr"] = 12
+                runner.state["step"] = "merging"
+                runner.state["merge_update_done"] = True
+                runner.state["stage_times"] = {
+                    "first_implement_dispatched_at": "2026-12-01T08:50:00Z",
+                    "merging": {"entered_at": "2026-12-01T09:00:00Z"},
+                }
+                runner.save_state()
+                pr_state = {"state": "OPEN"}
+                gh_calls = []
+                sleeps = [0]
+                handled = []
+                post_merge_calls = []
+                tabs_before = {t["tab_id"] for t in fake_herdr.tabs(self.herdr)}
+
+                def fake_gh(args, **_kwargs):
+                    cmd = [str(x) for x in args]
+                    gh_calls.append(cmd)
+                    if cmd[:2] == ["pr", "view"]:
+                        return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                            "state": pr_state["state"], "mergeable": "CONFLICTING",
+                            "mergeStateStatus": "DIRTY", "headRefOid": head,
+                        }), "")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                def fake_sleep(_seconds, runner=runner, mm_name=mm_name, sleeps=sleeps,
+                               tabs_before=tabs_before):
+                    sleeps[0] += 1
+                    saved = json.loads(runner.state_file.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["step"], "merging", "合入暂停时 step 要停在 merging")
+                    self.assertNotIn(mm_name, self._new_tab_labels(tabs_before), "合入暂停时派了 merge-main")
+                    if sleeps[0] >= 2:
+                        self._pause(paused=False, pause_merge=False, reason="")
+
+                def fake_handle(reviewed, name, pane, runner=runner, handled=handled, pr_state=pr_state):
+                    self.assertFalse(runner.read_dispatch_paused()["pause_merge"], "合入暂停还没解除就派了 merge-main")
+                    handled.append((name, bool(pane)))
+                    pr_state["state"] = "MERGED"
+
+                def fake_post_merge(runner=runner, post_merge_calls=post_merge_calls):
+                    post_merge_calls.append(runner.state.get("step"))
+                    raise SystemExit(0)
+
+                runner.sleep = fake_sleep
+                runner.gh = fake_gh
+                runner.current_pr_head_and_state = lambda pr, rev, pr_state=pr_state: (head, pr_state["state"])
+                runner.get_trial_merge_conflicts = lambda *_a: ["memory/notes.md"]
+                runner.wait_for_checks = lambda *_a: False
+                runner.handle_merge_main = fake_handle
+                runner.post_merge_check = fake_post_merge
+
+                _, code, printed = self._attempt(lambda runner=runner: runner.step_merge(head), env)
+
+                self.assertEqual(code, 0, f"合入暂停时 step_merge 没有原地等到解除：{printed!r}")
+                self.assertNotIn("wake:", printed)
+                self.assertGreaterEqual(sleeps[0], 2, "pause_merge=true 时派 merge-main 前没有原地等")
+                self.assertEqual(handled, [(mm_name, True)])
+                self.assertEqual(self._new_tab_labels(tabs_before), [mm_name])
+                self.assertEqual(post_merge_calls, ["post_merge_check"])
+                self.assertFalse(any(c[:2] == ["pr", "merge"] for c in gh_calls))
 
     def test_step_merge_holds_under_pause_merge_and_resumes_cleanly(self):
         head = "a" * 40
