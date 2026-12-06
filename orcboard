@@ -1715,6 +1715,8 @@ def lead_loop(argv):
                     pass
             cmd = ["claude", "--session-id", uid, *claude_args]
             if round_no > 1:
+                if "--" not in claude_args:
+                    cmd.append("--")
                 cmd.append("/lead")
             try:
                 proc = subprocess.run(cmd)

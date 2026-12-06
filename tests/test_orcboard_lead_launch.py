@@ -463,6 +463,63 @@ sys.exit(0)
         self.assertEqual(len(entries_nz), 1)
         self.assertFalse((coord_dir / "handover-exit.json").exists())
 
+    def test_hc_lead_loop_round_two_puts_double_dash_before_lead_prompt(self):
+        """#282 Bug B：第 2 轮起 `/lead` 前补一个 `--`，免得 `--add-dir <目录...>` 这种变长参数把 `/lead` 当成目录吞掉。
+
+        改坏 `lead_loop` 让它照旧直接 append `/lead` 时，第 1 个子用例第 2、3 轮的命令行末尾少了 `--`，变红；
+        参数里本来就有 `--` 时再补一个，第 2 个子用例第 2、3 轮多出一个 `--`，变红；第 1 轮附加了 `/lead` 也变红。
+        """
+        tid = fhc.add_terminal(
+            self.hc,
+            str(self.main),
+            tid="t1",
+            name=LEAD,
+            template="claude",
+            status="idle",
+            labels={"orc.project": PROJECT, "orc.kind": "claude", "orc.managed": "1"},
+        )
+        extra_dir = self.root / "extra-skills"
+        extra_dir.mkdir()
+        log_file = self.root / "claude-argv.jsonl"
+        # 假 claude 只记下自己收到的参数，退出 0；连退 3 次后 lead-loop 熔断，正好看到第 1、2、3 轮。
+        fake_claude = f"""
+import json, sys
+from pathlib import Path
+
+with Path({str(log_file)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(0)
+"""
+        claude_dir = self._install_fake_claude(fake_claude)
+        loop_env = {"HOME": str(self.home), "HC_TERMINAL_ID": tid, "ORCBOARD_LEAD_LOOP": "1"}
+
+        cases = (
+            (
+                "末尾是 --add-dir <目录>、原参数里没有 --",
+                ["--model", "test-model", "--add-dir", str(extra_dir)],
+                ["--model", "test-model", "--add-dir", str(extra_dir)],
+                ["--model", "test-model", "--add-dir", str(extra_dir), "--", "/lead"],
+            ),
+            (
+                "原参数已经以 -- 收尾",
+                ["--add-dir", str(extra_dir), "--"],
+                ["--add-dir", str(extra_dir), "--"],
+                ["--add-dir", str(extra_dir), "--", "/lead"],
+            ),
+        )
+        for label, loop_args, round_one_tail, later_tail in cases:
+            with self.subTest(label):
+                log_file.unlink(missing_ok=True)
+                res = run.orcboard("lead-loop", "--", *loop_args, cwd=self.main, env=loop_env, path_first=[claude_dir])
+                self.assertEqual(res.code, 1, res.out + res.err)
+                self.assertIn("熔断", res.err)
+                rounds = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(len(rounds), 3, rounds)
+                for idx, argv in enumerate(rounds):
+                    self.assertEqual(argv[:1], ["--session-id"], argv)
+                    tail = round_one_tail if idx == 0 else later_tail
+                    self.assertEqual(argv[2:], tail, f"第 {idx + 1} 轮的命令行：{argv}")
+
 
 class CrossBackendLeadLaunchTest(LeadLaunchCase):
     """跨后端场景下 `orcboard lead` 的 `is_hc` 判定必须与 `terminal.launch` 一致（#244）。"""

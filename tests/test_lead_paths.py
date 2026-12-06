@@ -151,6 +151,71 @@ class BuiltinSkillResolutionTest(unittest.TestCase):
         )
 
 
+class SeatScriptPathTest(unittest.TestCase):
+    """#282 Bug C1：`seat_script_path` 照 `roles_script_path` 的优先级找 `seat.py`，交接提示靠它给出绝对路径。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-paths-seat-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.repo = self.tmp / "repo"
+        self.home = self.tmp / "home"
+        self.repo.mkdir()
+        self.home.mkdir()
+
+    def _seat_script_path(self):
+        fn = getattr(lead_paths, "seat_script_path", None)
+        self.assertTrue(callable(fn), "common/lead_paths.py 缺 seat_script_path()")
+        return fn
+
+    def test_env_name_and_priority_env_over_checkout_over_installed_roots(self):
+        """把 `ORCBOARD_SEAT_PY` 的名字改掉、或把检出与已装技能根的先后排反，对应那一步就红。"""
+        self.assertEqual(getattr(lead_paths, "ENV_SEAT_PY", None), "ORCBOARD_SEAT_PY")
+        seat_script_path = self._seat_script_path()
+        override = _touch(self.tmp / "override dir" / "seat.py", "# override\n")
+        checkout = _touch(self.repo / "skills" / "lead" / "scripts" / "seat.py", "# checkout\n")
+        claude = _touch(self.home / ".claude" / "skills" / "lead" / "scripts" / "seat.py", "# claude\n")
+        codex = _touch(self.home / ".codex" / "skills" / "lead" / "scripts" / "seat.py", "# codex\n")
+        agents = _touch(self.home / ".agents" / "skills" / "lead" / "scripts" / "seat.py", "# agents\n")
+        base_env = {"HOME": str(self.home)}
+
+        self.assertEqual(
+            seat_script_path(repo_dir=self.repo, home=self.home, env={**base_env, "ORCBOARD_SEAT_PY": str(override)}),
+            override,
+        )
+        self.assertEqual(seat_script_path(repo_dir=self.repo, home=self.home, env=base_env), checkout)
+        checkout.unlink()
+        self.assertEqual(seat_script_path(repo_dir=self.repo, home=self.home, env=base_env), claude)
+        claude.unlink()
+        self.assertEqual(seat_script_path(repo_dir=self.repo, home=self.home, env=base_env), codex)
+        codex.unlink()
+        self.assertEqual(seat_script_path(repo_dir=self.repo, home=self.home, env=base_env), agents)
+
+    def test_missing_override_is_returned_instead_of_falling_back(self):
+        """`ORCBOARD_SEAT_PY` 指向不存在的文件时照样返回它，不悄悄退到检出里的 `seat.py`。"""
+        seat_script_path = self._seat_script_path()
+        _touch(self.repo / "skills" / "lead" / "scripts" / "seat.py", "# checkout\n")
+        _touch(self.home / ".claude" / "skills" / "lead" / "scripts" / "seat.py", "# claude\n")
+        missing = self.tmp / "absent" / "seat.py"
+        got = seat_script_path(
+            repo_dir=self.repo,
+            home=self.home,
+            env={"HOME": str(self.home), "ORCBOARD_SEAT_PY": str(missing)},
+        )
+        self.assertEqual(got, missing)
+
+    def test_default_repo_dir_is_this_checkout_and_none_skips_checkout(self):
+        """不给 `repo_dir` 时用看板自己的检出（交接提示在异仓、无已装技能时靠这一步）；给 `None` 时跳过检出。"""
+        seat_script_path = self._seat_script_path()
+        empty_home = self.tmp / "empty-home"
+        empty_home.mkdir()
+        self.assertEqual(
+            seat_script_path(home=empty_home, env={"HOME": str(empty_home)}),
+            ROOT / "skills" / "lead" / "scripts" / "seat.py",
+        )
+        claude = _touch(self.home / ".claude" / "skills" / "lead" / "scripts" / "seat.py", "# claude\n")
+        self.assertEqual(seat_script_path(repo_dir=None, home=self.home, env={"HOME": str(self.home)}), claude)
+
+
 class ExternalSkillResolutionTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="lead-paths-ext-")).resolve()
