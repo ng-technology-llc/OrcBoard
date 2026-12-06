@@ -28,6 +28,9 @@
   "batch_issues": 领队这一批新开的单号, "merged": 到现在为止合入的单号（只增不减）}`。
   一个项目的「名字」指：项目 id、`repo` 全名和它的账号、仓库两半、检出目录名、领队名。`request_inspect`、`act`、
   `view` 都按 `project` 现查 `projects_fn()` 的表。
+  不给 `projects_fn` 时（看板上就是这样建的：`LeadMonitor(poller)`），项目表从 `poller` 的 `board`、`snap`、`facts`、
+  `tracker` 现取；这时一个项目的名字还包括看板上显示的项目名（看板项目的 `name`、`label`，没有仓库的项目就是工作区
+  标签），入库前和注入提示词前的两次脱敏都要去掉它。
   - `run_once(*, now=None)`：一轮。用 `domain.lead_monitor.evaluate` 算一层指标（`metrics` 里没有唤醒时刻时，
     从唤醒台账补上）。`auto_wake_due` 时经 `act.lead_wake.send_lead_wake` 叫一次领队（不绕过它直写发件箱：
     唤醒台账 `store.db.lead_wake_recent(<项目>)` 里因此多一条），时刻都用传进来的 `now`。再按四类条件决定开不开
@@ -58,6 +61,9 @@
   假 `hc` 的 `wait` 不会挡住，摆不出「还在跑」。
 - 唤醒走真的 `send_lead_wake` → 发件箱 → 假 `hc` 里的领队终端；数据库和发话记录在临时目录里。
 - 一层指标的输入用真的 `collect.lead_metrics.collect_project_metrics` 现读临时协调目录。
+- 看板重启用「新建一个 `LeadMonitor`，数据库关掉再打开」来摆：新实例只能从唤醒台账里找回叫醒时刻。
+- 看板取数那条路（`BoardPathTest`）：假 `hc` 摆两个没有仓库的项目，`orc.base.terminal.snapshot()` 读出真快照，
+  真的 `board.build_board` 算出看板，装进一个只有 `lock`、`board`、`snap`、`facts`、`tracker` 的 poller 替身。
 - 后台巡检的结束靠反复看 `view`（上限放宽、间隔接近 0），不靠睡固定时长。
 - 用例里的名字、账号、路径都是编的；路径和邮箱在运行时拼，不以整串出现在文件里。
 
@@ -73,12 +79,14 @@ import shutil
 import tempfile
 import threading
 import time
+import types
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 from act import outbox, sendlog
+import board
 from collect import lead_metrics
 from common.dispatch_pause import read_dispatch_paused
 from orc.base import _hc as hc_backend
@@ -86,6 +94,7 @@ from orc.base import terminal
 import readonly
 import store.db as store_db
 import store.state
+from store.tracker import Tracker
 from tests.support import clock, run
 from tests.support import fake_hc as fhc
 
@@ -99,6 +108,10 @@ OTHER_SLUG = f"{OTHER_ACCOUNT}/{OTHER_REPO}"
 
 T0 = 1_750_000_000  # 2025-06-15T15:06:40Z；放在过去，用真时钟记唤醒的实现会在「复查转红」那一步露出来
 T0_Z = "2025-06-15T15:06:40Z"
+
+# 两个没有仓库的项目在看板上显示的名字（工作区标签），和检出目录名、工作区 id、领队名都不同。
+BOARD_LABEL = "Brambleford"
+OTHER_BOARD_LABEL = "Copperwick"
 
 CLAUDE_LEAD = {"name": "lead-demo", "pane": "t1", "kind": "claude", "model": "opus"}
 OTHER_LEAD = {"name": "lead-roster", "pane": "t2", "kind": "claude", "model": "sonnet"}
@@ -655,6 +668,37 @@ class WakeTest(InspectorCase):
         self.assertEqual(demo.get("checked_at"), "2025-06-15T15:16:41Z")
         self.assertNotIn("wake_unresponsive", self.reasons(monitor.view("other")), "回过话的领队也转红了")
 
+    def test_after_a_restart_the_wake_ledger_still_turns_an_unanswered_lead_red(self):
+        """demo 和 other 等满 20 分钟，第一个实例叫醒一次；随后看板重启（换一个实例，数据库关掉再打开）。新实例不再叫，
+        按唤醒台账里的叫醒时刻复查：叫醒后差 1 秒到 10 分钟 demo 还不红，满 10 分钟没回话转红；other 叫醒后回过话，不转红。"""
+        self.world["demo"]["metrics"] = {"waiting_blocked": True, "waiting_since": iso(T0 - 1200)}
+        self.world["other"]["metrics"] = {"waiting_blocked": True, "waiting_since": iso(T0 - 1200)}
+        first = self.monitor(available_models_fn=lambda: list(CLAUDE_ONLY))
+        first.run_once(now=T0)
+        for pane, project in (("t1", "demo"), ("t2", "other")):
+            self.assertEqual(len(fhc.received(self.hc, pane)), 1, f"{project} 满 20 分钟该叫一次")
+            self.assertEqual(len(store_db.lead_wake_recent(project)), 1, f"{project} 的唤醒台账里该有一条")
+
+        store_db.close_db()
+        store_db.open_db()
+        self.world["other"]["metrics"]["last_response_at"] = iso(T0 + 30)
+        second = self.monitor(available_models_fn=lambda: list(CLAUDE_ONLY))
+
+        second.run_once(now=T0 + 599)
+        demo = second.view("demo")
+        self.assertNotEqual(demo.get("level"), "red", f"叫醒后还没满 10 分钟就转红了：{demo}")
+        self.assertNotIn("wake_unresponsive", self.reasons(demo))
+
+        second.run_once(now=T0 + 600)
+        demo = second.view("demo")
+        self.assertEqual(demo.get("level"), "red", f"重启后叫醒满 10 分钟没回话，没有转红：{demo}")
+        self.assertIn("wake_unresponsive", self.reasons(demo))
+        self.assertEqual(demo.get("checked_at"), "2025-06-15T15:16:40Z")
+        self.assertNotIn("wake_unresponsive", self.reasons(second.view("other")), "叫醒后回过话的领队也转红了")
+        for pane, project in (("t1", "demo"), ("t2", "other")):
+            self.assertEqual(len(fhc.received(self.hc, pane)), 1, f"重启后 {project} 又被叫了一次")
+            self.assertEqual(len(store_db.lead_wake_recent(project)), 1, f"重启后 {project} 的唤醒台账多了记录")
+
 
 # ═══ 四个监控动作和只读实例（验收第 4、5 条） ═══════════════════════════
 
@@ -729,19 +773,113 @@ class ActionTest(InspectorCase):
         self.assertEqual(self.handover.calls, [])
 
     def test_readonly_instance_refuses_actions_and_sends_nothing(self):
-        self.world["demo"]["metrics"] = {"waiting_blocked": True, "waiting_since": iso(T0 - 3600)}
+        """先在可写的时候跑一轮（一切正常，什么都不开）；再到只读实例上：领队等了一小时（够叫醒），这一批新开了 3 张单
+        （够开巡检），有不同家族的模型可用。动作被拒；这一轮不叫领队、不开巡检。"""
+        self.world["demo"]["metrics"] = {}
         mon = self.monitor(handover=self.handover)
+        mon.run_once(now=T0 - 60)
+        self.assertEqual(self.launches(), [], "一切正常的一轮不该开巡检")
+
+        self.world["demo"]["metrics"] = {"waiting_blocked": True, "waiting_since": iso(T0 - 3600)}
+        self.world["demo"]["batch_issues"] = [61, 62, 63]
         with mock.patch.object(readonly, "ENABLED", True):
             with self.assertRaises(readonly.ReadOnlyRefused):
                 mon.act("demo", "pause", pause_merge=True, now=T0)
             with self.assertRaises(readonly.ReadOnlyRefused):
                 mon.request_inspect("demo", now=T0)
             mon.run_once(now=T0)
+            self.assertEqual(mon.view("demo").get("inspect_status"), "idle", "只读实例开了巡检")
         self.assertFalse((self.coord / "dispatch-paused.json").exists(), "只读实例写了刹车文件")
         self.assertEqual(fhc.received(self.hc, "t1"), [], "只读实例叫了领队")
         self.assertEqual(store_db.lead_wake_recent("demo"), [])
         self.assertEqual(self.launches(), [], "只读实例开了巡检")
         self.assertEqual(self.handover.calls, [])
+
+
+
+# ═══ 看板取数路径上的显示名脱敏（验收第 3 条） ═══════════════════════════
+
+
+class BoardPathTest(InspectorCase):
+    """不给 projects_fn：`LeadMonitor(poller)` 从看板现取项目表。两个没有仓库的项目，看板上显示的名字是工作区标签
+    （BOARD_LABEL、OTHER_BOARD_LABEL），和检出目录名、工作区 id、领队名都不同。"""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"LEAD_STATE_DIR": str(self.lead_state)})
+        env.start()
+        self.addCleanup(env.stop)
+        for tid, folder, label, lead_name, rows in (
+            ("t3", "orchard-notes", BOARD_LABEL, "lead-orchard",
+             [request_row("R1", "果园巡查记录", [21, 22], 2), request_row("R2", "工具借用表", [23], 1)]),
+            ("t4", "millpond-log", OTHER_BOARD_LABEL, "lead-millpond",
+             [request_row("R1", "水位日志", [8, 9], 2), request_row("R2", "闸门检修排班", [10], 2)]),
+        ):
+            root = self.tmp / "ws" / folder
+            coord = root / ".scratch" / "coord"
+            coord.mkdir(parents=True)
+            (root / "README.md").write_text("# 记录\n\n日常巡查的记录。\n", encoding="utf-8")
+            (coord / "requests.json").write_text(json.dumps(requests_doc(rows), ensure_ascii=False), encoding="utf-8")
+            (coord / "decisions.md").write_text("- 先核对计划数再拆单\n- 评审连续失败时先停派单\n", encoding="utf-8")
+            n = int(tid[1:])
+            fhc.add_terminal(
+                self.hc, str(root), tid=tid, name=lead_name, template="claude", status="idle",
+                fg_name="claude", fg_argv=["claude"], fg_pid=4194601 + n * 2, pid=4194600 + n * 2, argv=["zsh"],
+                screen="lead idle\n", labels={"orc.project": label},
+            )
+        hc_backend.forget_caches()
+        snap = terminal.snapshot()
+        self.poller = types.SimpleNamespace(
+            lock=threading.Lock(), snap=snap, facts=None, tracker=Tracker(),
+            board=board.build_board(snap, Tracker(), T0, None),
+        )
+        shown = {p.get("name"): p for p in self.poller.board.get("projects") or ()}
+        for label, folder in ((BOARD_LABEL, "orchard-notes"), (OTHER_BOARD_LABEL, "millpond-log")):
+            self.assertIn(label, shown, f"夹具没摆出看板上叫 {label} 的项目：{sorted(map(str, shown))}")
+            self.assertIsNone(shown[label].get("repo"), f"{label} 该是没有仓库的项目")
+            self.assertNotIn(label.lower(), (shown[label]["id"] + folder).lower(), "显示名和工作区 id、检出目录名撞了")
+        self.ids = {label: shown[label]["id"] for label in (BOARD_LABEL, OTHER_BOARD_LABEL)}
+
+    def board_monitor(self):
+        return self.m.LeadMonitor(
+            self.poller, available_models_fn=lambda: list(WITH_CODEX), state_dir=self.state_dir,
+            inspect_timeout=30.0, interval=3600.0,
+        )
+
+    def test_lesson_learned_on_the_board_path_drops_the_board_display_name(self):
+        """巡检 BOARD_LABEL 那个项目，输出里的规律带着它在看板上显示的名字：经验库里留下规律本身，不带这个名字。"""
+        output = f"{CONCLUSION}\n规律：{BOARD_LABEL} 这类项目先核对计划数再拆单\n"
+        fhc.add_reaction(self.hc, on="run", who=None, then=[dict(FINISH, screen=output)])
+        monitor = self.board_monitor()
+        project = self.ids[BOARD_LABEL]
+        res = monitor.request_inspect(project, now=T0)
+        self.assertTrue(res.get("started"), res)
+        self.assertEqual(self.settle(monitor, project).get("inspect_status"), "done")
+        self.assertEqual(len(self.launches()), 1, self.launches())
+
+        learned = self.m.lessons(state_dir=self.state_dir)
+        self.assertTrue(any("先核对计划数再拆单" in entry for entry in learned), f"规律没进经验库：{learned}")
+        for entry in learned:
+            self.assertNotIn(BOARD_LABEL.lower(), entry.lower(), f"经验库里还带着看板上的项目名：{entry!r}")
+
+    def test_prompt_on_the_board_path_drops_other_projects_display_names(self):
+        """经验库里有一条带着 OTHER_BOARD_LABEL 的规律（存的时候没给名字）：巡检 BOARD_LABEL 那个项目时，提示词里有这条
+        规律的内容，但没有另一个项目在看板上显示的名字。"""
+        self.m.remember_lesson(f"{OTHER_BOARD_LABEL} 这类项目评审连续失败时先停派单", names=(),
+                               state_dir=self.state_dir, now=T0)
+        self.assertTrue(any(OTHER_BOARD_LABEL in entry for entry in self.m.lessons(state_dir=self.state_dir)),
+                        "夹具：这条规律存的时候不该去掉名字")
+        fhc.add_reaction(self.hc, on="run", who=None, then=[FINISH])
+        monitor = self.board_monitor()
+        project = self.ids[BOARD_LABEL]
+        self.assertTrue(monitor.request_inspect(project, now=T0 + 10).get("started"))
+        self.assertEqual(self.settle(monitor, project).get("inspect_status"), "done")
+
+        runs = self.launches()
+        self.assertEqual(len(runs), 1, runs)
+        shown = "\n".join(runs[0]["argv"][5:])  # run_ephemeral 外面那层 `sh -c <脚本> sh <程序>` 之后的参数
+        self.assertIn("评审连续失败时先停派单", shown, "经验库里的规律没进提示词")
+        self.assertNotIn(OTHER_BOARD_LABEL.lower(), shown.lower(), "提示词里带着别的项目在看板上显示的名字")
 
 
 if __name__ == "__main__":

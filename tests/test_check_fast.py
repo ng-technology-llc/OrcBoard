@@ -238,6 +238,7 @@ class TestDepsTest(TempRepoCase):
                 "tests/test_base_board_remote.py",
                 "tests/test_base_board_terminal.py",
                 "tests/test_board_focus.py",
+                "tests/test_lead_monitor_api.py",
             ],
         )
         self.assertEqual(bs_lead, [])
@@ -283,6 +284,7 @@ class CheckFastRunnerSelectTestsTest(TempRepoCase):
                 "tests/test_base_board_remote.py",
                 "tests/test_base_board_terminal.py",
                 "tests/test_board_focus.py",
+                "tests/test_lead_monitor_api.py",
             ],
         )
 
