@@ -10,6 +10,7 @@ from pathlib import Path
 
 from act import outbox
 import act.handover
+import act.lead_monitor
 import act.lead_wake
 import act.owner_nudge
 import act.remote_send
@@ -100,7 +101,13 @@ class Poller(BoardViews, OwnerActions, SendActions, LeadReads, PollLoop):
         self.remote_send = act.remote_send.RemoteSend(self)  # sends the remote outbox items (#2622); main() starts it
         self.lead_wake = act.lead_wake.LeadWakeRunner(self)  # single-backend lead wake thread (#247); main() starts it
         self.handover = act.handover.LeadHandover(self)  # proactive context & batch-end handover (#248)
-        self._on_handover_check = self.handover.tick
+        self.lead_monitor = act.lead_monitor.LeadMonitor(self, handover=self.handover)  # Layer-2 monitor (#250)
+        self._on_handover_check = self._after_poll
+
+    def _after_poll(self, now=None):
+        """Run handover checks and refresh Layer-1 lead monitor state after each poll cycle."""
+        self.handover.tick(now=now)
+        self.lead_monitor.sync_views(now=now)
 
     def hook_ask(self, body):
         """POST /api/hook/ask (#1380): a question the Claude Code hook registers. Only a current lead's pane is
@@ -236,6 +243,7 @@ def main():
     if not readonly.ENABLED:
         poller.remote_send.start()  # it types on remote panes: a read-only board sends nothing (#2622)
         poller.lead_wake.start()  # wakes leads via outbox: read-only board sends nothing (#247)
+        poller.lead_monitor.start()  # Layer-2 cross-model monitor & auto-wake (#250)
         jobs.ui_publish.start_publisher()
     liveness = jobs.liveness.Liveness(poller)
     liveness.start()
@@ -279,6 +287,7 @@ def main():
         pass
     finally:
         liveness.stop()
+        poller.lead_monitor.stop()
         poller.lead_wake.stop()
         web.events.close_all()
 

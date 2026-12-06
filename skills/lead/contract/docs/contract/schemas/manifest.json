@@ -138,6 +138,8 @@
     "/api/hook/ask-close": "actions/hook-ask-close.schema.json",
     "/api/hook/ask": "actions/hook-ask.schema.json",
     "/api/hook/event": "actions/hook-event.schema.json",
+    "/api/lead-inspect": "actions/lead-inspect.schema.json",
+    "/api/lead-monitor": "actions/lead-monitor.schema.json",
     "/api/models": "actions/models.schema.json",
     "/api/outbox-abandon": "actions/outbox-abandon.schema.json",
     "/api/outbox-confirm": "actions/outbox-confirm.schema.json",

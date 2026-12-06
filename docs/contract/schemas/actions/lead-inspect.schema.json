@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orcboard/contract/actions/lead-inspect.schema.json",
+  "title": "/api/lead-inspect",
+  "description": "触发指定项目的异构只读巡检，立即返回巡检状态。入参在 $defs.body。",
+  "x-contract-version": 1,
+  "x-local-only": false,
+  "x-cross-site-guarded": true,
+  "x-sends-text": false,
+  "x-ui": "pending",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "started",
+    "inspect_status"
+  ],
+  "properties": {
+    "started": {
+      "type": "boolean",
+      "description": "本次是否新启动了一次异构只读巡检；已在巡检中或无可用异构模型时为 false"
+    },
+    "inspect_status": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "running",
+        "done",
+        "failed"
+      ],
+      "description": "该项目当前所处的巡检状态"
+    }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project"
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "目标项目 ID"
+        }
+      }
+    },
+    "request": {
+      "$ref": "#/$defs/body"
+    }
+  }
+}

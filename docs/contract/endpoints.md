@@ -50,6 +50,8 @@
 | `/api/push/subscribe` | POST | `actions/push-subscribe.schema.json` | 网页推送开启逻辑（#2556），只对已放行设备 |
 | `/api/push/unsubscribe` | POST | `actions/push-unsubscribe.schema.json` | 网页推送开启逻辑（#2556），只对已放行设备 |
 | `/api/presence` | POST | `actions/presence.schema.json` | 页面前台心跳（#2557），只对已放行设备 |
+| `/api/lead-inspect` | POST | `actions/lead-inspect.schema.json` | 领队异构只读巡检（#250） |
+| `/api/lead-monitor` | POST | `actions/lead-monitor.schema.json` | 领队监控处置（暂停派工/合并、恢复、忽略告警、交接，#250） |
 
 ## 补充说明
 
