@@ -21,6 +21,7 @@ LOCAL_SKILLS_CONFIG_REL = Path(".config") / "orcboard" / "skills.json"
 ENV_ROLES_JSON = "ORCBOARD_ROLES"
 ENV_ROLES_PY = "ORCBOARD_ROLES_PY"
 ENV_AUDIT_PY = "ORCBOARD_AUDIT_PY"
+ENV_SEAT_PY = "ORCBOARD_SEAT_PY"
 ENV_CHECKQ_PY = "LEAD_CHECKQ"
 ENV_CATCHUP_PY = "ORCBOARD_CATCHUP_PY"
 
@@ -36,6 +37,7 @@ SKILL_HERDR = "herdr"
 
 AUDIT_REL = Path("scripts") / "audit.py"
 ROLES_REL = Path("scripts") / "roles.py"
+SEAT_REL = Path("scripts") / "seat.py"
 CHECKOUT_AUDIT_REL = Path("skills") / "lead" / "scripts" / "audit.py"
 
 LEGACY_INSTALLED_PREFIXES: tuple[str, ...] = (
@@ -606,6 +608,23 @@ def audit_script_path(
         "lead",
         Path("scripts") / "audit.py",
         env_var=ENV_AUDIT_PY,
+        repo_dir=repo_dir,
+        home=home,
+        env=env,
+    )
+
+
+def seat_script_path(
+    *,
+    repo_dir: Path | str | None | object = _UNSET,
+    home: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Resolve `skills/lead/scripts/seat.py` with `ORCBOARD_SEAT_PY` override support."""
+    return _builtin_path_or_fallback(
+        "lead",
+        SEAT_REL,
+        env_var=ENV_SEAT_PY,
         repo_dir=repo_dir,
         home=home,
         env=env,

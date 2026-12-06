@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import shlex
 import subprocess
 import threading
 import time
@@ -17,6 +19,7 @@ import act.lead_wake
 import act.outbox
 import collect.transcript_locate
 import collect.transcript_reader
+from common import lead_paths
 from common.names import is_lead_name
 import domain.lead
 import domain.screen
@@ -281,6 +284,25 @@ def evaluate_batch_completion(
     return just_finished, next_state
 
 
+def _resolve_seat_script(coord_dir: Path | None) -> Path:
+    """Resolve an absolute `seat.py` path from env override, project root, or board checkout."""
+    project_root: Path | None = None
+    if coord_dir is not None and str(coord_dir):
+        cdir = Path(coord_dir).resolve()
+        if cdir.parent.name in (".claude", ".scratch"):
+            project_root = cdir.parent.parent
+
+    if os.environ.get(lead_paths.ENV_SEAT_PY, "").strip():
+        return lead_paths.seat_script_path(repo_dir=project_root).resolve()
+
+    if project_root is not None:
+        cand = lead_paths.seat_script_path(repo_dir=project_root)
+        if cand.is_file():
+            return cand.resolve()
+
+    return lead_paths.seat_script_path().resolve()
+
+
 def build_handover_prompt(
     reason: str,
     coord_dir: Path | None,
@@ -294,8 +316,10 @@ def build_handover_prompt(
         "batch_done": "当前这一批工单已全部收尾",
         "manual": "Owner 或系统发起了立即交接请求",
     }.get(reason, f"触发交接（{reason}）")
-    coord_hint = ".claude/coord" if coord_dir and coord_dir.parent.name == ".claude" else ".scratch/coord"
-    seat_cmd = "python3 skills/lead/scripts/seat.py" if seat_script is None else f"python3 {seat_script}"
+    cdir = Path(coord_dir).resolve() if coord_dir is not None and str(coord_dir) else None
+    coord_hint = ".claude/coord" if cdir and cdir.parent.name == ".claude" else ".scratch/coord"
+    resolved_seat = seat_script if seat_script is not None else _resolve_seat_script(cdir)
+    seat_cmd = f"python3 {shlex.quote(str(resolved_seat))}"
     return (
         f"【看板自动消息】上下文交接（{reason}）：{why_text}。"
         f"请先只更新 `{coord_hint}/HANDOFF.md` 里的「正在想：」和「下一步：」两行概括当前状态，"
@@ -619,26 +643,22 @@ class LeadHandover:
                     self._pending.pop(project_key, None)
                 return {"action": "completed", "project": project_key, "pane": pane}
 
-        # 2. Check marker + refreshed HANDOFF.md + idle/done to safely deliver `/exit`
-        cur_mtime, cur_nonempty, cur_digest = _handoff_state(coord_dir)
-        init_mtime = pending.get("initial_handoff_mtime")
-        init_digest = pending.get("initial_handoff_digest")
-        handoff_refreshed = (
-            cur_mtime is not None
-            and cur_nonempty
-            and (
-                init_mtime is None
-                or cur_mtime > float(init_mtime)
-                or (init_digest is not None and cur_digest != init_digest)
-            )
-        )
+        # 2. Check marker + non-empty HANDOFF.md + idle/done to safely deliver `/exit`
+        cur_mtime, cur_nonempty, _ = _handoff_state(coord_dir)
+        handoff_ready = cur_mtime is not None and cur_nonempty
+        started_at = pending.get("started_at")
+        req_epoch = marker.get("requested_epoch") if marker is not None else None
+        exp_epoch = marker.get("expires_epoch") if marker is not None else None
         marker_valid = (
             marker is not None
             and marker.get("pane_id") == pane
-            and (marker.get("expires_epoch") is None or float(now) <= float(marker["expires_epoch"]))
+            and req_epoch is not None
+            and (started_at is None or float(req_epoch) >= float(started_at))
+            and exp_epoch is not None
+            and float(now) <= float(exp_epoch)
         )
 
-        if marker_valid and handoff_refreshed and state["busy_reason"] is None and not pending.get("exit_sent"):
+        if marker_valid and handoff_ready and state["busy_reason"] is None and not pending.get("exit_sent"):
             ok, why = verify_hc_lead_loop(
                 proj["lead"],
                 coord_dir=coord_dir,
