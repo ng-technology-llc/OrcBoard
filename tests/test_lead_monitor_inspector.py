@@ -93,6 +93,7 @@ import board
 from collect import lead_metrics
 from common.dispatch_pause import read_dispatch_paused
 from domain.workers import NO_FACTS
+import lead_questions
 from orc.base import _hc as hc_backend
 from orc.base import terminal
 import readonly
@@ -1489,6 +1490,59 @@ class BoardWaitWakeTest(PushCase):
             self.facts = None
 
         self.assert_held_until_cleared("领队在等 Owner 回答问题", answered)
+
+    def write_questions(self, status):
+        """领队的 questions.json：一道题，状态是 status。照看板读这个文件的做法（`lead_questions.load`、
+        `lead_questions.cards`，条目的样子同 `jobs/lead_reads.py` 的 `_questions_file_of`）放进 facts 的
+        `lead_questions`；不摆 `hook_asks`，所以没有终端对话框。"""
+        doc = {
+            "version": lead_questions.VERSION,
+            "lead": {"name": "lead-orchard", "pane": "t3"},
+            "updated_at": iso(IDLE_FROM),
+            "questions": [{
+                "id": "Q1", "title": "先合并哪一张？", "reply": "choice", "status": status,
+                "options": [{"key": "A", "label": "先合第 21 号"}, {"key": "B", "label": "先合第 22 号"}],
+                "recommended": "A", "reason": "改动小", "asked_at": iso(IDLE_FROM),
+            }],
+        }
+        path = self.board_coord / "questions.json"
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        parsed, error = lead_questions.load(path)
+        self.assertIsNone(error, f"夹具：questions.json 该读得懂：{error}")
+        self.facts = copy.deepcopy(NO_FACTS)
+        self.facts["lead_questions"] = {self.project: {
+            "present": True, "error": None, "path": str(path), "lead_pane": (parsed.lead or {}).get("pane"),
+            "updated_at": parsed.updated_at, "cards": lead_questions.cards(parsed),
+        }}
+
+    def test_lead_waiting_on_an_open_question_in_its_questions_file_is_not_woken(self):
+        """领队用 questions.json 问 Owner（现在的标准问法），没有终端对话框：挡住唤醒的只有看板领队那一行的
+        `open_asks`（项目那一层没有这个字段）。"""
+        self.write_questions("open")
+        self.refresh(T0)
+        lead = self.board_lead()
+        self.assertEqual(lead.get("open_asks"), 1, "夹具：questions.json 里那道待答的题该算一道待答问题")
+        self.assertFalse(lead.get("dialog"), "夹具：不该有终端对话框，挡住唤醒的得是 questions.json 里的题")
+        self.assertNotIn("hook_asks", self.facts, "夹具：不该摆终端问题卡")
+
+        push = _PushRecorder()
+        mon = self.board_monitor(push)
+        for offset in (1, 700, 1300):  # 空闲满 20 分钟、叫醒后本该转红的时刻、空闲 40 分钟多
+            view = self.step(mon, T0 + offset)
+            self.assertEqual(self.board_lead().get("open_asks"), 1, "夹具：题还没答")
+            self.assertNotEqual(view.get("level"), "red", f"领队在等 Owner 答题，不该转红：{view}")
+            self.assertNotIn("wake_unresponsive", self.reasons(view), "领队在等 Owner 答题，不该算失联")
+        self.assertEqual(fhc.received(self.hc, "t3"), [], "领队在等 Owner 答题，不该当成失联叫领队")
+        self.assertEqual(store_db.lead_wake_recent(self.project), [], "领队在等 Owner 答题，唤醒台账里不该有记录")
+        self.assertEqual(push.count(), 0, f"领队在等 Owner 答题，不该推红灯：{push.calls}")
+
+        self.write_questions("answered")
+        for offset in (1301, 2501):  # 题答完后再空闲 20 分钟，免得实现从答完那一刻重新计时
+            self.step(mon, T0 + offset)
+        self.assertEqual(self.board_lead().get("open_asks"), 0, "夹具：题答完后不该再有待答问题")
+        got = fhc.received(self.hc, "t3")
+        self.assertEqual(len(got), 1, f"对照：题答完以后，空闲满 20 分钟的领队该叫一次：{got}")
+        self.assertEqual(len(store_db.lead_wake_recent(self.project)), 1, "对照：唤醒该经 send_lead_wake")
 
     def test_lead_waiting_on_an_approval_is_not_woken(self):
         relay = {
