@@ -12,17 +12,20 @@ issue #20 起摘录只收交办人自己打的字：「只收交办人自己打�
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 from typing import Callable, NamedTuple
 import unittest
+import zlib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "skills" / "lead" / "scripts" / "privacy_corpus.py"
@@ -1277,6 +1280,99 @@ class ContractFileTest(OwnWordsCase):
                                      "不产生摘录文件，目录里也不留临时文件")
                     reasons.append(run.err)
                 self.assertEqual(reasons[0], reasons[1], "同一种毛病打印的那一行是固定的，不随语料变")
+
+
+
+# ---------- issue #286：UTF-16 和夹带 NUL 的文本照样比 ----------
+
+FILLER = ("Weekly export of the hall bookings", "Seed trays counted twice", "End of export")
+
+
+def utf16(lines: list[str], codec: str, bom: bytes = b"") -> bytes:
+    return bom + "".join(f"{line}\n" for line in lines).encode(codec)
+
+
+def noise(label: str, size: int) -> bytes:
+    """确定的一串「压缩过的数据」：每次一样，里面有 NUL 和不成 UTF-8 的字节。"""
+    out = b""
+    counter = 0
+    while len(out) < size:
+        out += hashlib.sha256(f"{label}-{counter}".encode("ascii")).digest()
+        counter += 1
+    return b"\x00\x9c" + out[:size]
+
+
+def png_with(text: str) -> bytes:
+    """一张真的 PNG（文件头、IHDR、tEXt、IDAT、IEND），tEXt 里带一句话的 UTF-8。"""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0))
+            + chunk(b"tEXt", b"Comment\x00" + text.encode("utf-8")) + chunk(b"IDAT", noise("png", 600))
+            + chunk(b"IEND", b""))
+
+
+class EncodedFileTest(CorpusCase):
+    """要做的事「修死角 4」：`privacy_corpus.py check` 和扫描程序用同一套解码，UTF-16LE/BE（带不带 BOM）和夹带少量
+    NUL 的文本照样逐行比，行号是解码以后的行；真二进制照旧跳过（保持）。放行表照旧按那一行原样字节的 sha256 认（保持）。
+
+    `--base` 只比新增的行这条路没拿 UTF-16 测：这句话里有的字在 UTF-16 里自带 0x0a 字节，git diff 在字中间切行，
+    行号对不上解码后的行；整份比对能稳定定位，验收就落在整份比对上。"""
+
+    def write_extract(self) -> None:
+        self.extract.write_text(json.dumps({"kind": "message", "at": "2026-03-02", "text": SAID}, ensure_ascii=False)
+                                + "\n", encoding="utf-8")
+        self.extract.chmod(0o600)
+
+    def byte_repo(self, files: dict[str, bytes]) -> Path:
+        repo = self.dir / "repo"
+        git("init", "-q", str(repo))
+        for relative, data in files.items():
+            path = repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        git("-C", str(repo), "add", "-A")
+        return repo
+
+    def rows(self, run: Run) -> list[str]:
+        return sorted(line for line in run.out.splitlines() if line.startswith("corpus "))
+
+    def test_utf16_and_text_with_nul_are_compared(self) -> None:
+        self.write_extract()
+        nul_text = ["build id\x00 7f3a91c2\x00", "copied batch 1 of the notes", f"keep {SAID} here", "done"]
+        files = {
+            "notes/said-utf16le.txt": utf16([FILLER[0], SAID, FILLER[2]], "utf-16-le", b"\xff\xfe"),
+            "notes/said-utf16be.txt": utf16([FILLER[0], FILLER[1], SAID], "utf-16-be", b"\xfe\xff"),
+            "notes/said-utf16le-plain.txt": utf16([FILLER[1], SAID, FILLER[2]], "utf-16-le"),
+            "notes/said-nul.txt": "".join(f"{line}\n" for line in nul_text).encode("utf-8"),
+            "notes/photo.png": png_with(SAID),
+            "notes/plain.txt": f"{FILLER[0]}\n{FILLER[1]}\n".encode("utf-8"),
+        }
+        self.assertIn(b"\x00", files["notes/photo.png"][:8000], "夹具不对：PNG 的前 8000 字节里要有 NUL")
+        checked = self.check(self.byte_repo(files))
+        self.assert_no_content(checked, plain(SAID))
+        self.assertEqual(self.rows(checked), [
+            "corpus notes/said-nul.txt:3",
+            "corpus notes/said-utf16be.txt:3",
+            "corpus notes/said-utf16le-plain.txt:2",
+            "corpus notes/said-utf16le.txt:2",
+        ], "UTF-16 和夹带 NUL 的文本要照样比；真的 PNG 照旧跳过" + checked.err)
+        self.assertEqual(checked.code, 1, checked.err)
+
+    def test_allow_list_still_matches_the_raw_line_bytes(self) -> None:
+        """保持：放行表按那一行原样字节（UTF-8，不带换行）的 sha256 认；没放行的那一行照报。"""
+        self.write_extract()
+        allowed, other = f"keep {SAID} here", f"also {SAID} there"
+        repo = self.repo({"docs/handover.md": [FILLER[0], allowed, other]})
+        allow = World.home / ".local" / "state" / "lead" / "corpus-allow.tsv"
+        allow.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(allow.unlink, missing_ok=True)
+        allow.write_text(f"docs/handover.md\t{hashlib.sha256(allowed.encode('utf-8')).hexdigest()}\t写进交接说明的例句\n",
+                         encoding="utf-8")
+        allow.chmod(0o600)
+        checked = self.check(repo)
+        self.assert_no_content(checked, plain(SAID))
+        self.assertEqual(self.rows(checked), ["corpus docs/handover.md:3"], checked.err)
+        self.assertEqual(checked.code, 1, checked.err)
 
 
 if __name__ == "__main__":

@@ -111,7 +111,10 @@ def watchdog_view(found, now, has_live_work):
     reported_raw = watch.get("reported")
     reported = [str(text) for text in reported_raw.values()] if isinstance(reported_raw, dict) else []
     between_rounds = False
-    if found.get("running") is None and found.get("unknown"):
+    single_backend = bool(found.get("single_backend"))
+    if single_backend:
+        state = "running"
+    elif found.get("running") is None and found.get("unknown"):
         state = "unknown"
     elif found.get("running"):
         state = "running"
@@ -123,8 +126,8 @@ def watchdog_view(found, now, has_live_work):
     else:
         state = "stopped"
     view = {"state": state, "last_scan_at": scanned_at, "reported": reported, "has_live_work": bool(has_live_work)}
-    if between_rounds:
+    if between_rounds and not single_backend:
         view["between_rounds"] = True
-    if found.get("unknown"):
+    if found.get("unknown") and not single_backend:
         view["unknown"] = True
     return view

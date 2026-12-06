@@ -3963,7 +3963,16 @@ def _dispatch_worker_impl(
     definition = risk_definition(definition, options.risk)
 
     pause_state = read_dispatch_paused(resolve_dispatch_coord_dir(options))
-    if pause_state["paused"]:
+    in_flight = bool(getattr(options, "in_flight", False)) and not bool(
+        getattr(options, "relay", False)
+    )
+    if in_flight:
+        blocked_by_pause = role == "merge-main" and pause_state["pause_merge"]
+    else:
+        blocked_by_pause = pause_state["paused"] or (
+            role == "merge-main" and pause_state["pause_merge"]
+        )
+    if blocked_by_pause:
         detail = f": {pause_state['reason']}" if pause_state["reason"] else ""
         print(f"refused: dispatch paused (dispatch_paused){detail}")
         return 4
@@ -6709,6 +6718,11 @@ def parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="coordination directory",
+    )
+    dispatch.add_argument(
+        "--in-flight",
+        action="store_true",
+        help="in-flight relay dispatch: allowed under soft dispatch_paused unless pause_merge blocks merge-main",
     )
     return command
 

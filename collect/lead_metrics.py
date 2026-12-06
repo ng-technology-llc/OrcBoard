@@ -15,7 +15,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from collect import relays as collect_relays
 from common.dispatch_pause import read_dispatch_paused
+from domain import lead_monitor as domain_lm
 
 COORD_DIRS = (Path(".claude") / "coord", Path(".scratch") / "coord")
 REQUESTS_FILE = "requests.json"
@@ -175,8 +177,13 @@ def read_open_relays(coord_dir: Path | str | None) -> dict[int, dict[str, Any]]:
     return found
 
 
-def _relay_has_unresumed_wake(relay: Mapping[str, Any], reason: str | None = None) -> str | None:
-    """Return woken_at if relay's last wake is un-resumed (and optionally matches reason)."""
+def _relay_last_wake(relay: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Return the most recent wake record from `relay["wake"]` or `stage_times.wakes`."""
+    if not isinstance(relay, Mapping):
+        return None
+    wake = relay.get("wake")
+    if isinstance(wake, Mapping):
+        return wake
     stages = relay.get("stage_times")
     if not isinstance(stages, Mapping):
         return None
@@ -184,9 +191,13 @@ def _relay_has_unresumed_wake(relay: Mapping[str, Any], reason: str | None = Non
     if not isinstance(wakes, list) or not wakes:
         return None
     last = wakes[-1]
-    if not isinstance(last, Mapping):
-        return None
-    if last.get("resumed_at") is not None:
+    return last if isinstance(last, Mapping) else None
+
+
+def _relay_has_unresumed_wake(relay: Mapping[str, Any], reason: str | None = None) -> str | None:
+    """Return woken_at if relay's last wake is un-resumed (and optionally matches reason)."""
+    last = _relay_last_wake(relay)
+    if last is None or last.get("resumed_at") is not None:
         return None
     last_reason = last.get("reason")
     if reason is not None and last_reason != reason:
@@ -234,15 +245,46 @@ def _enrich_open_prs(
     return enriched
 
 
+def _has_open_requests(requests: Sequence[Mapping[str, Any]] | None) -> bool:
+    """Return True if at least one request is not in an ended state."""
+    return any(
+        isinstance(row, Mapping) and row.get("state") not in domain_lm.ENDED_REQUEST_STATES
+        for row in (requests or ())
+    )
+
+
+def _has_active_non_woken_relay(relays: Mapping[int, Mapping[str, Any]]) -> bool:
+    """Return True if any non-woken, non-merged relay holds capacity_wait or a live process."""
+    for relay in relays.values():
+        if not isinstance(relay, Mapping):
+            continue
+        step = relay.get("step")
+        if step in ("merged", "woken"):
+            continue
+        if relay.get("capacity_wait"):
+            return True
+        pid = relay.get("pid")
+        if isinstance(pid, int) and not isinstance(pid, bool) and collect_relays.alive(pid):
+            return True
+    return False
+
+
+def _has_awaiting_approval_relay(relays: Mapping[int, Mapping[str, Any]]) -> bool:
+    """Return True if any open relay has an un-resumed `awaiting-approval` wake."""
+    return any(
+        _relay_has_unresumed_wake(relay, reason="awaiting-approval") is not None
+        for relay in relays.values()
+        if isinstance(relay, Mapping)
+    )
+
+
 def _infer_waiting_from_relays(relays: Mapping[int, Mapping[str, Any]]) -> tuple[bool, str | None]:
     earliest: str | None = None
     blocked = False
     for relay in relays.values():
-        if relay.get("step") != "woken":
+        if not isinstance(relay, Mapping) or relay.get("step") != "woken":
             continue
-        stages = relay.get("stage_times")
-        wakes = stages.get("wakes") if isinstance(stages, Mapping) else None
-        last = wakes[-1] if isinstance(wakes, list) and wakes and isinstance(wakes[-1], Mapping) else None
+        last = _relay_last_wake(relay)
         if last is None or last.get("resumed_at") is not None:
             continue
         if last.get("reason") == "awaiting-approval":
@@ -268,6 +310,8 @@ def collect_project_metrics(
     waiting_since: Any = None,
     last_response_at: Any = None,
     wake_sent_at: Any = None,
+    lead_wait_eligible: bool | None = None,
+    lead_idle_since: Any = None,
 ) -> dict[str, Any]:
     """Collect layer-1 inputs for one project without calling gh/hc/herdr."""
     resolved_coord = resolve_coord_dir(coord_dir=coord_dir, repo_dir=repo_dir)
@@ -282,11 +326,45 @@ def collect_project_metrics(
     eff_prs = _enrich_open_prs(open_prs, eff_relays)
     eff_waiting_blocked = waiting_blocked
     eff_waiting_since = waiting_since
-    if eff_waiting_blocked is None and eff_waiting_since is None and eff_relays:
-        inferred_blocked, inferred_since = _infer_waiting_from_relays(eff_relays)
-        if inferred_blocked:
-            eff_waiting_blocked = True
-            eff_waiting_since = inferred_since
+    if eff_waiting_blocked is False:
+        eff_waiting_since = None
+    elif eff_waiting_blocked is None:
+        if lead_wait_eligible is False:
+            eff_waiting_blocked = False
+            eff_waiting_since = None
+        elif lead_wait_eligible is True:
+            if not _has_open_requests(req_info["requests"]):
+                eff_waiting_blocked = False
+                eff_waiting_since = None
+            elif _has_active_non_woken_relay(eff_relays):
+                eff_waiting_blocked = False
+                eff_waiting_since = None
+            else:
+                inferred_blocked, inferred_since = _infer_waiting_from_relays(eff_relays)
+                awaiting_app = _has_awaiting_approval_relay(eff_relays) or any(
+                    bool(pr.get("awaiting_approval")) for pr in eff_prs
+                )
+                if awaiting_app and not inferred_blocked:
+                    eff_waiting_blocked = False
+                    eff_waiting_since = None
+                else:
+                    candidates: list[tuple[float, str]] = []
+                    for raw_ts in (lead_idle_since, inferred_since):
+                        parsed = domain_lm.parse_timestamp(raw_ts)
+                        if parsed is not None:
+                            candidates.append((parsed, domain_lm.format_utc_z(parsed)))
+                    if candidates:
+                        candidates.sort(key=lambda item: item[0])
+                        eff_waiting_blocked = True
+                        eff_waiting_since = candidates[0][1]
+                    else:
+                        eff_waiting_blocked = False
+                        eff_waiting_since = None
+        elif eff_waiting_since is None and eff_relays:
+            inferred_blocked, inferred_since = _infer_waiting_from_relays(eff_relays)
+            if inferred_blocked:
+                eff_waiting_blocked = True
+                eff_waiting_since = inferred_since
 
     return {
         "project": project,

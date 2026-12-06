@@ -24,6 +24,8 @@ KNOWN_THREADS = (
     "web-push",
     "machines",
     "remote-send",
+    "lead-wake",
+    "lead-monitor",
 )
 
 THREAD_LIMITS = {
@@ -39,6 +41,8 @@ THREAD_LIMITS = {
     "web-push": {"step": 120.0, "between_rounds": 180.0},  # up to 10 devices at 15 s each (#2554)
     "machines": {"step": 60.0, "between_rounds": 90.0},  # each machine at most 8 s, 30 s between rounds (#2612)
     "remote-send": {"step": 30.0, "between_rounds": 30.0},  # a round only hands sends to its pool, 1 s apart (#2622)
+    "lead-wake": {"step": 300.0, "between_rounds": 120.0},  # wakes wait outside rounds on events or 15 s timeout (#247)
+    "lead-monitor": {"step": 300.0, "between_rounds": 120.0},  # async monitor runs ephemeral cross-model inspect (#250)
 }
 
 

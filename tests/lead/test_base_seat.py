@@ -287,6 +287,197 @@ class HcSeatDegradationTest(unittest.TestCase):
         self.assertEqual(retired.out.splitlines(), [f"closed: {self.old_tid}"])
         self.assertEqual([r["address"] for r in fhc.removed(self.hc)], [self.old_tid])
 
+    def test_handover_subcommand_marks_clears_and_sends_exit_only_on_hc_lead_loop(self):
+        """seat.py handover 写/清交接意向标记，仅在 hc + ORCBOARD_LEAD_LOOP=1 下递送 /exit。"""
+        coord_dir = self.project / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        env = {"HC_TERMINAL_ID": self.tid, "ORC_PROJECT": "demo", "ORCBOARD_LEAD_LOOP": "1"}
+
+        # 缺 HANDOFF.md 时拒绝
+        missing = lead("seat.py", "handover", "--mark-only", cwd=self.project, env=env)
+        self.assertEqual(missing.code, 1, missing.out + missing.err)
+        self.assertIn("missing HANDOFF.md", missing.out)
+
+        # 未设 ORCBOARD_LEAD_LOOP 时拒绝原地退出
+        (coord_dir / "HANDOFF.md").write_text("正在想：测试\n下一步：交接\n", encoding="utf-8")
+        no_loop = lead("seat.py", "handover", "--mark-only", cwd=self.project, env={"HC_TERMINAL_ID": self.tid, "ORC_PROJECT": "demo"})
+        self.assertEqual(no_loop.code, 1, no_loop.out + no_loop.err)
+        self.assertIn("refused:", no_loop.out)
+
+        # --mark-only 写 handover-exit.json，--clear 清除
+        marked = lead("seat.py", "handover", "--mark-only", "--reason", "context_limit", cwd=self.project, env=env)
+        self.assertEqual(marked.code, 0, marked.out + marked.err)
+        marker_file = coord_dir / "handover-exit.json"
+        self.assertTrue(marker_file.is_file())
+        marker = json.loads(marker_file.read_text(encoding="utf-8"))
+        self.assertEqual(marker["pane_id"], self.tid)
+        self.assertEqual(marker["reason"], "context_limit")
+
+        cleared = lead("seat.py", "handover", "--clear", cwd=self.project, env=env)
+        self.assertEqual(cleared.code, 0, cleared.out + cleared.err)
+        self.assertFalse(marker_file.exists())
+
+        # 完整模式等待 idle/done 后经底座发 /exit
+        fhc.add_reaction(self.hc, on="wait", who=self.tid, then=[{"status": "done"}])
+        full = lead("seat.py", "handover", "--reason", "batch_done", cwd=self.project, env=env)
+        self.assertEqual(full.code, 0, full.out + full.err)
+        self.assertEqual(full.out.splitlines(), [f"ok: handover {self.tid}"])
+        self.assertTrue(marker_file.is_file())
+        self.assertEqual(fhc.received(self.hc, self.tid), ["/exit"])
+
+    def test_check_returns_free_for_same_pane_pre_synced_seat(self):
+        """lead-loop 提前同步新 session 到 seat.json 时，本窗格启动 /lead 调 seat.py check 应判 free。"""
+        coord_dir = self.project / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        env = {"HC_TERMINAL_ID": self.tid, "ORC_PROJECT": "demo", "ORCBOARD_LEAD_LOOP": "1"}
+        self.assertEqual(lead("seat.py", "retire", self.old_tid, "--marker", "M7", cwd=self.project, env=env).code, 0)
+        self.assertEqual(lead("seat.py", "claim", cwd=self.project, env=env).code, 0)
+        done = lead("seat.py", "check", cwd=self.project, env=env)
+        self.assertEqual((done.code, done.out.splitlines()), (0, ["free"]), done.out + done.err)
+
+
+# ---------------------------------------------------------------------------
+# #282 Bug C3：`orcboard lead-loop` 托管的领队窗格，前台进程是 `python3 … orcboard lead-loop`，真正的 claude 是它的子进程。
+# ---------------------------------------------------------------------------
+
+LOOP_ARGV = ["python3", "/opt/orcboard/orcboard", "lead-loop", "--", "--model", "opus"]
+HC_SERVER_PID = 4195000
+LOOP_PID = 4195001
+CLAUDE_PID = 4195002
+CHILD_PID = 4195003
+CLAUDE2_PID = 4195004
+SEP = "─" * 40
+IDLE_SCREEN = "\n".join(["编的上一段输出", SEP, "❯", SEP, "  ? for shortcuts"])
+
+# 子进程里按参数给的一组 argv 分别构造 `ProcInfo` 和 herdr 原样字典，打印两种输入下 `foreground_agent_host` 的结果。
+HOST_PROBE = (
+    "import json, os, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import seat\n"
+    "out = []\n"
+    "for argv in json.loads(sys.argv[2]):\n"
+    "    name = os.path.basename(argv[0])\n"
+    "    proc = seat.terminal.Proc(pid=4195001, name=name, argv=tuple(argv), cwd='/srv/demo')\n"
+    "    info = seat.terminal.ProcInfo(shell_pid=None, foreground=(proc,))\n"
+    "    raw = {'shell_pid': None, 'foreground_processes': [\n"
+    "        {'pid': 4195001, 'name': name, 'argv': list(argv), 'cwd': '/srv/demo'}]}\n"
+    "    out.append([seat.foreground_agent_host(info), seat.foreground_agent_host(raw)])\n"
+    "print(json.dumps(out))\n"
+)
+
+
+class ForegroundAgentHostTest(unittest.TestCase):
+    def test_lead_loop_foreground_counts_as_claude_host(self):
+        """`"--"` 之前是 `python* … orcboard lead-loop` 或直接 `orcboard lead-loop` 时，两种输入都认作 `claude`；
+        `"--"` 之后才出现、`bash -c` 里的一整串、`orcboard lead` 都不算。改成匹配整条 argv 或不认 python 解释器名时变红。
+        """
+        cases = [
+            (LOOP_ARGV, "claude"),
+            (["/usr/local/bin/python3.12", "/opt/orcboard/orcboard", "lead-loop"], "claude"),
+            (["python", "-I", "/opt/orcboard/orcboard", "lead-loop", "--", "--add-dir", "/srv/extra"], "claude"),
+            (["/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python",
+              "/opt/orcboard/orcboard", "lead-loop"], "claude"),
+            (["/opt/orcboard/orcboard", "lead-loop", "--", "--model", "opus"], "claude"),
+            (["python3", "/opt/tools/relay.py", "--", "/opt/orcboard/orcboard", "lead-loop"], None),
+            (["bash", "-c", "orcboard lead-loop"], None),
+            (["python3", "/opt/orcboard/orcboard", "lead", "demo"], None),
+            (["/usr/local/bin/claude", "--session-id", "sid-1"], "claude"),
+            (["codex"], "codex"),
+        ]
+        tmp = Path(tempfile.mkdtemp(prefix="seat-host-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        done = run(
+            [sys.executable, "-c", HOST_PROBE, str(CHECKOUT / "skills" / "lead" / "scripts"),
+             json.dumps([argv for argv, _ in cases])],
+            cwd=tmp,
+        )
+        self.assertEqual(done.code, 0, done.out + done.err)
+        got = json.loads(done.out)
+        for (argv, want), (from_procinfo, from_dict) in zip(cases, got):
+            with self.subTest(argv=argv):
+                self.assertEqual((from_procinfo, from_dict), (want, want))
+
+
+class HcLeadLoopRetireTest(unittest.TestCase):
+    """`retire` 与 `retire-leftovers` 沿 `lead-loop -> claude -> 子进程` 两级进程树判后台任务；`ps` 由临时 PATH 上的桩给出。"""
+
+    CASES = (
+        ("lead-loop -> claude -> caffeinate", [(CLAUDE_PID, LOOP_PID, "claude"), (CHILD_PID, CLAUDE_PID, "/usr/bin/caffeinate")], True),
+        ("lead-loop -> claude，claude 下没有子进程", [(CLAUDE_PID, LOOP_PID, "/usr/local/bin/claude")], True),
+        ("lead-loop 下没有子进程", [], True),
+        ("lead-loop -> claude -> sleep", [(CLAUDE_PID, LOOP_PID, "claude"), (CHILD_PID, CLAUDE_PID, "sleep")], False),
+        ("lead-loop -> sleep", [(CHILD_PID, LOOP_PID, "sleep")], False),
+        ("lead-loop 下两个 claude", [(CLAUDE_PID, LOOP_PID, "claude"), (CLAUDE2_PID, LOOP_PID, "claude")], False),
+    )
+
+    def setUp(self):
+        self.addCleanup(clear_fakes)
+        self.tmp = Path(tempfile.mkdtemp(prefix="seat-loop-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = self.tmp / "demo"
+        self.project.mkdir()
+        done = run(["git", "init", "-q", str(self.project)], cwd=self.tmp)
+        self.assertEqual(done.code, 0, done.err)
+        (self.project / ".scratch" / "coord").mkdir(parents=True)
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        self.ps_dir = self.tmp / "fake-ps"
+        self.ps_dir.mkdir()
+        self.env = {"HC_TERMINAL_ID": "t1", "ORC_PROJECT": "demo"}
+
+    def _world(self, extra_rows):
+        """重置假 hc：调用者 t1（新领队）和旧领队 t2（前台是 lead-loop）；把 `ps` 桩写成这一例的进程表。"""
+        fhc.init_state(self.hc)
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t1", name="lead-demo", template="claude", status="idle",
+            fg_name="claude", fg_argv=["claude"],
+            labels={"orc.project": "demo", "orc.kind": "claude", "orc.session_id": "sid-new"},
+        )
+        fhc.add_terminal(
+            self.hc, str(self.project), tid="t2", name="lead-demo-old", template="claude", status="idle",
+            argv=LOOP_ARGV, pid=LOOP_PID, fg_name="python3", fg_argv=LOOP_ARGV, fg_pid=LOOP_PID,
+            screen=IDLE_SCREEN, history="M7\nHANDED-OFF\n",
+            labels={"orc.project": "demo", "orc.kind": "claude", "orc.managed": "1", "orc.lead_loop": "1"},
+        )
+        rows = [
+            (1, 0, "/sbin/launchd"),
+            (HC_SERVER_PID, 1, "hc"),
+            (LOOP_PID, HC_SERVER_PID, "/usr/bin/python3"),
+            (4195100, 1, "/bin/zsh"),
+            (4195101, 4195100, "sleep"),
+            *extra_rows,
+        ]
+        table = "\n".join(f"{pid:>7} {ppid:>7} {comm}" for pid, ppid, comm in rows)
+        ps = self.ps_dir / "ps"
+        ps.write_text(f"#!/bin/sh\ncat <<'PS_TABLE'\n{table}\nPS_TABLE\n", encoding="utf-8")
+        ps.chmod(0o755)
+
+    def test_retire_follows_lead_loop_process_tree(self):
+        for label, extra_rows, closes in self.CASES:
+            with self.subTest(label):
+                self._world(extra_rows)
+                done = lead("seat.py", "retire", "t2", "--marker", "M7",
+                            cwd=self.project, env=self.env, path_first=[self.ps_dir])
+                if closes:
+                    self.assertEqual((done.code, done.out.splitlines()), (0, ["closed: t2"]), done.out + done.err)
+                    self.assertEqual([r["address"] for r in fhc.removed(self.hc)], ["t2"])
+                else:
+                    self.assertEqual((done.code, done.out.splitlines()), (1, ["kept: t2 background"]), done.out + done.err)
+                    self.assertEqual(fhc.removed(self.hc), [])
+
+    def test_retire_leftovers_follows_lead_loop_process_tree(self):
+        for label, extra_rows, closes in self.CASES:
+            with self.subTest(label):
+                self._world(extra_rows)
+                done = lead("seat.py", "retire-leftovers", cwd=self.project, env=self.env, path_first=[self.ps_dir])
+                if closes:
+                    self.assertEqual((done.code, done.out.splitlines()), (0, ["closed: t2 lead-demo-old"]), done.out + done.err)
+                    self.assertEqual([r["address"] for r in fhc.removed(self.hc)], ["t2"])
+                else:
+                    self.assertEqual((done.code, done.out.splitlines()),
+                                     (1, ["kept: t2 lead-demo-old background"]), done.out + done.err)
+                    self.assertEqual(fhc.removed(self.hc), [])
 
 if __name__ == "__main__":
     unittest.main()

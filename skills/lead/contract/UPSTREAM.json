@@ -1,6 +1,6 @@
 {
   "source": "ng-technology-llc/OrcBoard",
-  "commit": "ed6ea3a6feb43fa1efc64f0d6eb16effffd31cc9",
+  "commit": "f77dddd594d1d48d69477683d95dc55d89ba798d",
   "contract_version": 1,
   "files": {
     "docs/contract/examples/audit-line.json": "982ce3b4389aec1633d0eb6437ebb0691c7ac82db7cae8bbf8ad6ce12ba5bfec",
@@ -21,7 +21,7 @@
     "docs/contract/schemas/comment-first-line.schema.json": "aaf3c2697b9c9d01b668bd8425894da1ecd26a2436b377d4980aa09cb3f9103b",
     "docs/contract/schemas/decisions.schema.json": "1ef6694673fbca5b3ca4594a256c79c2bdac0ccc476455366be4bf94c109f6e0",
     "docs/contract/schemas/handoff.schema.json": "3b0315feddb964ac4c346b03e204d328458fa779963025ffaee7a3025aeaf162",
-    "docs/contract/schemas/manifest.json": "f30a2af016229996885ae4380f9ac11d02fa35530093e3bc452fc3e567951aa1",
+    "docs/contract/schemas/manifest.json": "25ead3981b2641d306b47b459254250222ed800e78c5f3914cbd292c4a1da0a4",
     "docs/contract/schemas/names.schema.json": "6cdd13964d02463257ad5901e25e0f837622896118b0fa6f1be1ad97bd72395a",
     "docs/contract/schemas/questions.schema.json": "686201d251f9419a3632da3f8730c802de8c0eb9c1652c7e45aa942e29391834",
     "docs/contract/schemas/relay.schema.json": "5cf6744b779bb434ab77fbf499de9182d7c1806e0bb67a89cb0a2bdf8380ae5d",

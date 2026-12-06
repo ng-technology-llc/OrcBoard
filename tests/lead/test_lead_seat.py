@@ -639,6 +639,17 @@ class SeatViaBaseTest(SuccessorWorld):
         """防误杀：底座报的调用者窗格两头带空白（`"  w1:p2  "`），裁掉以后认出是自己，不关。"""
         self.assert_caller_survives("  w1:p2  ")
 
+    def test_handover_refuses_legacy_herdr_pane(self):
+        """双轨红线：旧版 herdr 窗格调 `seat.py handover` 必须拒绝，不写标记、不发 `/exit`。"""
+        coord_dir = self.project / ".scratch" / "coord"
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        (coord_dir / "HANDOFF.md").write_text("正在想：旧窗口\n下一步：继续\n", encoding="utf-8")
+        res = self.seat_real("handover", HERDR_PANE_ID=CALLER, HERDR_WORKSPACE_ID="w1", ORCBOARD_LEAD_LOOP="1")
+        self.assertEqual(res.code, 1, shown(res))
+        self.assertIn("refused:", res.out)
+        self.assertFalse((coord_dir / "handover-exit.json").exists())
+        self.assertEqual(fh.received(self.state, CALLER), [])
+
 
 if __name__ == "__main__":
     unittest.main()

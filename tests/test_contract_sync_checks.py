@@ -713,5 +713,199 @@ class AgentsMdTest(unittest.TestCase):
                                 f"「{NEW_DOC_ONLY_RULE}」之前要先说清是哪两项：没提到{label}（{'、'.join(words)} 之一）")
 
 
+# ═══ 领队监控的两个动作和 lead.health.monitor 的约定（#250） ═══════════════════
+
+LEAD_MONITOR_ACTIONS = {
+    "/api/lead-inspect": "actions/lead-inspect.schema.json",
+    "/api/lead-monitor": "actions/lead-monitor.schema.json",
+}
+SCHEMAS = ROOT / "docs" / "contract" / "schemas"
+COPIED_MANIFEST = ROOT / COPY_DIR / "docs" / "contract" / "schemas" / "manifest.json"
+
+
+def body_validator(schema_file):
+    from tools import contract_check
+
+    return contract_check.Validator({"$ref": f"{schema_file}#/$defs/body"}, base_dir=SCHEMAS / "actions")
+
+
+def errors_of(validator, value):
+    return [p for p in validator.validate(value) if p[0] == "error"]
+
+
+class LeadMonitorContractTest(unittest.TestCase):
+    """`/api/lead-inspect`、`/api/lead-monitor` 登进 manifest（连同领队技能里的拷贝），schema 标着 `x-ui: pending`
+    （#251 页面动作就位前 `ui/scripts/check-registry.mjs` 放行）、拦跨站；入参按 `$defs.body` 校验。
+    `board/lead.json` 的 `lead.health` 多一块可有可无的 `monitor`。"""
+
+    def test_both_actions_are_registered_pending_and_cross_site_guarded(self):
+        for where, path in (("docs/contract", SCHEMAS / "manifest.json"), (COPY_DIR, COPIED_MANIFEST)):
+            actions = json.loads(path.read_text(encoding="utf-8")).get("actions") or {}
+            for api, schema in LEAD_MONITOR_ACTIONS.items():
+                with self.subTest(manifest=where, api=api):
+                    self.assertEqual(actions.get(api), schema, f"{where} 的 manifest.json 里没登记 {api}")
+        for api, schema in LEAD_MONITOR_ACTIONS.items():
+            with self.subTest(schema=schema):
+                path = SCHEMAS / schema
+                self.assertTrue(path.is_file(), f"{schema} 还没有")
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(doc.get("title"), api)
+                self.assertEqual(doc.get("x-ui"), "pending", "页面动作（#251）就位前要标 x-ui: pending")
+                self.assertIs(doc.get("x-cross-site-guarded"), True, "这两个动作要拦跨站")
+                self.assertIn("body", doc.get("$defs") or {}, "入参要写在 $defs.body")
+
+    def test_request_bodies_follow_the_schema(self):
+        for schema_file in ("lead-inspect.schema.json", "lead-monitor.schema.json"):
+            self.assertTrue((SCHEMAS / "actions" / schema_file).is_file(), f"{schema_file} 还没有")
+        cases = (
+            ("lead-inspect.schema.json", {"project": "w1"}, True),
+            ("lead-inspect.schema.json", {}, False),
+            ("lead-inspect.schema.json", {"project": 5}, False),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "pause", "pause_merge": True}, True),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "pause"}, True),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "resume"}, True),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "ignore", "reason_key": "stale_pr"}, True),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "handover"}, True),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "explode"}, False),
+            ("lead-monitor.schema.json", {"project": "w1"}, False),
+            ("lead-monitor.schema.json", {"action": "pause"}, False),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "pause", "pause_merge": "yes"}, False),
+            ("lead-monitor.schema.json", {"project": "w1", "action": "ignore", "reason_key": 5}, False),
+        )
+        for schema_file, body, valid in cases:
+            with self.subTest(schema=schema_file, body=body):
+                problems = errors_of(body_validator(schema_file), body)
+                if valid:
+                    self.assertEqual(problems, [], f"合法的入参被拒了：{body}")
+                else:
+                    self.assertTrue(problems, f"不合法的入参放过去了：{body}")
+
+    def test_lead_health_monitor_is_optional_and_strict(self):
+        from tools import contract_check
+
+        validator = contract_check.Validator(
+            {"$ref": "lead.json#/$defs/lead/properties/health"}, base_dir=SCHEMAS / "board", strict=True)
+        old = {
+            "seat": {"state": "ok"}, "handoff": {"age_seconds": 120, "behind": None, "error": None},
+            "relays": {"stopped": 0, "issues": [], "woken": []}, "relay_stops": {"stopped": [], "held": []},
+            "watchdog": {"state": "running"}, "questions": {"state": "current", "older_than_chat": False},
+            "requests": None, "context_used": None, "problems": [], "notice": None,
+        }
+        monitor = {
+            "level": "amber",
+            "reasons": [{"key": "issue_expansion", "level": "amber", "message": "工单数量超过计划 2 个的 50% 以上（当前 4 个）"},
+                        {"key": "stale_pr", "level": "amber", "message": "有 1 个开放 PR 超过 90 分钟无进度推进"}],
+            "dispatch_paused": True, "merge_paused": False, "inspect_status": "idle",
+            "checked_at": "2025-06-15T15:06:40Z",
+        }
+        self.assertEqual(errors_of(validator, old), [], "没有 monitor 的旧健康块要照样合约定")
+        self.assertEqual(errors_of(validator, dict(old, monitor=monitor)), [], "带 monitor 的健康块不合约定")
+        for label, bad in (
+            ("等级不认得", dict(monitor, level="purple")),
+            ("巡检状态不认得", dict(monitor, inspect_status="sleeping")),
+            ("暂停不是布尔", dict(monitor, dispatch_paused="yes")),
+            ("缺 checked_at", {k: v for k, v in monitor.items() if k != "checked_at"}),
+        ):
+            with self.subTest(label):
+                self.assertTrue(errors_of(validator, dict(old, monitor=bad)), f"{label} 的 monitor 放过去了")
+
+
+# #284 给 `lead.health.monitor` 锁定的四个巡检字段（可有可无，原来六个必填不变）。
+INSPECT_FIELDS = {
+    "last_inspect_at": {"type": ["string", "null"], "format": "date-time"},
+    "inspect_summary": {"type": ["string", "null"]},
+    "inspect_reasons": {"type": "array", "items": {"type": "string"}},
+    "draft_nudge": {"type": ["string", "null"]},
+}
+MONITOR_REQUIRED = ["level", "reasons", "dispatch_paused", "merge_paused", "inspect_status", "checked_at"]
+BOARD_LEAD_EXAMPLES = ROOT / "docs" / "contract" / "examples" / "board-lead.json"
+
+
+def _type_set(value):
+    return sorted(value) if isinstance(value, list) else [value]
+
+
+class LeadMonitorInspectFieldsTest(unittest.TestCase):
+    """#284：`board/lead.json` 的 `monitor` 多四个可选字段，类型照工单锁定；`examples/board-lead.json` 有带这四个字段的例子，
+    每个合格例子都合约定。"""
+
+    def monitor_schema(self):
+        doc = json.loads((SCHEMAS / "board" / "lead.json").read_text(encoding="utf-8"))
+        return doc["$defs"]["lead"]["properties"]["health"]["properties"]["monitor"]
+
+    @staticmethod
+    def monitor_validator():
+        from tools import contract_check
+
+        return contract_check.Validator(
+            {"$ref": "lead.json#/$defs/lead/properties/health/properties/monitor"},
+            base_dir=SCHEMAS / "board", strict=True)
+
+    def test_the_four_fields_are_locked_and_optional(self):
+        monitor = self.monitor_schema()
+        props = monitor.get("properties") or {}
+        for name, expected in INSPECT_FIELDS.items():
+            with self.subTest(field=name):
+                self.assertIn(name, props, f"monitor 里还没有 {name}")
+                got = props[name]
+                self.assertEqual(_type_set(got.get("type")), _type_set(expected["type"]), f"{name} 的类型不对")
+                self.assertEqual(got.get("format"), expected.get("format"), f"{name} 的 format 不对")
+                self.assertEqual(got.get("items"), expected.get("items"), f"{name} 的元素类型不对")
+        self.assertEqual(sorted(monitor.get("required") or []), sorted(MONITOR_REQUIRED), "monitor 的必填字段变了")
+        self.assertIs(monitor.get("additionalProperties"), False, "monitor 要保持不收没登记的字段")
+
+    def test_monitor_values_with_and_without_inspection_fields(self):
+        validator = self.monitor_validator()
+        base = {
+            "level": "red",
+            "reasons": [{"key": "direction_drift", "level": "red", "message": "巡检判出方向偏离"}],
+            "dispatch_paused": False, "merge_paused": False, "inspect_status": "done",
+            "checked_at": "2025-06-15T15:08:00Z",
+        }
+        full = dict(base, last_inspect_at="2025-06-15T15:07:10Z",
+                    inspect_summary="方向偏离：最近三张单都在改导出模板",
+                    inspect_reasons=["第 41、42、43 号单都只改了导出模板", "借还登记那条需求两天没有新单"],
+                    draft_nudge="先停下导出相关的单，回到借还登记需求")
+        empty = dict(base, last_inspect_at=None, inspect_summary=None, inspect_reasons=[], draft_nudge=None)
+        for label, value in (("不带四个字段", base), ("四个字段都有值", full), ("四个字段都空着", empty)):
+            with self.subTest(label):
+                self.assertEqual(errors_of(validator, value), [], f"{label} 的 monitor 不合约定")
+        for label, bad in (
+            ("依据不是列表", dict(full, inspect_reasons="第 41 号单只改了导出模板")),
+            ("依据里有数字", dict(full, inspect_reasons=[41])),
+            ("完成时刻不是时间", dict(full, last_inspect_at="昨天下午")),
+            ("结论不是字符串", dict(full, inspect_summary=["方向偏离"])),
+            ("草稿不是字符串", dict(full, draft_nudge=5)),
+            ("没登记的字段", dict(full, inspect_verdict="red")),
+        ):
+            with self.subTest(label):
+                self.assertTrue(errors_of(validator, bad), f"{label} 的 monitor 放过去了")
+
+    def test_board_lead_examples_show_the_fields_and_stay_valid(self):
+        from tools import contract_check
+
+        examples = json.loads(BOARD_LEAD_EXAMPLES.read_text(encoding="utf-8"))
+        validator = contract_check.Validator(
+            json.loads((SCHEMAS / "board" / "lead.json").read_text(encoding="utf-8")),
+            base_dir=SCHEMAS / "board", schema_path=SCHEMAS / "board" / "lead.json", strict=True)
+        monitors = []
+        for index, case in enumerate(examples.get("valid") or ()):
+            with self.subTest(valid=index):
+                self.assertEqual(errors_of_ref(validator, case["value"], case.get("ref")), [],
+                                 f"examples/board-lead.json 的 valid[{index}] 不合约定")
+            health = (case.get("value") or {}).get("health")
+            if isinstance(health, dict) and isinstance(health.get("monitor"), dict):
+                monitors.append(health["monitor"])
+        shown = [m for m in monitors
+                 if isinstance(m.get("last_inspect_at"), str) and isinstance(m.get("inspect_summary"), str)
+                 and isinstance(m.get("draft_nudge"), str) and m.get("inspect_reasons")]
+        self.assertTrue(shown, "examples/board-lead.json 里没有带 last_inspect_at、inspect_summary、inspect_reasons、"
+                               "draft_nudge 的 monitor 例子")
+
+
+def errors_of_ref(validator, value, ref):
+    return [p for p in validator.validate(value, ref) if p[0] == "error"]
+
+
 if __name__ == "__main__":
     unittest.main()

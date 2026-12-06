@@ -329,6 +329,59 @@ class BoardTerminalTest(unittest.TestCase):
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection(("127.0.0.1", board.port), timeout=clock.COMMAND_TIMEOUT).close()
 
+    def test_lead_health_carries_the_monitor_block_next_to_the_old_fields(self):
+        """10. 领队监控（#250）：/api/board 上领队的 lead.health 多一块 monitor（level、reasons、dispatch_paused、
+        merge_paused、inspect_status、checked_at），原有各块照旧在；monitor 合 board/lead.json 的约定（不许多字段）。
+        协调目录里一条拆单超出计划一半以上（琥珀）、派单已停但合入没停。这份看板不起巡检线程，monitor 由每轮采集给出。"""
+        coord = self.project / ".scratch" / "coord"
+        coord.mkdir(parents=True)
+        rows = [
+            {"id": "R1", "said": "tidy the meeting room ledger", "said_at": "2025-06-15T08:00:00+00:00",
+             "state": "doing", "title": "活动室台账", "now": "dispatching", "next": "review",
+             "issues": [11, 12, 13, 14], "planned_count": 2},
+            {"id": "R2", "said": "log the folding chairs", "said_at": "2025-06-15T08:30:00+00:00",
+             "state": "doing", "title": "借还登记", "now": "dispatching", "next": "review",
+             "issues": [21, 22], "planned_count": 3},
+        ]
+        (coord / "requests.json").write_text(json.dumps({
+            "version": 1, "lead": {"name": LEAD, "pane": LEAD_PANE, "updated_at": "2025-06-15T10:00:00+00:00"},
+            "updated_at": "2025-06-15T10:00:00+00:00", "requests": rows,
+        }, ensure_ascii=False), encoding="utf-8")
+        (coord / "dispatch-paused.json").write_text(json.dumps({
+            "paused": True, "pause_merge": False, "reason": "评审积压先消化", "paused_at": "2025-06-15T10:05:00Z",
+        }, ensure_ascii=False), encoding="utf-8")
+        fake_github.install_fake_gh(fake_github.new_world(self.tmp / "gh" / "state.json"))
+        self._workspace()
+        self._agent("w1:t1", LEAD_PANE, LEAD, "idle")
+        board = self._start(watch=True)
+
+        deadline = time.monotonic() + 60 * clock.SCALE
+        project = None
+        while time.monotonic() < deadline:
+            project = self._lead(board)
+            if isinstance(((project or {}).get("lead") or {}).get("health", {}).get("monitor"), dict):
+                break
+            time.sleep(clock.POLL)
+        health = ((project or {}).get("lead") or {}).get("health") or {}
+        monitor = health.get("monitor")
+        self.assertIsInstance(monitor, dict, f"/api/board 上领队的健康块里没有 monitor：{sorted(health)}")
+        self.assertEqual(monitor.get("level"), "amber", monitor)
+        self.assertEqual([r.get("key") for r in monitor.get("reasons") or []], ["issue_expansion"], monitor)
+        self.assertIs(monitor.get("dispatch_paused"), True)
+        self.assertIs(monitor.get("merge_paused"), False)
+        self.assertEqual(monitor.get("inspect_status"), "idle")
+        self.assertRegex(monitor.get("checked_at") or "", r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        for key in ("seat", "handoff", "relays", "relay_stops", "watchdog", "questions", "requests", "context_used",
+                    "problems", "notice"):
+            self.assertIn(key, health, f"加了 monitor 以后健康块少了 {key}")
+
+        from tools import contract_check
+
+        schemas = Path(__file__).resolve().parents[1] / "docs" / "contract" / "schemas" / "board"
+        validator = contract_check.Validator(
+            {"$ref": "lead.json#/$defs/lead/properties/health/properties/monitor"}, base_dir=schemas, strict=True)
+        self.assertEqual(validator.validate(monitor), [], monitor)
+
 
 class ResourcesBaseCleanupTest(unittest.TestCase):
     """#166 补充安全网：覆盖多窗格关工人、空闲终端进程信息与已合入目录查 GitHub。"""
@@ -718,6 +771,139 @@ class HcBoardAndClaudeFallbackTest(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertEqual([r["address"] for r in fake_hc.killed(hc_state)], ["t7"])
         self.assertEqual([r["address"] for r in fake_hc.removed(hc_state)], ["t7"])
+
+    def test_lead_wake_single_backend_integration(self):
+        """单后端 LeadWakeRunner 经假 hc / 假 gh / outbox.send_now 唤醒领队，并检查 /api/health 与看门状态。"""
+        import act.lead_wake as lead_wake_act
+        from act import outbox, sendlog
+        import readonly
+        import store.db as store_db
+        import store.state
+        import subprocess
+        import web.app
+
+        proj = self.tmp / "proj-lw"
+        proj.mkdir()
+        clean_git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "-C", str(proj), "init", "-q"], check=True, env=clean_git_env)
+        subprocess.run(
+            ["git", "-C", str(proj), "remote", "add", "origin", "https://github.com/example-org/proj-lw.git"],
+            check=True,
+            env=clean_git_env,
+        )
+        (proj / ".scratch" / "coord").mkdir(parents=True)
+        (proj / ".scratch" / "coord" / "lead.md").write_text("Worker prefix: demo\n", encoding="utf-8")
+        (proj / ".scratch" / "coord" / "lead-wake.json").write_text('{"enabled": true}\n', encoding="utf-8")
+        resolved_proj = str(proj.resolve())
+
+        herdr_state = fake_herdr.new_world(self.tmp / "herdr-lw")
+        fake_herdr.install_fake_herdr(herdr_state)
+        hc_state = self.tmp / "hc-lw" / "state.json"
+        fake_hc.init_state(hc_state)
+        fake_hc.install_fake_hc(hc_state)
+        gh_state = self.tmp / "gh-lw" / "state.json"
+        fake_github.new_world(gh_state, repo="example-org/proj-lw")
+        fake_github.add_issue(gh_state, 10, title="Existing open issue", state="OPEN")
+        fake_github.install_fake_gh(gh_state)
+
+        fake_hc.add_terminal(
+            hc_state,
+            resolved_proj,
+            tid="t1",
+            name="lead-demo",
+            template="claude",
+            status="idle",
+            fg_name="claude",
+            fg_argv=["claude"],
+            fg_pid=4194601,
+            pid=4194600,
+            argv=["zsh"],
+            screen="lead idle\n",
+        )
+        fake_hc.add_terminal(
+            hc_state,
+            resolved_proj,
+            tid="t2",
+            name="demo-x10",
+            template="claude",
+            status="working",
+            fg_name="claude",
+            fg_argv=["claude"],
+            fg_pid=4194603,
+            pid=4194602,
+            argv=["zsh"],
+            screen="worker working\n",
+        )
+
+        old_state_path = store.state.STATE_PATH
+        old_send_log = sendlog.SEND_LOG
+        old_readonly = readonly.ENABLED
+        old_recovered = outbox._recovered_generation
+        try:
+            store_db.close_db()
+            state_dir = self.tmp / "lw-state"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            store.state.STATE_PATH = state_dir / "state.json"
+            sendlog.SEND_LOG = state_dir / "sends.jsonl"
+            readonly.ENABLED = False
+            outbox._recovered_generation = None
+            store_db.open_db()
+
+            env = {
+                **run.fake_env(),
+                "HOME": str(self.home),
+                "CLAUDE_CONFIG_DIR": str(self.config_dir),
+                "ORCBOARD_LEAD_WAKE": "1",
+            }
+            with mock.patch.dict(os.environ, env):
+                runner = lead_wake_act.LeadWakeRunner(use_events=False)
+                # Baseline round records open GitHub issue #10 without noisy wake
+                runner.run_once(now=1000.0)
+                self.assertEqual(fake_hc.received(hc_state, "t1"), [])
+
+                # Simulate blocked worker t2 + new open GitHub issue #11 without projects_provider
+                fake_hc.set_status(hc_state, "t2", "blocked")
+                fake_github.add_issue(gh_state, 11, title="New integration ticket", state="OPEN", labels=["ready-for-agent"])
+                runner.run_once(now=1010.0)
+                received_msgs = fake_hc.received(hc_state, "t1")
+                self.assertEqual(len(received_msgs), 2, received_msgs)
+                self.assertTrue(all(m.startswith("【看板自动消息】") for m in received_msgs), received_msgs)
+                combined_msgs = "\n".join(received_msgs)
+                self.assertIn("卡在阻塞状态", combined_msgs)
+                self.assertIn("#11", combined_msgs)
+                self.assertTrue(sendlog.SEND_LOG.is_file())
+        finally:
+            store_db.close_db()
+            readonly.ENABLED = old_readonly
+            store.state.STATE_PATH = old_state_path
+            sendlog.SEND_LOG = old_send_log
+            outbox._recovered_generation = old_recovered
+
+        # Verify /api/health reports lead-wake and /api/board sees running watchdog once Watch collects
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(self.config_dir), "ORCBOARD_LEAD_WAKE": "1"}):
+            board = start_board(self, tmp=self.tmp / "board-lw", watch=True)
+        hcode, health = board.get("/api/health")
+        self.assertEqual(hcode, 200, health)
+        self.assertIn("lead-wake", health.get("threads") or {})
+
+        deadline = time.monotonic() + 15
+        lw_proj = None
+        while time.monotonic() < deadline:
+            bcode, bpayload = board.get("/api/board")
+            if bcode == 200:
+                for p in (bpayload.get("board") or {}).get("projects") or ():
+                    lead = p.get("lead") or {}
+                    agents = p.get("all_agents") or ()
+                    if lead.get("name") == "lead-demo" or any(a.get("pane") == "t1" for a in agents):
+                        lw_proj = p
+                        break
+            if lw_proj is not None and (lw_proj.get("watchdog") or {}).get("state") == "running":
+                break
+            time.sleep(1)
+        self.assertIsNotNone(lw_proj, "看板未显示 proj-lw")
+        self.assertEqual((lw_proj.get("watchdog") or {}).get("state"), "running")
+        # Legacy watch.py & --wait-new stay preserved in #247 (deleted in #252)
+        self.assertTrue((Path(web.app.__file__).resolve().parent.parent / "skills" / "lead" / "scripts" / "watch.py").is_file())
 
 
 if __name__ == "__main__":

@@ -41,6 +41,96 @@ def _ok(result) -> bool:
     return isinstance(status, int) and 200 <= status < 300
 
 
+def broadcast_push(
+    message: dict,
+    *,
+    send=None,
+    public_key=None,
+    subs=None,
+    detect_kind=None,
+    note=None,
+    on_step=None,
+) -> dict:
+    """Broadcast a {title, body, url} Web Push payload to every subscribed device on a live instance."""
+    kind = (detect_kind or act.web_push._detect_instance_kind)()
+    if kind != "live":
+        if callable(note):
+            note(f"not-live:{kind}", _NOT_LIVE.get(kind, "web-push: 不是线上实例，不发送网页推送"), logging.INFO)
+        return {"sent": 0, "total": 0, "removed": 0, "failures": [], "skipped": f"not-live:{kind}"}
+    key_fn = public_key or act.web_push.public_key
+    if key_fn() is None:
+        if callable(note):
+            note("no-key", "web-push: 推送密钥未放好，有待推送的事但不发送", logging.INFO)
+        return {"sent": 0, "total": 0, "removed": 0, "failures": [], "skipped": "no-key"}
+    subs_store = subs if subs is not None else store.push_subs
+    records = [r for r in (subs_store.all() or []) if isinstance(r, dict)]
+    if not records:
+        if callable(note):
+            note("no-subs", "web-push: 没有已开启通知的设备，有待推送的事但不发送", logging.INFO)
+        return {"sent": 0, "total": 0, "removed": 0, "failures": [], "skipped": "no-subs"}
+
+    if callable(on_step):
+        on_step()
+    sender = send or act.web_push.send
+    payload = {
+        "title": str(message.get("title") or ""),
+        "body": str(message.get("body") or ""),
+        "url": str(message.get("url") or "/#inbox"),
+    }
+    succeeded = 0
+    removed = 0
+    failures = []
+    for record in records:
+        device = str(record.get("device") or "?")
+        result = sender(_as_subscription(record), payload)
+        status = result.get("status") if isinstance(result, dict) else None
+        if _ok(result):
+            succeeded += 1
+        else:
+            failures.append((device, status))
+        if isinstance(result, dict) and result.get("gone"):
+            try:
+                subs_store.remove(record.get("endpoint"))
+                removed += 1
+                LOG.info("web-push: %s 的订阅已失效，已删除", device)
+            except Exception as exc:
+                LOG.warning("web-push: %s 的订阅已失效，删除出错（%s）", device, type(exc).__name__)
+    return {
+        "sent": succeeded,
+        "total": len(records),
+        "removed": removed,
+        "failures": failures,
+        "skipped": None,
+    }
+
+
+def send_urgent_push(
+    title: str,
+    body: str,
+    *,
+    url: str = "/#inbox",
+    send=None,
+    public_key=None,
+    subs=None,
+    detect_kind=None,
+) -> dict:
+    """Immediately broadcast an urgent outage alert to all Web Push subscribers on live instances."""
+    result = broadcast_push(
+        {"title": title, "body": body, "url": url},
+        send=send,
+        public_key=public_key,
+        subs=subs,
+        detect_kind=detect_kind,
+    )
+    for device, status in result.get("failures") or ():
+        LOG.info("web-push: %s 发送未成功（状态码 %s）", device, status)
+    if result.get("total") and result.get("sent", 0) == 0:
+        LOG.warning("web-push: %d 台设备全部发送失败", result["total"])
+    elif result.get("sent", 0) > 0:
+        LOG.info("web-push: 已发紧急推送，%d/%d 台成功", result["sent"], result["total"])
+    return result
+
+
 class WebPushRunner(threading.Thread):
     """Daemon thread: fetch under the caller's lock, decide with domain.push_rules, send outside the lock."""
 
@@ -122,42 +212,29 @@ class WebPushRunner(threading.Thread):
         if message is None:
             return
 
-        if self._public_key() is None:
-            self._note("no-key", "web-push: 推送密钥未放好，有待推送的事但不发送")
+        result = broadcast_push(
+            message,
+            send=self._send,
+            public_key=self._public_key,
+            subs=self._subs,
+            detect_kind=lambda: "live",
+            note=lambda r, m, lvl=logging.INFO: self._note(r, m, lvl),
+            on_step=lambda: common.beats.step(THREAD_NAME, "send"),
+        )
+        if result.get("skipped"):
             return
-        records = [r for r in (self._subs.all() or []) if isinstance(r, dict)]
-        if not records:
-            self._note("no-subs", "web-push: 没有已开启通知的设备，有待推送的事但不发送")
-            return
-
-        common.beats.step(THREAD_NAME, "send")
-        payload = {k: message[k] for k in ("title", "body", "url")}
-        succeeded = 0
-        failures = []
-        for record in records:
-            device = str(record.get("device") or "?")
-            result = self._send(_as_subscription(record), payload)
-            status = result.get("status") if isinstance(result, dict) else None
-            if _ok(result):
-                succeeded += 1
-            else:
-                failures.append((device, status))
-            if isinstance(result, dict) and result.get("gone"):
-                try:
-                    self._subs.remove(record.get("endpoint"))
-                    LOG.info("web-push: %s 的订阅已失效，已删除", device)
-                except Exception as exc:
-                    LOG.warning("web-push: %s 的订阅已失效，删除出错（%s）", device, type(exc).__name__)
-
+        succeeded = int(result["sent"])
+        total = int(result["total"])
+        failures = result["failures"]
         if succeeded or self._reason != "all-failed":
             # Every device failing round after round logs once, in the summary below; not one line per device per round.
             for device, status in failures:
                 LOG.info("web-push: %s 发送未成功（状态码 %s）", device, status)
         if not succeeded:
-            self._note("all-failed", f"web-push: {len(records)} 台设备全部发送失败，下一轮重试", logging.WARNING)
+            self._note("all-failed", f"web-push: {total} 台设备全部发送失败，下一轮重试", logging.WARNING)
             return
         self._reason = None
-        LOG.info("web-push: 已推送，%d/%d 台成功", succeeded, len(records))
+        LOG.info("web-push: 已推送，%d/%d 台成功", succeeded, total)
         self._store(push_rules.mark_sent(self._state, message, now))
 
     def run(self) -> None:

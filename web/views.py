@@ -206,6 +206,27 @@ class BoardViews:
         health = {**lead["health"], "auto_notify": auto.notices(project["id"])}
         return {**project, "lead": {**lead, "health": health}}  # copy-ok: 接口字段
 
+    def _with_lead_monitor(self, project):
+        """Attach the project's Layer-2 lead monitor view inside lead.health (#250)."""
+        lm = getattr(self, "lead_monitor", None)
+        lead = project.get("lead")  # copy-ok: 接口字段
+        if lm is None or not isinstance(lead, dict) or not isinstance(lead.get("health"), dict):
+            return project
+        pid = project.get("id")
+        mon = lm.view(pid)
+        if mon is None and pid:
+            coord_tracker = dict(getattr(self.tracker, "coord_dirs", None) or {})
+            mon = lm.ensure_view_from_board_project(
+                project,
+                snap=self.snap,
+                facts=self.facts,
+                coord_tracker=coord_tracker,
+            )
+        if mon is None:
+            return project
+        health = {**lead["health"], "monitor": mon}
+        return {**project, "lead": {**lead, "health": health}}  # copy-ok: 接口字段
+
 
     def _with_held(self, project):
         """The project with its lead's held 单聊 messages put on the lead as ``held`` (#596). Call with the lock held."""
@@ -261,7 +282,10 @@ class BoardViews:
             return []
         ts = time.time() if now is None else now
         return [
-            self._with_live_lead(self._with_held(self._with_auto_notices(project)), ts)
+            self._with_live_lead(
+                self._with_held(self._with_lead_monitor(self._with_auto_notices(project))),
+                ts,
+            )
             for project in board_data.get("projects", [])
         ]
 
