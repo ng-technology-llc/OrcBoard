@@ -1621,6 +1621,46 @@ class CrossBackendPlaceRoutingTest(unittest.TestCase):
             self.assertEqual(info_new_hc.project, "brand-new")
             self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-hc", "ab-new-hc"])
 
+    def test_explicit_place_backend_overrides_running_herdr_and_validates(self):
+        # 即使 herdr 服务存活、shared 在两边都有且未设 HC_TERMINAL_ID，Place.backend="hc" 仍路由并启动在 hc。
+        before_herdr_tabs = fh.tabs(self.herdr)
+        hc_place = terminal.Place(project="shared", backend="hc")
+        self.assertEqual(self.t.backend(hc_place), "hc")
+        info_hc = self.t.launch(terminal.LaunchSpec(
+            name="ab-exp-hc",
+            place=hc_place,
+            cwd=self.tree,
+            argv=["sleep", "1"],
+        ))
+        self.assertEqual(info_hc.project, "shared")
+        self.assertEqual(fh.tabs(self.herdr), before_herdr_tabs)
+        self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-exp-hc"])
+
+        # 在 hc 终端内显式指定 Place.backend="herdr" 创建新工作区，不触发 hc。
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1b"}):
+            herdr_place = terminal.Place(project="hc-only", create=True, backend="herdr")
+            self.assertEqual(self.t.backend(herdr_place), "herdr")
+            info_herdr = self.t.launch(terminal.LaunchSpec(
+                name="ab-exp-herdr",
+                place=herdr_place,
+                cwd=self.tree,
+                argv=None,
+            ))
+            self.assertEqual(info_herdr.project, "hc-only")
+            self.assertIn(info_herdr.ref, fh.load(self.herdr)["machines"][""]["panes"])
+            self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-exp-hc"])
+
+        # 非法 Place.backend 在 launch 与 backend() 均抛 invalid，不启动任何后端。
+        for bad_backend in ("tmux", "", 123):
+            bad_place = terminal.Place(project="shared", backend=bad_backend)
+            with self.assertRaises(terminal.TerminalError) as caught:
+                self.t.backend(bad_place)
+            self.assertEqual(caught.exception.kind, "invalid")
+            with self.assertRaises(terminal.TerminalError) as caught:
+                self.t.launch(terminal.LaunchSpec(name="ab-bad", place=bad_place, cwd=self.tree, argv=None))
+            self.assertEqual(caught.exception.kind, "invalid")
+        self.assertEqual([r["name"] for r in fhc.launched(self.hc)], ["ab-exp-hc"])
+
 
 class HcRunEphemeralTest(HcActCase):
     def test_run_ephemeral_uses_no_rm_no_parent_isolates_env_and_cleans_up(self):
