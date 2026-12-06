@@ -290,7 +290,7 @@ def _file_health(view, chat_at, name, open_asks):
 
 def health(*, seat, panes, handoff, now, watchdog, relays_stopped, questions, requests, open_asks, context_used,
            chat_at, relays_woken=None, relay_times=None, relay_notes=None, relays_held=None, handover=None,
-           seat_fallback=False, quota_problem=None, monitor=None):
+           seat_fallback=False, quota_problem=None):
     """The lead's health block. Inputs are what the board already holds; every one may be None.
 
     seat: {"present", "error", "pane", "session"} or None. panes: {pane: session} from the Herdr snapshot.
@@ -356,7 +356,7 @@ def health(*, seat, panes, handoff, now, watchdog, relays_stopped, questions, re
 
     notice = "领队会话的名字丢了，按席位记录认出" if seat_fallback and seat_s == "ok" else None
 
-    result = {
+    return {
         "seat": {"state": seat_s},
         "handoff": {"age_seconds": age, "behind": behind, "error": error},
         "relays": {"stopped": len(stopped), "issues": stopped, "woken": woken},
@@ -375,6 +375,3 @@ def health(*, seat, panes, handoff, now, watchdog, relays_stopped, questions, re
         "problems": problems,
         "notice": notice,
     }
-    if monitor is not None:
-        result["monitor"] = monitor
-    return result
