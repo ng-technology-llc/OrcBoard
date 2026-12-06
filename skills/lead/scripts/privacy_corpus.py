@@ -559,10 +559,15 @@ def check(against: Path, repo: Path, paths: list[str], base: str | None) -> int:
         data = core.read_tracked(root, mode, name)
         if data is None or core.is_binary(data):
             continue
-        for number, line in enumerate(data.split(b"\n"), 1):
+        if core._detect_utf16(data) is not None:
+            lines = ((text_line, text_line.encode("utf-8", "surrogateescape"))
+                     for text_line in core.decode_text(data).split("\n"))
+        else:
+            lines = ((core.decode_text(raw_line), raw_line) for raw_line in data.split(b"\n"))
+        for number, (text_line, line) in enumerate(lines, 1):
             if added is not None and number not in added[name]:
                 continue
-            if known.isdisjoint(grams(line.decode("utf-8", "replace"))):
+            if known.isdisjoint(grams(text_line)):
                 continue
             if (name, hashlib.sha256(line).hexdigest()) in allow:
                 passed += 1

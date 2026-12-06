@@ -70,11 +70,11 @@ ruff 只开会导致出错的规则（`pyproject.toml` 的 `[tool.ruff.lint]`：
 
 ## 7. 提交时的隐私闸（`tools/privacy_gate.py`，#2756）
 
-提交前钩子（`.githooks/pre-commit`）依次跑隐私闸（`tools/privacy_gate.py`）、密钥闸（`tools/secret_gate.py`）和快检（`tools/check-fast.sh`）；只改文档的提交也跑前两道闸。新克隆除了设 `core.hooksPath`，还要跑一次 `python3 tools/get_gitleaks.py` 安装固定版本的 gitleaks。提交说明钩子（`.githooks/commit-msg`）先用隐私闸查提交说明、分支名以及作者和提交人邮箱，再用密钥闸（`tools/secret_gate.py message`）查提交说明；推送前的密钥闸也扫提交说明、附注标签说明和引用名。扫描本身由 `skills/lead/scripts/privacy_scan.py` 做，输出只有类别、位置和规则序号，不带命中的值。
+提交前钩子（`.githooks/pre-commit`）依次跑隐私闸（`tools/privacy_gate.py`）、密钥闸（`tools/secret_gate.py`）和快检（`tools/check-fast.sh`）；只改文档的提交也跑前两道闸。无参隐私闸调用 `tree --staged` 扫描暂存区（兼容 `git commit -a` 等临时索引与 UTF-16／含 NUL 文本，不扫未暂存的工作区内容）。新克隆除了设 `core.hooksPath`，还要跑一次 `python3 tools/get_gitleaks.py` 安装固定版本的 gitleaks。提交说明钩子（`.githooks/commit-msg`）先用隐私闸查提交说明、剥除 `refs/heads/` 层级前缀后的分支名以及作者和提交人邮箱，再用密钥闸（`tools/secret_gate.py message`）查提交说明；推送前的密钥闸也扫提交说明、附注标签说明和引用名。扫描本身由 `skills/lead/scripts/privacy_scan.py` 做，输出只有类别、位置和规则序号，不带命中的值。
 
-- **两个模式**：`tools/privacy_gate.py` 顶部的 `CONTENT_MODE` 管文件内容和提交新增的行，`TEXT_MODE` 管提交说明、分支名、标签名和附注标签说明，两个都是 `block`（有命中就拦）；改成 `report` 就只打印各类条数，不拦。
+- **两个模式**：`tools/privacy_gate.py` 顶部的 `CONTENT_MODE` 管文件内容和提交新增的行，`TEXT_MODE` 管提交说明、分支名、标签名、附注标签说明和打标签人姓名，两个都是 `block`（有命中就拦）；改成 `report` 就只打印各类条数，不拦。
 - **邮箱**：作者、提交人和附注标签的打标签人邮箱只有 `users.noreply.github.com` 域名或 `noreply@github.com` 才放行，旧仓库也一样。查一段提交（`privacy_gate.py commits <范围> --dest <去处>`）或推送时，去处归一化成「组织/仓库」后整段的 sha256 等于 `LEGACY_REPO_SHA256` 才不查邮箱；不看检出的 `origin`。
-- **推送**：只有认得出是本地的去处（`file://` 地址，以及以 `/`、`./`、`../`、`~` 开头或第一个冒号前已出现 `/` 的文件系统路径）不扫；其余网络地址照样扫，带传输前缀（`名字::…`）、认不出的地址写法以及剥开标签后不是提交的引用拒推（退出 2）；附注标签逐层检查说明和打标签人邮箱。
+- **推送**：只有认得出是本地的去处（`file://` 地址，以及以 `/`、`./`、`../`、`~` 开头或第一个冒号前已出现 `/` 的文件系统路径）不扫；其余网络地址照样扫，带传输前缀（`名字::…`）、认不出的地址写法以及剥开标签后不是提交的引用拒推（退出 2）；推送及提交范围扫描送扫引用名时都会剥除 `refs/heads/`、`refs/tags/`、`refs/remotes/<remote>/` 前缀，附注标签逐层检查说明、打标签人姓名和打标签人邮箱（推往旧仓库只跳过邮箱，姓名照扫；提交作者名与提交人名按约定不扫）。
 - **名单缺失算失败**：闸退出 2，提交不了。只有 `git config privacy.rulesOnly true` 时才只跑通用规则，并打印一行注记。
 
 ### 名单怎么放
