@@ -1278,6 +1278,97 @@
                   "state"
                 ]
               }
+            },
+            "monitor": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "领队监控与异构巡检现状（act/lead_monitor.py view，web/views.py _with_lead_monitor）；未附带时为旧快照",
+              "properties": {
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "normal",
+                    "amber",
+                    "red"
+                  ],
+                  "description": "当前监控严重度：normal（正常）、amber（预警）、red（阻塞需介入）"
+                },
+                "reasons": {
+                  "type": "array",
+                  "description": "未忽略的告警原因列表，按严重度与规则排序",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "原因标识键"
+                      },
+                      "level": {
+                        "type": "string",
+                        "enum": [
+                          "normal",
+                          "amber",
+                          "red"
+                        ],
+                        "description": "该条原因的严重度"
+                      },
+                      "message": {
+                        "type": "string",
+                        "description": "可读的原因说明"
+                      },
+                      "detail": {
+                        "type": "object",
+                        "additionalProperties": true,
+                        "description": "该条原因附带的结构化上下文"
+                      },
+                      "fingerprint": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "用于忽略变更检测的原因指纹"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "level",
+                      "message"
+                    ]
+                  }
+                },
+                "dispatch_paused": {
+                  "type": "boolean",
+                  "description": "是否处于 Owner 暂停派工状态"
+                },
+                "merge_paused": {
+                  "type": "boolean",
+                  "description": "暂停派工期间是否同时暂停自动合并"
+                },
+                "inspect_status": {
+                  "type": "string",
+                  "enum": [
+                    "idle",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "description": "异构只读巡检状态：idle、running、done、failed"
+                },
+                "checked_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "本次监控计算时刻（UTC ISO8601 Z）"
+                }
+              },
+              "required": [
+                "level",
+                "reasons",
+                "dispatch_paused",
+                "merge_paused",
+                "inspect_status",
+                "checked_at"
+              ]
             }
           },
           "required": [

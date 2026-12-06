@@ -14,6 +14,7 @@ skills/lead/scripts/privacy_scan.py 不打桩。仓库在临时目录里现建�
 """
 
 import ast
+import importlib
 import json
 import os
 import re
@@ -451,6 +452,37 @@ class EmailRuleTest(MessageCase):
 
 
 # ═══ 真钩子也把说明交给密钥闸（#49） ═══════════════════════════════════════
+
+
+class MonitorLessonGateTest(MessageCase):
+    """#250：跨项目规律存进经验库、注入巡检提示词之前过 `act/lead_monitor.redact`。同一段话交给提交说明的隐私闸：
+    脱敏前被拦（名单里的账号词、用户目录、交办人原话），脱敏后放行，留下的话还在。扫描核心不打桩。"""
+
+    def test_redacted_lesson_passes_where_the_raw_one_is_blocked(self):
+        try:
+            lead_monitor = importlib.import_module("act.lead_monitor")
+        except ModuleNotFoundError as exc:
+            if exc.name != "act.lead_monitor":
+                raise
+            self.fail("act/lead_monitor.py 还没有：跨项目规律的脱敏过滤器没做")
+        redact = getattr(lead_monitor, "redact", None)
+        self.assertTrue(callable(redact), "act/lead_monitor.py 还没有 redact")
+
+        home = "/".join(["", "home", ACCOUNT, "src", PROJECT])
+        speech = "Owner" + " 说" + "「先把三张单合并成一张再派」"
+        raw = text_of(
+            f"{PROJECT} 的领队连续三轮评审未通过，{speech}",
+            f"交接文件 {home}/.scratch/coord/HANDOFF.md 两天没更新",
+            f"见 https://github.com/{ACCOUNT}/{PROJECT}/pull/12 ，首轮评审被跳过",
+        )
+        self.assertMessageBlocked(self.check(raw), "没脱敏的规律")
+
+        clean = redact(raw, names=[ACCOUNT, PROJECT, f"{ACCOUNT}/{PROJECT}"])
+        res = self.check(clean)
+        self.assertExit(res, 0, f"脱敏以后的规律：{clean!r}")
+        self.assertSilent(res)
+        for kept in ("连续三轮评审未通过", "两天没更新", "首轮评审被跳过"):
+            self.assertIn(kept, clean, f"脱敏把不该去的也去了：{clean!r}")
 
 
 class RealHookSecretGateTest(MessageCase):

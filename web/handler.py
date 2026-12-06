@@ -833,6 +833,38 @@ class Handler(BaseHTTPRequestHandler):
             LOG.warning("hook event ingest failed: %s", type(e).__name__)
         self._send(200, b"{}")
 
+    def _handle_lead_inspect(self, body):
+        extra = set(body) - {"project"}
+        if extra:
+            raise ValueError(f"unexpected fields: {', '.join(sorted(extra))}")
+        project = body.get("project")
+        if not isinstance(project, str) or not project.strip():
+            raise ValueError("project must be a non-empty string")
+        return self.poller.lead_monitor.request_inspect(project)
+
+    def _handle_lead_monitor(self, body):
+        extra = set(body) - {"project", "action", "pause_merge", "reason_key"}
+        if extra:
+            raise ValueError(f"unexpected fields: {', '.join(sorted(extra))}")
+        project = body.get("project")
+        if not isinstance(project, str) or not project.strip():
+            raise ValueError("project must be a non-empty string")
+        action = body.get("action")
+        if not isinstance(action, str) or action not in ("pause", "resume", "ignore", "handover"):
+            raise ValueError(f"unknown action: {action!r}")
+        if "pause_merge" in body and not isinstance(body["pause_merge"], bool):
+            raise ValueError("pause_merge must be a boolean")
+        pause_merge = body.get("pause_merge", False)
+        reason_key = body.get("reason_key")
+        if "reason_key" in body and reason_key is not None and not isinstance(reason_key, str):
+            raise ValueError("reason_key must be a string")
+        return self.poller.lead_monitor.act(
+            project,
+            action,
+            pause_merge=pause_merge,
+            reason_key=reason_key,
+        )
+
     def do_POST(self):
         with perf.round_request("POST", self.path):
             self._handle_POST()
@@ -853,7 +885,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlparse(self.path).path
         # Tidy and hold do not type into a pane at once, but they are the same cross-site door as a send (#459, #566, #596).
-        if (path in SEND_PATHS or path in COMPOSE_PATHS or path in ("/api/catchup", "/api/catchup/shown")) and self._cross_site():
+        if (
+            path in SEND_PATHS
+            or path in COMPOSE_PATHS
+            or path in ("/api/catchup", "/api/catchup/shown", "/api/lead-inspect", "/api/lead-monitor")
+        ) and self._cross_site():
             self._send(403, {"error": "跨站请求，已拒绝"})
             return
         if self.remote is not None and path in LOCAL_ONLY_PATHS:
@@ -872,6 +908,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/outbox-retry", "/api/outbox-confirm", "/api/outbox-abandon",
             "/api/hook/ask", "/api/hook/ask-close", "/api/hook/event", "/api/rail-pin",
             "/api/usage/refresh", "/api/roles",
+            "/api/lead-inspect", "/api/lead-monitor",
             "/api/push/subscribe", "/api/push/unsubscribe", "/api/presence",
         )
         if path not in allowed or self.headers.get("Content-Type") != "application/json":
@@ -1048,6 +1085,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(enabled, bool):
                     raise ValueError("enabled 必须是 true 或 false")
                 self._send(200, self.poller.set_auto_notify(enabled))
+                return
+            elif path == "/api/lead-inspect":
+                self._send(200, self._handle_lead_inspect(body))
+                return
+            elif path == "/api/lead-monitor":
+                self._send(200, self._handle_lead_monitor(body))
                 return
             elif path == "/api/resources/check":
                 self._send(200, self.resources.check())

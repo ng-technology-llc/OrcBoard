@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 import tempfile
 import threading
@@ -145,6 +146,48 @@ class TestLiveness(unittest.TestCase):
         payload = web.health.health_payload(None)
         self.assertTrue(payload["ok"])
         self.assertIn(payload["threads"]["lead-wake"]["state"], ("ok", "waiting"))
+
+    # -- 领队监控线程（#250）：登进看门表，/api/health 里有它，起得来、停得下 --------------------------
+
+    def test_lead_monitor_registered_in_beats_and_health_payload(self):
+        self.assertIn("lead-monitor", beats.KNOWN_THREADS)
+        limits = beats.THREAD_LIMITS.get("lead-monitor") or {}
+        for key in ("step", "between_rounds"):
+            value = limits.get(key)
+            self.assertTrue(isinstance(value, (int, float)) and value > 0, f"lead-monitor 的 {key} 上限没定：{limits}")
+
+        poller = mock.Mock()
+        poller.lock = beats.TrackedLock()
+        payload = web.health.health_payload(poller)
+        self.assertTrue(payload["ok"])
+        self.assertIn("lead-monitor", payload["threads"])
+        self.assertEqual(payload["threads"]["lead-monitor"]["state"], "waiting")
+
+    def test_lead_monitor_thread_runs_rounds_and_stops_cleanly(self):
+        try:
+            lead_monitor = importlib.import_module("act.lead_monitor")
+        except ModuleNotFoundError as exc:
+            if exc.name != "act.lead_monitor":
+                raise
+            self.fail("act/lead_monitor.py 还没有：领队监控线程没做")
+        rounds = threading.Event()
+
+        def projects():
+            rounds.set()
+            return []
+
+        monitor = lead_monitor.LeadMonitor(
+            projects_fn=projects, available_models_fn=lambda: [], state_dir=self.tmp / "monitor", interval=5.0)
+        monitor.start()
+        try:
+            self.assertTrue(rounds.wait(timeout=30.0), "领队监控线程起来以后没跑一轮")
+        finally:
+            monitor.stop()
+            monitor.join(timeout=30.0)
+        self.assertFalse(monitor.is_alive(), "领队监控线程停不下来")
+        payload = web.health.health_payload(None)
+        self.assertTrue(payload["ok"])
+        self.assertIn(payload["threads"]["lead-monitor"]["state"], ("ok", "waiting"))
 
 
 if __name__ == "__main__":
