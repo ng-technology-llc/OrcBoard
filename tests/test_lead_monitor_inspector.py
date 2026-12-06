@@ -58,7 +58,8 @@
 
 - 巡检程序经假 `hc`（`tests/support/fake_hc.py`）起：不打桩 `orc.base.terminal.run_ephemeral`，结论看假 `hc` 记下的
   `run`、`rm` 和它给的输出。只有「同一项目最多一个在跑」和「超时上限」两条用一个会卡住的 `run_ephemeral_fn` 替身：
-  假 `hc` 的 `wait` 不会挡住，摆不出「还在跑」。
+  假 `hc` 的 `wait` 不会挡住，摆不出「还在跑」。两个请求同时到的那条，再让 `available_models_fn` 在一个
+  `Barrier(2)` 上等，两个请求都过了开头的「已在跑」检查才一起放行。
 - 唤醒走真的 `send_lead_wake` → 发件箱 → 假 `hc` 里的领队终端；数据库和发话记录在临时目录里。
 - 一层指标的输入用真的 `collect.lead_metrics.collect_project_metrics` 现读临时协调目录。
 - 看板重启用「新建一个 `LeadMonitor`，数据库关掉再打开」来摆：新实例只能从唤醒台账里找回叫醒时刻。
@@ -562,6 +563,48 @@ class InspectRunTest(InspectorCase):
         self.assertEqual(holding.count(), 2, [c[0][:1] for c in holding.calls])
         for _argv, kwargs in holding.calls:
             self.assertEqual(kwargs.get("timeout"), 42.0, "巡检的超时上限不是 inspect_timeout")
+
+    def test_two_simultaneous_requests_for_one_project_start_one_inspection(self):
+        """两个线程同时对 demo 要立即巡检：取可用模型那一步用 Barrier(2) 卡住，两边都进来了才一起放行。
+        结果只有一个 started=True（另一个回 running），假巡检只起一次。"""
+        holding = _HoldingRun()
+        self.addCleanup(holding.release.set)
+        gate = threading.Barrier(2, timeout=WAIT_CEILING)
+        self.addCleanup(gate.abort)
+
+        def models():
+            try:
+                gate.wait()
+            except threading.BrokenBarrierError:
+                pass  # 实现若在锁里取模型，第二个请求进不来；放行，结论照样看下面的断言
+            return list(WITH_CODEX)
+
+        monitor = self.monitor(run_ephemeral_fn=holding, available_models_fn=models)
+        results, errors = [None, None], []
+
+        def ask(i):
+            try:
+                results[i] = monitor.request_inspect("demo", now=T0 + i)
+            except Exception as exc:  # 线程里的异常带回主线程判失败
+                errors.append(exc)
+
+        threads = [threading.Thread(target=ask, args=(i,), daemon=True) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(WAIT_CEILING)
+            self.assertFalse(t.is_alive(), f"{WAIT_CEILING} 秒内 request_inspect 没返回")
+        self.assertEqual(errors, [])
+
+        started = [bool(r.get("started")) for r in results]
+        self.assertEqual(sorted(started), [False, True], f"同一项目同时开了 {started.count(True)} 个巡检：{results}")
+        refused = results[started.index(False)]
+        self.assertEqual(refused.get("inspect_status"), "running", refused)
+
+        self.wait_for("demo 的巡检起来", lambda: holding.count() >= 1)
+        holding.release.set()
+        self.assertEqual(self.settle(monitor, "demo").get("inspect_status"), "done")
+        self.assertEqual(holding.count(), 1, f"假巡检跑了 {holding.count()} 次")
 
     def test_no_other_family_means_no_inspection(self):
         """可用模型全是领队那一家：不开巡检，假 hc 一个终端也没起。"""
