@@ -357,7 +357,7 @@ def _normalize_merged_keys(merged: Any) -> tuple[list[str], int | None]:
 
 def _project_names(entry: Mapping[str, Any]) -> list[str]:
     names: list[str] = []
-    for field in ("project", "repo", "checkout"):
+    for field in ("project", "name", "label", "repo", "checkout"):
         val = entry.get(field)
         if val:
             names.append(str(val))
@@ -456,7 +456,13 @@ def _build_entries_from_data(
     raw_projects = (board_data or {}).get("projects") if isinstance(board_data, Mapping) else None
     if not isinstance(raw_projects, list) or not raw_projects:
         raw_projects = [
-            {"id": wid, "repo": (gh.get("repos") or {}).get(wid), "workspace": ws}
+            {
+                "id": wid,
+                "name": ws.get("label"),
+                "label": ws.get("label"),
+                "repo": (gh.get("repos") or {}).get(wid),
+                "workspace": ws,
+            }
             for wid, ws in ws_by_id.items()
         ]
 
@@ -467,7 +473,10 @@ def _build_entries_from_data(
         pid = str(proj.get("id") or "").strip()
         if not pid:
             continue
-        ws = proj.get("workspace") if isinstance(proj.get("workspace"), Mapping) else (ws_by_id.get(pid) or {})
+        ws_meta = ws_by_id.get(pid) or {}
+        ws = proj.get("workspace") if isinstance(proj.get("workspace"), Mapping) else ws_meta
+        display_name = str(proj.get("name") or "")
+        display_label = str(proj.get("label") or ws.get("label") or ws_meta.get("label") or "")
         proj_lead = proj.get("lead") if isinstance(proj.get("lead"), Mapping) else {}
         if not proj_lead:
             for candidate in agents_by_ws.get(pid, ()):
@@ -514,6 +523,8 @@ def _build_entries_from_data(
 
         out.append({
             "project": pid,
+            "name": display_name,
+            "label": display_label,
             "checkout": checkout,
             "coord_dir": coord_dir,
             "repo": slug,
@@ -686,8 +697,10 @@ class LeadMonitor(threading.Thread):
             rec = store_db.lead_wake_get(dedup_key)
         except Exception:
             rec = None
-        if isinstance(rec, Mapping) and rec.get("sent_at") is not None:
-            return rec["sent_at"]
+        if isinstance(rec, Mapping):
+            woken_val = rec.get("woken_at") if rec.get("woken_at") is not None else rec.get("sent_at")
+            if woken_val is not None:
+                return woken_val
         return None
 
     def _evaluate_entry(self, entry: Mapping[str, Any], ts: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -876,8 +889,17 @@ class LeadMonitor(threading.Thread):
                 self._views[project] = self._format_view(evaluated, "running")
                 return False, "running"
             lead = entry.get("lead") if isinstance(entry.get("lead"), Mapping) else {}
-            available = self._available_models_fn() or ()
-            picked = pick_inspector_model(lead, available)
+
+        available = self._available_models_fn() or ()
+        picked = pick_inspector_model(lead, available)
+
+        with self._lock:
+            rt = self._ensure_runtime_locked(project)
+            rt["last_entry"] = dict(entry)
+            rt["last_evaluated"] = evaluated
+            if rt["inspect_status"] == "running":
+                self._views[project] = self._format_view(evaluated, "running")
+                return False, "running"
             if picked is None:
                 self._views[project] = self._format_view(evaluated, rt["inspect_status"])
                 return False, rt["inspect_status"]
