@@ -7,6 +7,8 @@ export * from './brief';
 export * from './compose-hold';
 export * from './compose-tidy';
 export * from './focus';
+export * from './lead-inspect';
+export * from './lead-monitor';
 export * from './models';
 export * from './paste-image';
 export * from './presence';

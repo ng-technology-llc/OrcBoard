@@ -734,11 +734,11 @@ def errors_of(validator, value):
 
 
 class LeadMonitorContractTest(unittest.TestCase):
-    """`/api/lead-inspect`、`/api/lead-monitor` 登进 manifest（连同领队技能里的拷贝），schema 标着 `x-ui: pending`
-    （#251 页面动作就位前 `ui/scripts/check-registry.mjs` 放行）、拦跨站；入参按 `$defs.body` 校验。
+    """`/api/lead-inspect`、`/api/lead-monitor` 登进 manifest（连同领队技能里的拷贝），#251 页面动作就位后
+    schema 移除 `x-ui: pending`、拦跨站；入参按 `$defs.body` 校验。
     `board/lead.json` 的 `lead.health` 多一块可有可无的 `monitor`。"""
 
-    def test_both_actions_are_registered_pending_and_cross_site_guarded(self):
+    def test_both_actions_are_registered_without_pending_mark_and_cross_site_guarded(self):
         for where, path in (("docs/contract", SCHEMAS / "manifest.json"), (COPY_DIR, COPIED_MANIFEST)):
             actions = json.loads(path.read_text(encoding="utf-8")).get("actions") or {}
             for api, schema in LEAD_MONITOR_ACTIONS.items():
@@ -750,7 +750,7 @@ class LeadMonitorContractTest(unittest.TestCase):
                 self.assertTrue(path.is_file(), f"{schema} 还没有")
                 doc = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual(doc.get("title"), api)
-                self.assertEqual(doc.get("x-ui"), "pending", "页面动作（#251）就位前要标 x-ui: pending")
+                self.assertNotIn("x-ui", doc, "页面动作（#251）就位后应移除 x-ui 标记")
                 self.assertIs(doc.get("x-cross-site-guarded"), True, "这两个动作要拦跨站")
                 self.assertIn("body", doc.get("$defs") or {}, "入参要写在 $defs.body")
 

@@ -10,7 +10,7 @@
 // 标了「不变式」的用例今天就通过，实现以后必须照旧通过；其余用例今天不通过，等实现。
 // 数据都是这里现造的：一个项目两张单，#41 是被核的单，#38 已关闭并合并。
 import { describe, expect, it } from 'vitest';
-import { PLACES, doingLine, issueStep, whereabouts, workerPlaces, type Agent, type Pr, type Project, type RowItem } from './progress';
+import { PLACES, anomalies, doingLine, issueStep, leadsOf, questionsOf, whereabouts, workerPlaces, type Agent, type LeadMonitor, type Pr, type Project, type RowItem } from './progress';
 
 const LEAD: Agent = { name: 'lead-board', pane: 'w1:1', status: 'idle' };
 const OPEN_PR: Pr = { state: 'OPEN', number: 57, ci: 'pass' };
@@ -189,5 +189,69 @@ describe('PLACES 和 workerPlaces：工人分组的先后', () => {
       { bucket: '接力运行中', names: ['im-x41', 'tw-x41'] },
       { bucket: '等待领队处理', names: ['im-x45'] },
     ]);
+  });
+});
+
+describe('LeadHealth.monitor：监控字段挂载与原有推算兼容', () => {
+  const redMonitor: LeadMonitor = {
+    level: 'red',
+    reasons: [
+      {
+        key: 'ci_stuck',
+        level: 'red',
+        message: 'PR #57 长时间卡住',
+        detail: { pr: 57, minutes: 45 },
+        fingerprint: 'fp-ci-stuck',
+      },
+    ],
+    dispatch_paused: true,
+    merge_paused: true,
+    inspect_status: 'done',
+    checked_at: '2026-11-17T15:58:00Z',
+    last_inspect_at: '2026-11-17T15:55:00Z',
+    inspect_summary: '连续 3 轮只查看日志，没有推进合入。',
+    inspect_reasons: ['建议发送纠偏指令或交接换窗。'],
+    draft_nudge: '请优先处理 #41 的 PR #57，不要继续重试无果操作。',
+  };
+
+  it('带完整 monitor 时，doingLine、whereabouts、anomalies、questionsOf 与 leadsOf 结果不变', () => {
+    const base = bench({ prs: [RED_PR], glance: relay({ '41': 'waiting_fixer' }) });
+    const withMonitor: Project = {
+      ...base,
+      lead: {
+        ...LEAD,
+        open_asks: 0,
+        health: {
+          problems: [],
+          notice: '监控巡检记录',
+          auto_notify: [{ kind: 'ci', state: 'ok', at: 1700000000 }],
+          monitor: redMonitor,
+        },
+      },
+    };
+
+    expect(doingLine(withMonitor)).toBe(doingLine(base));
+    expect(whereabouts(withMonitor, TESTER)).toEqual(whereabouts(base, TESTER));
+    expect(anomalies(withMonitor)).toEqual(anomalies(base));
+    expect(questionsOf(withMonitor)).toBe(0);
+    expect(leadsOf({ projects: [withMonitor] })).toEqual([withMonitor]);
+    expect(withMonitor.lead?.health?.monitor?.level).toBe('red');
+    expect(withMonitor.lead?.health?.monitor?.reasons?.[0]?.key).toBe('ci_stuck');
+  });
+
+  it('health 或 monitor 为 null / undefined 时安全兼容', () => {
+    const nullMonitor: Project = {
+      ...bench(),
+      lead: { ...LEAD, health: { monitor: null } },
+    };
+    const emptyHealth: Project = {
+      ...bench(),
+      lead: { ...LEAD, health: null },
+    };
+
+    expect(doingLine(nullMonitor)).toBe(doingLine(emptyHealth));
+    expect(leadsOf({ projects: [nullMonitor, emptyHealth] })).toHaveLength(2);
+    expect(nullMonitor.lead?.health?.monitor).toBeNull();
+    expect(emptyHealth.lead?.health).toBeNull();
   });
 });

@@ -20,6 +20,13 @@ export type { QuestionsJson as Questions, Question } from './gen/questions';
 export type { RequestsJson, Request } from './gen/requests';
 export type { RolesJson as Roles } from './gen/roles';
 export type { RelayNJson as Relay } from './gen/relay';
+export type { ApiLeadInspect } from './gen/actions/lead-inspect';
+export type { ApiLeadMonitor } from './gen/actions/lead-monitor';
 
-import type { Row, Agent } from './gen/board';
+import type { Row, Agent, Lead } from './gen/board';
 export type ProjectRow = Row | Agent;
+export type LeadHealthData = NonNullable<Lead>['health'];
+export type LeadMonitor = NonNullable<LeadHealthData['monitor']>;
+export type LeadMonitorReason = LeadMonitor['reasons'][number];
+export type LeadMonitorLevel = LeadMonitor['level'];
+export type InspectStatus = LeadMonitor['inspect_status'];

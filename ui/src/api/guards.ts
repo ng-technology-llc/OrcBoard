@@ -149,6 +149,30 @@ export function getLeadProblems(lead: unknown, project?: unknown): ProblemItem[]
   return list;
 }
 
+export type LeadMonitorLevel = 'normal' | 'amber' | 'red';
+export type LeadInspectStatus = 'idle' | 'running' | 'done' | 'failed';
+
+export interface LeadMonitorReasonData {
+  key: string;
+  level: LeadMonitorLevel;
+  message: string;
+  detail?: Record<string, unknown>;
+  fingerprint?: string | null;
+}
+
+export interface LeadMonitorData {
+  level: LeadMonitorLevel;
+  reasons: LeadMonitorReasonData[];
+  dispatch_paused: boolean;
+  merge_paused: boolean;
+  inspect_status: LeadInspectStatus;
+  checked_at: string;
+  last_inspect_at?: string | null;
+  inspect_summary?: string | null;
+  inspect_reasons?: string[];
+  draft_nudge?: string | null;
+}
+
 export interface LeadHealth {
   problems?: string[];
   notice?: string;
@@ -157,6 +181,59 @@ export interface LeadHealth {
     state?: string;
     at?: string;
   }[];
+  monitor?: LeadMonitorData;
+}
+
+function parseMonitorLevel(value: unknown): LeadMonitorLevel | undefined {
+  if (value === 'normal' || value === 'amber' || value === 'red') return value;
+  return undefined;
+}
+
+function parseInspectStatus(value: unknown): LeadInspectStatus | undefined {
+  if (value === 'idle' || value === 'running' || value === 'done' || value === 'failed') return value;
+  return undefined;
+}
+
+function parseLeadMonitor(raw: unknown): LeadMonitorData | undefined {
+  if (!isRecord(raw)) return undefined;
+  const level = parseMonitorLevel(raw.level);
+  if (!level) return undefined;
+  const reasons: LeadMonitorReasonData[] = [];
+  if (Array.isArray(raw.reasons)) {
+    for (const item of raw.reasons) {
+      if (!isRecord(item) || !isString(item.key) || !isString(item.message)) continue;
+      const reasonLevel = parseMonitorLevel(item.level) ?? level;
+      reasons.push({
+        key: item.key,
+        level: reasonLevel,
+        message: item.message,
+        ...(isRecord(item.detail) ? { detail: item.detail } : {}),
+        ...(isString(item.fingerprint)
+          ? { fingerprint: item.fingerprint }
+          : item.fingerprint === null
+            ? { fingerprint: null }
+            : {}),
+      });
+    }
+  }
+  const result: LeadMonitorData = {
+    level,
+    reasons,
+    dispatch_paused: isBoolean(raw.dispatch_paused) ? raw.dispatch_paused : false,
+    merge_paused: isBoolean(raw.merge_paused) ? raw.merge_paused : false,
+    inspect_status: parseInspectStatus(raw.inspect_status) ?? 'idle',
+    checked_at: isString(raw.checked_at) ? raw.checked_at : '',
+  };
+  if (isString(raw.last_inspect_at)) result.last_inspect_at = raw.last_inspect_at;
+  else if (raw.last_inspect_at === null) result.last_inspect_at = null;
+  if (isString(raw.inspect_summary)) result.inspect_summary = raw.inspect_summary;
+  else if (raw.inspect_summary === null) result.inspect_summary = null;
+  if (Array.isArray(raw.inspect_reasons)) {
+    result.inspect_reasons = raw.inspect_reasons.filter(isString);
+  }
+  if (isString(raw.draft_nudge)) result.draft_nudge = raw.draft_nudge;
+  else if (raw.draft_nudge === null) result.draft_nudge = null;
+  return result;
 }
 
 export function getLeadHealth(lead: unknown): LeadHealth | null {
@@ -174,7 +251,8 @@ export function getLeadHealth(lead: unknown): LeadHealth | null {
         at: isString(item.at) ? item.at : undefined,
       }))
     : undefined;
-  return { problems, notice, auto_notify };
+  const monitor = parseLeadMonitor(health.monitor);
+  return { problems, notice, auto_notify, ...(monitor ? { monitor } : {}) };
 }
 
 export function getLeadReportNext(lead: unknown): string[] {
