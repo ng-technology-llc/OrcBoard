@@ -382,6 +382,136 @@ class BoardTerminalTest(unittest.TestCase):
             {"$ref": "lead.json#/$defs/lead/properties/health/properties/monitor"}, base_dir=schemas, strict=True)
         self.assertEqual(validator.validate(monitor), [], monitor)
 
+    # ------------------------------------------------------------------ 不再猜题（#285）
+
+    def _project_of(self, board, lead_name):
+        code, payload = board.get("/api/board")
+        self.assertEqual(code, 200, payload)
+        for project in (payload.get("board") or {}).get("projects") or []:
+            if (project.get("lead") or {}).get("name") == lead_name:
+                return project
+        return None
+
+    def _seed_state(self, data):
+        """看板起来以前先写好它的状态文件（start_board 给它的 ORCBOARD_STATE 是 <tmp>/board-state/state.json）。"""
+        state_dir = self.tmp / "board-state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "state.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def _saved_answers(self, board):
+        """看板存下的「答过的题」，按工作区。"""
+        import store.state
+
+        return store.state.read_saved(board.state_dir / "state.json").get("lead_answered") or {}
+
+    def test_answer_to_a_card_not_from_questions_file_is_refused(self):
+        """11. 不再猜题（#285）：没用 questions.json 的领队，状态文件里残留的旧猜题记录不出卡，照那张旧卡回答直接
+        409，发件箱里不多东西；同一份看板上用着 questions.json 的领队照常能答。"""
+        notes_lead, notes_pane = "lead-notes", "w2:p1"
+
+        def stamp(ago):
+            return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - ago))
+
+        notes = self.tmp / "ws" / "notes"
+        coord = notes / ".scratch" / "coord"
+        coord.mkdir(parents=True)
+        (coord / "questions.json").write_text(json.dumps({
+            "version": 1, "updated_at": stamp(600), "lead": {"name": notes_lead, "pane": notes_pane},
+            "questions": [
+                {"id": "Q5", "title": "图书角是否在周末开放", "body": "周末来借书的人多。", "reply": "choice",
+                 "options": [{"key": "A", "label": "开放", "detail": "周末安排一人值班。"},
+                             {"key": "B", "label": "不开放", "detail": "只在工作日开。"}],
+                 "recommended": "A", "reason": "周末借书的人最多。", "asked_at": stamp(900), "status": "open",
+                 "answer": None, "answered_at": None},
+                {"id": "Q6", "title": "旧杂志放哪一层", "body": "", "reply": "text", "options": [],
+                 "recommended": None, "reason": "", "asked_at": stamp(800), "status": "withdrawn",
+                 "answer": None, "answered_at": None},
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+        self._seed_state({
+            # 旧版本从领队的话里猜出来、存进状态文件的一道题，还没清掉。
+            "lead_ask_records": {"w1": {"rec-open": {"ask": {
+                "question": "旧报纸要不要一起回收？", "from_at": stamp(3600), "ask_id": "a1b2c3d4e5f6",
+                "kind": "choice", "options": [{"label": "是", "reply": "是"}, {"label": "不是", "reply": "不是"}],
+                "recommend": "是", "pro": "腾出地方", "con": "要多跑一趟",
+            }, "cleared": None}}},
+            "coord_dirs": {"w2": [str(coord)]},
+        })
+        self._workspace()
+        self._agent("w1:t1", LEAD_PANE, LEAD, "blocked")
+        fake_herdr.add_workspace(self.herdr, "w2", label="notes", cwd=notes)
+        fake_herdr.add_tab(self.herdr, "w2:t1", ws="w2", label=notes_lead)
+        fake_herdr.add_pane(self.herdr, notes_pane, tab="w2:t1", cwd=notes)
+        fake_herdr.add_agent(self.herdr, notes_pane, name=notes_lead, status="idle")
+        board = self._start()
+        self._wait("questions.json 里的 Q5 出了卡", lambda: any(
+            ask.get("ask_id") == "file:Q5"
+            for ask in ((((self._project_of(board, notes_lead) or {}).get("lead") or {}).get("report") or {})
+                        .get("asks") or [])
+        ))
+        self._wait_listed(board, LEAD)
+
+        code, payload = board.post("/api/answer", {"pane": notes_pane, "ask_id": "file:Q5", "option": 0})
+        self.assertEqual(code, 200, payload)
+
+        code, payload = board.post("/api/answer", {"pane": LEAD_PANE, "ask_id": "a1b2c3d4e5f6", "option": 0})
+        self.assertEqual((code, (payload or {}).get("code")), (409, "AnswerConflict"), payload)
+        self.assertEqual(self._held(board, LEAD_PANE), [])
+        lead = (self._lead(board) or {}).get("lead") or {}
+        self.assertEqual(((lead.get("report") or {}).get("asks")) or [], [], "残留的旧猜题记录又出了卡")
+        self.assertNotIn("旧报纸", str(lead.get("question") or ""))
+
+    def test_reply_in_answer_words_is_not_kept_as_an_answer(self):
+        """12. 不再猜题（#285）：对领队发一句「回答「…」：…」写法的话，领队一字不差收到；看板不把它记成哪道题的回答。"""
+        self._workspace()
+        self._agent("w1:t1", LEAD_PANE, LEAD, "idle")
+        board = self._start()
+        self._wait("领队那一行", lambda: self._lead(board))
+        text = "回答「旧报纸要不要一起回收？」：是，下周一起送走"
+
+        code, payload = board.post("/api/reply", {"pane": LEAD_PANE, "text": text})
+
+        self.assertEqual(code, 200, payload)
+        self.assertEqual(fake_herdr.received(self.herdr, LEAD), [text])
+        self.assertNotIn("w1", self._saved_answers(board), "看板从发出去的话里认出了一道题的回答")
+
+    def test_poll_keeps_no_answer_from_the_lead_chat(self):
+        """13. 不再猜题（#285）：领队的对话里有一条照看板回答格式写的消息，看板每轮读对话时不再把它记成哪道题的回答。"""
+        home = self.tmp / "home"
+        session = "sess-shelf-285"
+        transcript = home / ".claude" / "projects" / "-srv-example-demo" / f"{session}.jsonl"
+        transcript.parent.mkdir(parents=True)
+
+        def stamp(ago):
+            return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - ago))
+
+        said = [
+            ("user", 2400, "先把旧书清点完"),
+            ("assistant", 1800, "清点完了，四十本。旧报纸要不要一起回收？"),
+            ("user", 1200, "回答「旧报纸要不要一起回收？」：是，下周一起送走"),
+            ("assistant", 600, "好的，记下了，下周一起送走。"),
+        ]
+        lines = []
+        for role, ago, text in said:
+            record = {"type": role, "timestamp": stamp(ago), "message": {"role": role, "content": text}}
+            if role == "user":
+                record["origin"] = {"kind": "human"}  # Owner 自己打的字（不是任务通知之类的事件）
+            else:
+                record["message"]["content"] = [{"type": "text", "text": text}]
+            lines.append(json.dumps(record, ensure_ascii=False))
+        transcript.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self._workspace()
+        fake_herdr.add_tab(self.herdr, "w1:t1", ws="w1", label=LEAD)
+        fake_herdr.add_pane(self.herdr, LEAD_PANE, tab="w1:t1", cwd=self.project)
+        fake_herdr.add_agent(self.herdr, LEAD_PANE, name=LEAD, status="idle", session=session)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            board = self._start()
+
+        self._wait("看板读到了领队的对话",
+                   lambda: (((self._lead(board) or {}).get("lead") or {}).get("last_exchange")))
+
+        self.assertNotIn("w1", self._saved_answers(board), "看板从领队的对话里认出了一道题的回答")
+
 
 class ResourcesBaseCleanupTest(unittest.TestCase):
     """#166 补充安全网：覆盖多窗格关工人、空闲终端进程信息与已合入目录查 GitHub。"""

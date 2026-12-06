@@ -30,7 +30,7 @@ import unicodedata
 from pathlib import Path
 
 import common.timefmt
-from domain import chat, question_text
+from domain import chat
 
 MAX_ASKS = 8           # newest instructions per agent per call
 MAX_ITEMS = 40         # per project; oldest done tasks drop first
@@ -158,46 +158,19 @@ SUMMARY_SCHEMA = {
 
 REPORT_SYSTEM = f"""你把 lead agent 的对话和新增进展整理成一份给老板的中文简报。
 像员工向老板汇报：字少、信息密，听一遍就知道现在到哪了、要老板做什么。只写现状和待定事项，不写过程。
-完成项和下一步由服务端从 GitHub 事实生成，你不要写 done 或 next。
+完成项和下一步由服务端从 GitHub 事实生成，待定问题由结构化问题文件和终端审批生成，你不要写 done、next 或另列问题。
 
 规则：
 1. headline：进度一句话，说清现在到哪了（≤30 字，一句能懂的话）。没有新进展时写「没有新进展」加在等什么。
-2. waiting_on_owner：lead 在等 Owner 决定或提供某件事、但这件事不在 asks 里时（例如提问的消息已经不在最近 20 条），用一句话写出要 Owner 定的事，例如「定网站上线时间（#7）」；没有就写空串。
-   - headline 里只要写了等 Owner 定或给什么，这件事就必须出现在 asks 或 waiting_on_owner 里。
-   - waiting_on_owner 和 operate 都要写清对象和动作（哪个窗口、哪个工单、哪个文件，做什么）；领队原话里有命令、路径、名字时原样带上。不许用「先前」「上述」「之前」「按之前的方法」这类指代，Owner 只看这一句也要知道做什么。
-   - 上一份简报的 waiting_on_owner 带有 waiting_ref「pw」。已经回答时只在 resolved 里写「pw」；没回答时不要重写，代码会原样保留。
-3. asks：按「是不是这个项目的事、是不是 lead 自己提出来要用户定的」判断，只列 lead 明确在等用户决定或提供的事（通常在某条消息末尾以「要你定」「默认选…」「是否…」等形式提出）：
-   - 不算：lead 转述别的项目或别的 agent 的状态、问题。反例：lead 在汇报中转述「项目 B：PR #N 可以合并，等你点头」→ 转述别的项目，不算本项目的 ask。
-   - 算：这个项目的事，或 lead 自己提出要用户定的事（即使提到别的项目）。正例：lead 提出「默认选 A；18:00 前不回就按 A 继续」或「要把项目 B 的约定草稿转给它，还是我去开票？」→ 属于这个 lead 自己在等用户定，算。
-   - 反例：lead 写「留到下次整理书架时顺带确认」「之后我会再请你定」是 lead 自己将来要做的事，不是问 Owner，不算。
-   - 反例：领队请 Owner 自己动手操作（「请你运行下面这条命令」「请在终端运行这条命令」、登录、点某个按钮），是要 Owner 操作，不是要 Owner 回答，不算 asks，也不写成问 Owner 要不要执行的是非题，写进 operate。
-   - 上一份简报里还没答的事项带有 ask_ref（p1、p2…）。这些事项不要再写进 asks，只用 resolved 列出已经回答的编号；没列出的会由代码原样保留。lead 在新消息里重问这类事项时也不要重写，代码会把它合并到原来那张卡。
-   - question 必须非空。每条包含：
-     * from：提出该事项的那条 lead 消息的编号 n（数字，不可填非 lead 消息编号）。
-     * quote：lead 消息 from 里问 Owner 的那句原文，必须是该消息里的连续子串，一字不改。原文里找不到就不列这道题。
-     * question：一句让 Owner 能直接回答的问题，不写过程细节；是非题保持选项式问法。
-     * default：lead 说的默认选项，没有就空串。
-     * deadline：lead 说的期限，没有就空串。
-     * cost：不回的后果，一句话，没有就空串。
-     * recommend：推荐的选项，一句话。
-     * why：推荐这个选项的理由，一句话。
-     * pro：按建议做的好处，一句话。
-     * con：按建议做的坏处；没有坏处就写不这么做的代价，一句话。
-     * kind：要 Owner 提供内容（数字、名字、日期等）时写「input」，此时 options 留空；让 Owner 从几个选项中选时写「choice」。
-     * options：2–4 个 {{label, reply}}。label 最多 12 字；reply 是发给 lead 的一句话。是非题固定写「是」「不是」，有几个方案就逐项列出。
-     * recommended：推荐选项从 0 开始的下标；没有推荐就不填。
-   若没有在等用户决定的事，asks 填空列表 []。
-   operate：领队请 Owner 自己动手、Owner 未完成的操作，一句话写清做什么，例如「在领队终端执行一行命令，清空示例目录」；没有就写空串。领队之后说已经办完或不用做了，或 Owner 说已经做了，也写空串。
-4. resolved：只填上一份简报里 Owner 在聊天里已经回答的 ask_ref 或 waiting_ref 编号，例如 ["p1", "p3", "pw"]；没有就填空列表 []。
-   withdrawn：lead 之后的消息说某件事不用定了（撤回）的 ask_ref 编号；没有就填空列表 []。
-   编号只能用在 resolved 或 withdrawn 里，不要写进其他字段。时间过去、Owner 说了别的事、lead 发了新消息但没提这件事，都不算已回答，也不算撤回。
-5. 明确禁令（绝不写进简报）：
+2. operate：领队请 Owner 自己动手、Owner 未完成的操作，一句话写清做什么，例如「在领队终端执行一行命令，清空示例目录」；没有就写空串。领队之后说已经办完或不用做了，或 Owner 说已经做了，也写空串。
+   - operate 要写清对象和动作（哪个窗口、哪个工单、哪个文件，做什么）；领队原话里有命令、路径、名字时原样带上。不许用「先前」「上述」「之前」「按之前的方法」这类指代，Owner 只看这一句也要知道做什么。
+3. 明确禁令（绝不写进简报）：
    - 绝不出现：提交哈希、文件路径、命令名（如 npm run check、check.sh）、测试数量、时间戳、agent 或模型名（如 Opus、Sonnet、agy、Codex）、CI 任务名。
    - 绝不写过程词句：如「等待已挂上」「还在跑」「已派」「已开始」「正在进行」。
    - 反例：#12 实现完成，npm run check 通，提交 0a1b2c3d
    - 正例：#12 借书登记页做完，待合并
    - 不写内部编号，只保留 issue/PR 编号。
-6. 只写原文里有的事、不猜；不写过程；全部使用中文。
+4. 只写原文里有的事、不猜；不写过程；全部使用中文。
 
 {STYLE_GUIDELINES}"""
 
@@ -205,44 +178,9 @@ REPORT_SCHEMA = {
     "type": "object",
     "properties": {
         "headline": {"type": "string"},
-        "waiting_on_owner": {"type": "string"},
-        "asks": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "from": {"type": "integer"},
-                    "quote": {"type": "string"},
-                    "question": {"type": "string"},
-                    "default": {"type": "string"},
-                    "deadline": {"type": "string"},
-                    "cost": {"type": "string"},
-                    "recommend": {"type": "string"},
-                    "why": {"type": "string"},
-                    "pro": {"type": "string"},
-                    "con": {"type": "string"},
-                    "kind": {"enum": ["choice", "input"]},
-                    "options": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "label": {"type": "string"},
-                                "reply": {"type": "string"},
-                            },
-                            "required": ["label", "reply"],
-                        },
-                    },
-                    "recommended": {"type": ["integer", "null"]},
-                },
-                "required": ["from", "question"],
-            },
-        },
         "operate": {"type": "string"},
-        "resolved": {"type": "array", "items": {"type": "string"}},
-        "withdrawn": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["headline", "waiting_on_owner", "asks", "resolved", "withdrawn"],
+    "required": ["headline"],
 }
 
 
@@ -1737,64 +1675,6 @@ def _strip_internal_refs(text):
     return _INTERNAL_REF_RE.sub(replace, value).strip()
 
 
-def _clean_ask_text(ask, key):
-    return format_cjk_spacing(_strip_internal_refs((ask or {}).get(key)))
-
-
-_YES_NO_OPTIONS = [
-    {"label": "是", "reply": "是"},
-    {"label": "不是", "reply": "不是"},
-]
-
-
-def _normalize_ask_card(ask):
-    """Return the answer kind, clickable choices, and optional recommendation."""
-    kind = ask.get("kind") if isinstance(ask, dict) else None
-    if kind not in ("choice", "input"):
-        kind = "choice"
-    if kind == "input":
-        return kind, [], None
-
-    raw_options = ask.get("options") if isinstance(ask, dict) else None
-    options = []
-    valid_options = False
-    if isinstance(raw_options, list) and 2 <= len(raw_options) <= 4:
-        for option in raw_options:
-            if not isinstance(option, dict):
-                options = []
-                break
-            label = format_cjk_spacing(_strip_internal_refs(option.get("label"))).strip()
-            reply = format_cjk_spacing(_strip_internal_refs(option.get("reply"))).strip()
-            if not label or not reply or len(label) > 12:
-                options = []
-                break
-            options.append({"label": label, "reply": reply})
-        valid_options = len(options) == len(raw_options)
-    if not 2 <= len(options) <= 4:
-        options = [dict(option) for option in _YES_NO_OPTIONS]
-
-    recommended = ask.get("recommended") if isinstance(ask, dict) else None
-    if (not valid_options or isinstance(recommended, bool) or not isinstance(recommended, int)
-            or not 0 <= recommended < len(options)):
-        recommended = None
-    return kind, options, recommended
-
-
-_WAITING_PROCESS_PREFIX = re.compile(
-    r"^\s*(?:(?:lead|模型)\s*)?(?:目前|当前)?\s*(?:(?:仍|还|正在|在|继续)\s*)*"
-    r"(?:等待|等|需要|要|请)(?:你|Owner)\s*(?:来|去)?\s*(?:先|继续)?\s*[：:，,\-]?\s*",
-    re.IGNORECASE,
-)
-
-
-def _clean_waiting_on_owner(value):
-    text = _strip_internal_refs(value)
-    if not text:
-        return ""
-    text = _WAITING_PROCESS_PREFIX.sub("", text, count=1)
-    return _clean_done_item(text, max_len=80)
-
-
 # #692: 「按之前说的步骤处理」 names neither the thing nor the steps. A line that points back at earlier words and
 # carries nothing concrete (a command, a path, a name in Latin letters or digits, a quoted name) falls back to the lead's
 # own sentence.
@@ -1837,29 +1717,6 @@ def _concrete_or_lead_words(text, chat, max_len):
     return _lead_request_sentence(chat, max_len) or text
 
 
-def _resolved_waiting(raw):
-    if not isinstance(raw, list):
-        return False
-    return any(not isinstance(item, bool) and str(item or "").strip().lower() == "pw" for item in raw)
-
-
-def _resolved_ask_indexes(raw, count):
-    indexes = set()
-    if not isinstance(raw, list):
-        return indexes
-    for item in raw:
-        if isinstance(item, bool):
-            continue
-        text = str(item or "").strip().lower()
-        if text.startswith("p"):
-            text = text[1:]
-        if text.isdigit():
-            index = int(text)
-            if 1 <= index <= count:
-                indexes.add(index)
-    return indexes
-
-
 # #681: the lead asking the Owner to do something himself (「请你运行下面这条命令。」) is a thing to do, not a question.
 # Read from the lead's own sentence (the ask's quote). 「你同意我执行这一行吗」 asks a decision: a 我 before the verb
 # keeps it an ask.
@@ -1882,65 +1739,6 @@ def operate_text(ask):
     question = str((ask or {}).get("question") or "").strip()
     text = _OPERATE_QUESTION_TAIL.sub("", _OPERATE_QUESTION_HEAD.sub("", question)).strip()
     return text or str((ask or {}).get("quote") or "").strip()
-
-
-def _carried_asks(previous, resolved, withdrawn=()):
-    """Keep every unresolved ask from the previous report until the brief clears it.
-
-    Time passing does not drop an ask. Returns (asks, cleared): cleared lists the
-    dropped asks with the reason, "chat_answered" or "lead_withdrawn".
-    """
-    raw_asks = previous.get("asks") if isinstance(previous, dict) else None
-    if not isinstance(raw_asks, list):
-        return [], []
-    answered_indexes = _resolved_ask_indexes(resolved, len(raw_asks))
-    withdrawn_indexes = _resolved_ask_indexes(withdrawn, len(raw_asks))
-    asks = []
-    cleared = []
-    seen = set()
-    for index, raw_ask in enumerate(raw_asks, 1):
-        if not isinstance(raw_ask, dict) or raw_ask.get("answered"):
-            continue
-        question = _clean_ask_text(raw_ask, "question")
-        if not question:
-            continue
-        from_at = str(raw_ask.get("from_at") or "").strip()
-        if index in answered_indexes or index in withdrawn_indexes:
-            reason = "chat_answered" if index in answered_indexes else "lead_withdrawn"
-            cleared.append({"question": question, "from_at": from_at, "reason": reason})
-            continue
-        if asks_owner_to_operate(raw_ask):
-            # A brief from before #681 kept a request to act as an ask; it is no question to carry.
-            cleared.append({"question": question, "from_at": from_at, "reason": "operate_request"})
-            continue
-        if from_at and from_at in seen:
-            continue
-        if from_at:
-            seen.add(from_at)
-        ask = {
-            key: value
-            for key, value in raw_ask.items()
-            if key not in ("answered", "ask_ref", "carried")
-        }
-        ask["question"] = question
-        for key in ("recommend", "why", "pro", "con", "default", "deadline", "cost"):
-            ask[key] = _clean_ask_text(raw_ask, key)
-        ask["from_at"] = from_at
-        ask["carried"] = True
-        asks.append(ask)
-    return asks, cleared
-
-
-def _supplement_carried_ask(carried, new_ask):
-    for key in ("recommend", "why", "pro", "con", "default", "deadline", "cost", "kind", "options", "recommended"):
-        if not str(carried.get(key) or "").strip() and str(new_ask.get(key) or "").strip():
-            carried[key] = new_ask[key]
-
-
-def _carried_waiting_on_owner(previous, resolved):
-    if not isinstance(previous, dict) or previous.get("waiting_answered") or _resolved_waiting(resolved):
-        return ""
-    return _clean_waiting_on_owner(previous.get("waiting_on_owner"))
 
 
 def _brief_line(item, number, added=False, now=None):
@@ -1995,14 +1793,12 @@ def brief_lead(chat, previous, now, project=None, model=None, fallback_model=Non
         full_rebuild = True
 
     if full_rebuild:
-        chat_slice = all_chat[-BRIEF_FULL_CHAT_LIMIT:]
+        delta_items = all_chat[-BRIEF_FULL_CHAT_LIMIT:]
         hidden = 0
-        delta_items = chat_slice
     else:
         delta_items = _new_since(all_chat, previous.get("covered_at"))
         hidden = max(0, len(delta_items) - BRIEF_DELTA_LIMIT)
         delta_items = delta_items[-BRIEF_DELTA_LIMIT:]
-        chat_slice = delta_items
 
     lines = []
     if project:
@@ -2017,20 +1813,11 @@ def brief_lead(chat, previous, now, project=None, model=None, fallback_model=Non
 
     if previous is not None:
         prompt_previous = {}
-        for key in ("headline", "asks", "waiting_on_owner"):
-            if key in previous:
-                prompt_previous[key] = previous[key]
-        if isinstance(prompt_previous.get("asks"), list):
-            prompt_previous["asks"] = [
-                {**ask, "ask_ref": f"p{i}"} if isinstance(ask, dict) else ask
-                for i, ask in enumerate(prompt_previous["asks"], 1)
-            ]
-        previous_waiting = _clean_waiting_on_owner(previous.get("waiting_on_owner"))
-        if previous_waiting:
-            prompt_previous["waiting_on_owner"] = previous_waiting
-            prompt_previous["waiting_ref"] = "pw"
-        prev_str = json.dumps(prompt_previous, ensure_ascii=False)
-        lines.append(f"上一份简报：\n{prev_str}\n")
+        if "headline" in previous:
+            prompt_previous["headline"] = previous["headline"]
+        if prompt_previous:
+            prev_str = json.dumps(prompt_previous, ensure_ascii=False)
+            lines.append(f"上一份简报：\n{prev_str}\n")
 
     heading = "差量（全量重建）：" if full_rebuild else "差量（以下均为新增）："
     lines.append(heading)
@@ -2065,82 +1852,9 @@ def brief_lead(chat, previous, now, project=None, model=None, fallback_model=Non
     if not headline:
         headline = format_cjk_spacing(raw_headline.strip())[:30]
 
-    waiting_on_owner = _concrete_or_lead_words(_clean_waiting_on_owner(out.get("waiting_on_owner")), all_chat, 80)
-    if not waiting_on_owner:
-        waiting_on_owner = _concrete_or_lead_words(
-            _carried_waiting_on_owner(previous, out.get("resolved")), all_chat, 80,
-        )
-
-    asks, cleared = _carried_asks(previous, out.get("resolved"), out.get("withdrawn"))
     raw_operate = out.get("operate")
     operate = _strip_internal_refs(raw_operate).strip() if isinstance(raw_operate, str) else ""
     operate = _concrete_or_lead_words(operate, all_chat, 120)
-    asks_by_from = {
-        str(ask.get("from_at")): ask
-        for ask in asks
-        if str(ask.get("from_at") or "").strip()
-    }
-    raw_asks = out.get("asks")
-    new_asked_from = set()
-    if isinstance(raw_asks, list):
-        for ask in raw_asks:
-            if not isinstance(ask, dict):
-                continue
-            question = _clean_ask_text(ask, "question")
-            if not question:
-                continue
-            from_idx = ask.get("from")
-            if isinstance(from_idx, str) and from_idx.isdigit():
-                from_idx = int(from_idx)
-            elif not isinstance(from_idx, int) or isinstance(from_idx, bool):
-                from_idx = None
-
-            if from_idx is not None and 1 <= from_idx <= len(chat_slice):
-                target = chat_slice[from_idx - 1]
-                # The quote is the lead's own sentence asking the Owner; without it in
-                # that message the ask is not what the lead said, so it is dropped.
-                quote = str(ask.get("quote") or "").strip()
-                if _is_lead_message(target) and quote and quote in str(target.get("text") or ""):
-                    from_at = str(target.get("at") or "")
-                    normalized = {
-                        "question": question,
-                        "quote": quote,
-                        "recommend": _clean_ask_text(ask, "recommend"),
-                        "why": _clean_ask_text(ask, "why"),
-                        "pro": _clean_ask_text(ask, "pro"),
-                        "con": _clean_ask_text(ask, "con"),
-                        "default": _clean_ask_text(ask, "default"),
-                        "deadline": _clean_ask_text(ask, "deadline"),
-                        "cost": _clean_ask_text(ask, "cost"),
-                        "kind": ask.get("kind"),
-                        "options": ask.get("options"),
-                        "recommended": ask.get("recommended"),
-                        "from_at": from_at,
-                    }
-                    if asks_owner_to_operate(normalized):
-                        # #681: a request to act is a thing to do, never a 是／不是 card.
-                        operate = operate or operate_text(normalized)
-                        continue
-                    # A question the lead repeats in a newer message is the same card.
-                    carried = asks_by_from.get(from_at) if from_at else None
-                    if carried is None:
-                        carried = next(
-                            (
-                                item for item in asks
-                                if item.get("carried")
-                                and question_text.similar_questions(item.get("question"), question)
-                            ),
-                            None,
-                        )
-                    if carried is not None:
-                        _supplement_carried_ask(carried, normalized)
-                    elif not from_at or from_at not in new_asked_from:
-                        asks.append(normalized)
-                        if from_at:
-                            new_asked_from.add(from_at)
-
-    for ask in asks:
-        ask["kind"], ask["options"], ask["recommended"] = _normalize_ask_card(ask)
 
     raw_done = out.get("done")
     done = []
@@ -2175,9 +1889,9 @@ def brief_lead(chat, previous, now, project=None, model=None, fallback_model=Non
 
     report = {
         "headline": headline,
-        "waiting_on_owner": waiting_on_owner,
-        "asks": asks,
-        "cleared": cleared,
+        "waiting_on_owner": "",
+        "asks": [],
+        "cleared": [],
         "operate": operate,
         "done": done,
         "next": next_steps,

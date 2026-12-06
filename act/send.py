@@ -9,10 +9,8 @@ from datetime import datetime, timezone
 from act import answer_remote, outbox, sendlog, verify
 from act.errors import AnswerConflict, AnswerStale, HeldGone, SendRefused
 from common.remote_ids import REMOTE_PANE_ID
-from common.timefmt import _parse_ts
 from domain.ask_cards import file_answer_cards, resolve_lead_dialog
-from domain.asks import ask_id, request_recommendation
-from domain import question_text
+from domain.asks import request_recommendation
 from domain.remote import outbox_project, send_refusal
 import infer
 from orc.base import terminal
@@ -72,7 +70,7 @@ def press_escape(pane):
 
 class SendActions:
     def reply(self, body):
-        """Send a normal Owner message and keep an explicit ``回答「Q」`` as an answer.
+        """Send a normal Owner message.
 
         Only a pane that the current snapshot lists as an agent gets text (#459): the lead, or a worker the page shows.
         A remote agent gets it while its machine is online and lists it (#2617): typed here too, in the request thread,
@@ -96,7 +94,7 @@ class SendActions:
         if refused:
             raise SendRefused(refused)
         try:
-            item = outbox.send_now(
+            outbox.send_now(
                 {
                     "id": body.get("item_id") if isinstance(body.get("item_id"), str) and body.get("item_id") else None,
                     "project": project, "pane": pane, "kind": "chat",
@@ -107,28 +105,6 @@ class SendActions:
             )
         except TerminalError as e:  # the web layer answers 400 for a ValueError; same status and words for the page
             raise ValueError(str(e)) from e
-        if (item or {}).get("status") != "delivered":
-            return
-        explicit = question_text._OWNER_ANSWER.match(str(text or ""))
-        if not explicit:
-            return
-        with self.lock:
-            project = next(
-                (
-                    item for item in (self.board or {}).get("projects", [])
-                    if (item.get("lead") or {}).get("pane") == pane
-                ),
-                None,
-            )
-            if not project:
-                return
-            if self.tracker.record_answered(
-                project["id"],
-                explicit.group("question"),
-                explicit.group("answer"),
-                datetime.now(timezone.utc).isoformat(),
-            ):
-                store.state.save_tracker(self.tracker)
 
 
     def _held_state(self):
@@ -245,28 +221,11 @@ class SendActions:
                 records = self.tracker.lead_answered.get(ws)
                 if isinstance(records, list):
                     records[:] = [r for r in records if not (isinstance(r, dict) and r.get("ask_id") == entry["ask_id"])]
-            for entry in answers:
-                self._reopen_answered_card(ws, entry["ask_id"])
             for table in (self.tracker.lead_answers, self.tracker.lead_answered):
                 if not table.get(ws):
                     table.pop(ws, None)  # nothing left for this project: as if it had never been answered
             store.state.save_tracker(self.tracker)
             self._rebuild_board()
-
-
-    def _reopen_answered_card(self, ws, answer_id):
-        """Write the card of a question back that the board cleared as answered (the same way an undone dismissal
-        writes it back), and take its "answered" line out of the recently-cleared log. Call with the lock held."""
-        for record in (self.tracker.lead_ask_records.get(ws) or {}).values():
-            cleared = record.get("cleared") or {}
-            if cleared.get("reason") == "answered" and ask_id(record["ask"]) == answer_id:
-                record["cleared"] = None
-                log = self.tracker.lead_ask_cleared.get(ws) or []
-                question = str(record["ask"].get("question") or "")
-                for at in range(len(log) - 1, -1, -1):
-                    if log[at].get("reason") == "answered" and log[at].get("question") == question:
-                        del log[at]
-                        break
 
 
     def _answer_item(self, ws, pane, text, answers, body, ask_at):
@@ -453,14 +412,9 @@ class SendActions:
 
 
     def _answerable_with_file(self, ws, pane, answer_id):
-        """#681: while this lead's questions.json is in use, only its questions (`file:<id>`) take an answer.
-
-        A card guessed from the lead's words never reaches the lead then, even if a page still shows one.
-        """
+        """Only usable questions.json questions (`file:<id>`) may be answered (#285)."""
         found = ((self.facts or {}).get("lead_questions") or {}).get(ws)
-        if file_answer_cards(found, pane) is None:
-            return True
-        return str(answer_id).startswith("file:")
+        return file_answer_cards(found, pane) is not None and str(answer_id).startswith("file:")
 
 
     def _answer_reply(self, ask, body):
@@ -565,69 +519,8 @@ class SendActions:
 
 
     def _answer_is_stale(self, pane, ws, answer_id):
-        """Whether this ask was superseded by a newer lead message or any Owner message."""
-        # A file card stays until the file marks it answered. Its id is not in the transcript,
-        # and its asked_at is older than the Owner's last message, so the transcript rules do not apply.
-        if str(answer_id).startswith("file:"):
-            return False
-        fresh = self._fresh_lead_state(pane)
-        if fresh and fresh["fixed"] and not any(
-            ask_id(item) == answer_id
-            for item in fresh["asks"]
-            if isinstance(item, dict)
-        ):
-            return True
-        project = next(
-            (
-                item for item in (self.board or {}).get("projects", [])
-                if (item.get("lead") or {}).get("pane") == pane
-            ),
-            None,
-        )
-        report = ((project or {}).get("lead") or {}).get("report") or {}
-        stored_report = (self.tracker.lead_reports.get(ws) or {}).get("report") or {}
-        candidates = [
-            *(fresh or {}).get("asks", []),
-            *(report.get("asks") or []),
-            *(stored_report.get("asks") or []),
-        ]
-        ask = next(
-            (
-                item for item in candidates
-                if isinstance(item, dict) and ask_id(item) == answer_id
-            ),
-            None,
-        )
-        if ask and ask.get("q"):
-            same_round = [
-                item for item in candidates
-                if isinstance(item, dict)
-                and str(item.get("from_at") or "") == str(ask.get("from_at") or "")
-            ]
-            answered = self.tracker.lead_answers.get(ws) or {}
-            if same_round and not answered.get(answer_id):
-                return False
-        owner_times = [_parse_ts((fresh or {}).get("latest_owner_at"))]
-        owner_times.append(
-            _parse_ts(
-                (((self.facts or {}).get("leads") or {}).get(ws) or {}).get("last_you_at")
-            )
-        )
-        owner_times.extend(
-            _parse_ts(record.get("at"))
-            for record in (self.tracker.lead_answers.get(ws) or {}).values()
-            if isinstance(record, dict)
-        )
-        latest_owner = max((ts for ts in owner_times if ts is not None), default=None)
-        if not (fresh and fresh["fixed"]):
-            # A free-form lead message keeps its brief cards; only an Owner message the brief
-            # has not covered yet makes an answer stale (the same rule the board hides by).
-            covered = _parse_ts(stored_report.get("covered_at"))
-            return covered is not None and latest_owner is not None and latest_owner > covered
-        ask_from = _parse_ts((ask or {}).get("from_at"))
-        if ask_from is None:
-            return False
-        return latest_owner is not None and ask_from <= latest_owner
+        """Only file cards (`file:<id>`) stay valid until the file marks them answered."""
+        return not str(answer_id).startswith("file:")
 
 
     def answer_dialog(self, body):

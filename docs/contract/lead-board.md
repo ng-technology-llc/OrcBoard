@@ -36,7 +36,7 @@
 
 | 字段 | 类型 | 必填 | 取值 | 缺失或不认识时 | 读取位置 |
 |---|---|---|---|---|---|
-| `version` | 整数 | 是 | `1` | 整个文件读不懂，退回从回复认题，项目上写明原因 | `lead_questions.py:134` |
+| `version` | 整数 | 是 | `1` | 整个文件读不懂，不出提问卡，项目上写明原因 | `lead_questions.py:134` |
 | `updated_at` | 字符串 | 否（warn） | 带时区的 ISO 8601 | 显示为空 | `lead_questions.py:156` |
 | `lead.pane` | 字符串 | 否（warn） | 写文件的领队所在窗格 | 不等于现任领队的窗格（含缺失）时，不用这份文件出卡 | `lead_questions.py:155` |
 | `lead.name` | 字符串 | 否 | 只用来显示 | 忽略 | `lead_questions.py:155` |

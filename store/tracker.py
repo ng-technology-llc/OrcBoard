@@ -3,7 +3,6 @@
 import time
 from datetime import datetime, timezone
 
-from domain import lead_asks, question_text
 from common.timefmt import _parse_ts
 from domain.asks import LEAD_ANSWER_SECONDS, _answered_recent
 
@@ -343,7 +342,7 @@ class Tracker:
         }
         if ask_id:
             record["ask_id"] = str(ask_id)
-        if not record["question"] or not record["answer"] or lead_asks.is_clarification_answer(record["answer"]):
+        if not record["question"] or not record["answer"]:
             return False
         records = self.lead_answered.setdefault(ws, [])
         for prior in records:
@@ -351,7 +350,10 @@ class Tracker:
                 isinstance(prior, dict)
                 and str(prior.get("answer") or "").strip() == record["answer"]
                 and abs((_parse_ts(prior.get("at")) or 0) - (_parse_ts(at) or 0)) <= 60
-                and question_text.similar_questions(record["question"], prior.get("question"))
+                and (
+                    (bool(record.get("ask_id")) and str(prior.get("ask_id") or "") == record["ask_id"])
+                    or str(prior.get("question") or "").strip() == record["question"]
+                )
             ):
                 return False
         records.append(record)

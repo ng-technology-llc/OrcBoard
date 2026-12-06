@@ -303,13 +303,16 @@
               "type": "string"
             },
             "waiting_on_owner": {
-              "type": "string"
+              "type": "string",
+              "description": "兼容保留字段；服务端不再从自由对话或简报猜题，固定输出空串"
             },
             "waiting_answered": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "兼容保留字段；服务端固定输出 false"
             },
             "asks": {
               "type": "array",
+              "description": "待你回答的题（仅来自 questions.json；不再从自由对话或简报猜题）",
               "items": {
                 "type": "object",
                 "properties": {
@@ -484,7 +487,7 @@
                   },
                   "title": {
                     "type": "string",
-                    "description": "这道题的标题（lead_questions.py、domain/lead_asks.py）"
+                    "description": "这道题的标题（lead_questions.py）"
                   },
                   "q": {
                     "type": "string",
@@ -492,7 +495,7 @@
                   },
                   "recommend_reason": {
                     "type": "string",
-                    "description": "推荐这一项的理由（domain/lead_asks.py、domain/asks.py）"
+                    "description": "推荐这一项的理由（lead_questions.py）"
                   },
                   "fingerprint": {
                     "type": "string",
@@ -500,19 +503,19 @@
                   },
                   "explanation": {
                     "type": "string",
-                    "description": "题目的补充说明（domain/lead_asks.py）"
+                    "description": "兼容保留字段（历史题目补充说明，不再由自由对话产生）"
                   },
                   "original_text": {
                     "type": "string",
-                    "description": "自动整理时附上的 lead 原话（domain/asks.py）"
+                    "description": "兼容保留字段（历史自由对话原话，不再产生）"
                   },
                   "first_asked_at": {
                     "type": "string",
-                    "description": "这道题第一次被问的时刻（domain/asks.py、domain/lead_asks.py）"
+                    "description": "这道题第一次被问的时刻（lead_questions.py）"
                   },
                   "fallback": {
                     "type": "string",
-                    "description": "自动整理这道题的方式说明（domain/asks.py）"
+                    "description": "兼容保留字段（历史兜底说明，不再产生）"
                   }
                 },
                 "required": [

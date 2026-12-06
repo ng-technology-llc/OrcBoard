@@ -24,7 +24,7 @@ import perf
 import store.state
 import domain.chat
 import common.beats as beats
-from domain import lead_asks, owner_answers
+from domain import owner_answers
 import watcher
 
 LOG = logging.getLogger("server")
@@ -188,14 +188,10 @@ class PollLoop(threading.Thread):
         lead_updates = []
         lead_paths = {}
         inf = self.inferrer
-        if not hasattr(self, "_lead_chat_state"):
-            self._lead_chat_state = {}
         if inf:
-            current_wids = set()
             for a in snap.get("agents", []):
                 if is_lead_name(a.get("name")):
                     wid = a["workspace_id"]
-                    current_wids.add(wid)
                     pane_id = a["pane_id"]
                     path = inf.locator.find(a)
                     chat = inf.reader.chat(path, a["agent"], n=None) if path else []
@@ -203,23 +199,7 @@ class PollLoop(threading.Thread):
 
                     path_str = str(path) if path else None
                     lead_paths[pane_id] = path_str
-                    offset = 0
-                    if path and hasattr(inf.reader, "_files"):
-                        offset = inf.reader._files.get(str(path), {}).get("offset", 0)
-                    msg_count = len(chat)
-                    last_at = chat[-1].get("at") if chat else None
-                    last_who = chat[-1].get("who") if chat else None
-                    curr_state = (pane_id, path_str, offset, msg_count, last_at, last_who)
-
-                    prev_state = self._lead_chat_state.get(wid)
-                    conv_changed = (curr_state != prev_state)
-
-                    answers = []
-                    if conv_changed:
-                        answers = owner_answers.answered_questions(chat, now)
-                        self._lead_chat_state[wid] = curr_state
-
-                    lead_updates.append((wid, pane_id, fp, answers))
+                    lead_updates.append((wid, pane_id, fp))
 
                     you_ats = [item["at"] for item in chat if item.get("who") == "you" and item.get("at")]
                     last_you_at = you_ats[-1] if you_ats else None
@@ -237,28 +217,18 @@ class PollLoop(threading.Thread):
                             self._last_you_at[wid] = last_you_at
                     else:
                         self._last_you_at.pop(wid, None)
-            for w in list(self._lead_chat_state):
-                if w not in current_wids:
-                    self._lead_chat_state.pop(w, None)
 
         if lead_updates:
             with self.lock:
                 beats.step("poll", "leads")
                 held = jobs.timing._clock()
-                for wid, pane_id, fp, answers in lead_updates:
+                for wid, pane_id, fp in lead_updates:
                     entry = self.tracker.lead_reports.get(wid)
                     if isinstance(entry, dict) and entry.get("pane") == pane_id:
                         if domain.chat.fingerprints_match(entry.get("fp"), fp):
                             entry.pop("queued_at", None)
                         elif not entry.get("queued_at"):
                             entry["queued_at"] = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
-                    for record in answers:
-                        self.tracker.record_answered(
-                            wid,
-                            record.get("question"),
-                            record.get("answer"),
-                            record.get("at"),
-                        )
                 dur = jobs.timing._clock() - held
                 stats["lock_held"] += dur
                 stats["lock_stages"]["leads"] += dur
@@ -529,45 +499,6 @@ class PollLoop(threading.Thread):
         this, so no rebuild drops the machines. Takes only the Machines lock, never Poller.lock."""
         machines = getattr(self, "machines", None)
         return machines.snapshot() if machines is not None else None
-
-
-    def _fresh_lead_state(self, pane):
-        """Read the lead transcript once and return its latest lead/owner messages."""
-        inf = self.inferrer
-        if inf is None:
-            return None
-        agent = next(
-            (
-                item for item in (self.snap or {}).get("agents", [])
-                if item.get("pane_id") == pane
-            ),
-            None,
-        )
-        if agent is None:
-            return None
-        path = inf.locator.find(agent)
-        if path is None:
-            return None
-        chat = inf.reader.chat(path, agent.get("agent"), n=None)
-        latest_lead = domain.chat.latest_lead(chat)
-        latest_owner = next(
-            (
-                item.get("at")
-                for item in reversed(chat)
-                if isinstance(item, dict) and item.get("who") == "you"
-            ),
-            None,
-        )
-        state = (
-            lead_asks.lead_ask_state(latest_lead.get("text"), latest_lead.get("at"))
-            if latest_lead else {"fixed": False, "asks": []}
-        )
-        return {
-            "latest_lead": latest_lead,
-            "latest_owner_at": latest_owner,
-            "fixed": state["fixed"],
-            "asks": state["asks"],
-        }
 
 
     def project_slug(self, ws):

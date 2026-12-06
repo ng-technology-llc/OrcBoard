@@ -156,12 +156,6 @@ BROAD_MODULES = {
     "domain/chat.py": [
         "transcripts", "lead_reply_format",
     ],
-    "domain/question_text.py": [
-        "transcripts", "lead_reply_format",
-    ],
-    "domain/lead_asks.py": [
-        "transcripts", "lead_reply_format",
-    ],
     "domain/owner_answers.py": [
         "transcripts", "lead_reply_format",
     ],
