@@ -1105,5 +1105,128 @@ class RepositoryIsCleanTest(unittest.TestCase):
         self.assert_branch_is_clean("origin/dev")
 
 
+
+# ═══ #286：引用名送扫 ═══════════════════════════════════════
+
+# 别的仓库的名字和组织：编的，运行时才和井号、数字拼成整串（本文件自己被 CI 扫时不命中）。
+OTHER_REPO = "".join(("brindle", "wick"))
+OTHER_ORG = "".join(("oskerry", "-labs"))
+REF_HIT = re.compile(r"^project \S+ 1$", re.MULTILINE)
+
+
+def other_ref(number, org=False):
+    """别的仓库的单号写法：「名字#数字」，org=True 时是「组织/名字#数字」。"""
+    name = f"{OTHER_ORG}/{OTHER_REPO}" if org else OTHER_REPO
+    return "#".join((name, str(number)))
+
+
+class RefNameTest(SweepTestCase):
+    """要做的事「修死角 2」、验收第 2 条：合并请求和推送的事件里 REF 不空时，这次的引用名剥掉 refs/heads/ 这类
+    前缀以后送扫（分离头检出时也一样）；定时运行扫全部分支和标签时，带井号的分支名、标签名也报。"""
+
+    def assertRefReported(self, res, why):
+        output = output_of(res)
+        self.assertEqual(res.returncode, 1, f"{why}：引用名是别的仓库的单号写法，应退出 1\n{output}")
+        self.assertRegex(output, REF_HIT, f"{why}：输出里没有 project 的命中行\n{output}")
+        self.assertNoValue(res, [OTHER_REPO, OTHER_ORG])
+
+    def pull_world(self, name):
+        world = self.world(name)
+        base = world.advance("dev", world.main, {"src/feature.py": FEATURE}, "add feature flag")
+        head = world.advance("issue-99", base, {"docs/guide.md": GUIDE}, "add guide")
+        merge = world.merge_for_pull(7, base, head)
+        world.publish()
+        return world.checkout("checkout", pull=7), merge
+
+    def test_pull_request_ref_is_scanned(self):
+        """合并请求：检出是分离头，两个父提交之间的范围是干净的；REF 是带井号的分支名就报。"""
+        cases = (
+            ("REF 是分支「组织/名字#数字」", f"refs/heads/{other_ref(1, org=True)}", True),
+            ("REF 是分支「名字#数字」", f"refs/heads/{other_ref(1)}", True),
+            ("对照（保持）：REF 是合并请求的引用", "refs/pull/7/merge", False),
+        )
+        for index, (label, ref, hit) in enumerate(cases):
+            with self.subTest(label):
+                work, merge = self.pull_world(f"pull-ref-{index}")
+                res = self.sweep(work, "pull_request", ref, merge)
+                if hit:
+                    self.assertRefReported(res, label)
+                else:
+                    self.assertPasses(res, [OTHER_REPO, OTHER_ORG])
+
+    def test_push_ref_is_scanned_on_a_detached_checkout(self):
+        """推送：分支推上去以后在远端已经删掉了（检出是分离头，origin 上也没有这个分支），REF 照样要送扫。"""
+        cases = (
+            ("REF 是分支「名字#数字」", other_ref(1), True),
+            ("REF 是分支「组织/名字#数字」", other_ref(1, org=True), True),
+            ("对照（保持）：普通分支", "issue-286-tidy", False),
+        )
+        for index, (label, branch, hit) in enumerate(cases):
+            with self.subTest(label):
+                world = self.world(f"push-ref-{index}")
+                tip = world.advance(branch, world.main, {"docs/guide.md": GUIDE}, "add guide")
+                world.publish()
+                work = world.checkout("checkout", branch=branch)
+                self.git(work, "checkout", "-q", "--detach", tip)
+                self.git(work, "branch", "-q", "-D", branch)
+                self.git(world.origin, "update-ref", "-d", f"refs/heads/{branch}")
+                res = self.push(work, branch, ZERO, tip)
+                if hit:
+                    self.assertRefReported(res, label)
+                else:
+                    self.assertPasses(res, [OTHER_REPO, OTHER_ORG])
+
+    def test_schedule_reports_branch_and_tag_names(self):
+        """定时运行扫全部分支和标签：origin 上有带井号的分支或标签，提交都干净，照样报。"""
+        cases = (
+            ("分支「组织/名字#数字」", "branch", other_ref(3, org=True)),
+            ("标签「名字#数字」", "tag", other_ref(4)),
+        )
+        for label, kind, name in cases:
+            with self.subTest(label):
+                world = self.world(f"schedule-ref-{kind}")
+                side = world.advance("side", world.main, {"src/feature.py": FEATURE}, "add feature flag")
+                if kind == "branch":
+                    world.git("branch", name, side)
+                else:
+                    world.git("tag", name, side)
+                tip = world.advance("main", world.main, {"docs/guide.md": GUIDE}, "add guide")
+                world.git("branch", "-q", "-D", "side")
+                world.publish()
+                work = world.checkout("checkout", branch="main")
+                self.assertRefReported(self.unattended(work, "schedule", tip), label)
+
+    def test_ref_goes_to_the_single_commits_call(self):
+        """替身扫描程序看调用：REF 用 `--ref <REF>` 交给唯一一次 commits；不混进范围，也不交给 tree；
+        仍然只调 commits、tree 两次。"""
+        world = self.world("stub-ref", scanner="stub")
+        base = world.advance("dev", world.main, {"src/feature.py": FEATURE}, "add feature flag")
+        head = world.advance("issue-99", base, {"docs/guide.md": GUIDE}, "add guide")
+        merge = world.merge_for_pull(7, base, head)
+        world.publish()
+        pull = world.checkout("pull", pull=7)
+        dev = world.checkout("dev", branch="dev")
+        ref = f"refs/heads/{other_ref(1, org=True)}"
+        runs = (
+            ("合并请求", lambda: self.sweep(pull, "pull_request", ref, merge), ref, [f"{base}..{head}"]),
+            ("推 dev", lambda: self.push(dev, "dev", world.main, base), "refs/heads/dev",
+             [f"refs/remotes/origin/main..{base}"]),
+        )
+        for label, sweep, expected_ref, expected_revs in runs:
+            with self.subTest(label):
+                world.plan({"commits": {"code": 0}, "tree": {"code": 0}})
+                self.assertPasses(sweep())
+                calls = world.calls()
+                self.assertEqual(sorted(call[0] for call in calls), ["commits", "tree"], f"只调 commits、tree 各一次：{calls}")
+                commits = next(call for call in calls if call[0] == "commits")
+                tree = next(call for call in calls if call[0] == "tree")
+                flags = [commits[i + 1] for i, part in enumerate(commits[:-1]) if part == "--ref"]
+                self.assertEqual(flags, [expected_ref], f"commits 没有用 --ref 带上 REF：{commits}")
+                rest = [part for i, part in enumerate(commits) if part != "--ref" and (i == 0 or commits[i - 1] != "--ref")]
+                self.assertEqual([part for part in rest if not part.startswith("-")], ["commits", *expected_revs],
+                                 f"范围变了，或者 REF 混进了范围：{commits}")
+                self.assertNotIn("--ref", tree, f"tree 不该带 --ref：{tree}")
+
+
 if __name__ == "__main__":
     unittest.main()
