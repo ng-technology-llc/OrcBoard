@@ -329,6 +329,59 @@ class BoardTerminalTest(unittest.TestCase):
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection(("127.0.0.1", board.port), timeout=clock.COMMAND_TIMEOUT).close()
 
+    def test_lead_health_carries_the_monitor_block_next_to_the_old_fields(self):
+        """10. 领队监控（#250）：/api/board 上领队的 lead.health 多一块 monitor（level、reasons、dispatch_paused、
+        merge_paused、inspect_status、checked_at），原有各块照旧在；monitor 合 board/lead.json 的约定（不许多字段）。
+        协调目录里一条拆单超出计划一半以上（琥珀）、派单已停但合入没停。这份看板不起巡检线程，monitor 由每轮采集给出。"""
+        coord = self.project / ".scratch" / "coord"
+        coord.mkdir(parents=True)
+        rows = [
+            {"id": "R1", "said": "tidy the meeting room ledger", "said_at": "2025-06-15T08:00:00+00:00",
+             "state": "doing", "title": "活动室台账", "now": "dispatching", "next": "review",
+             "issues": [11, 12, 13, 14], "planned_count": 2},
+            {"id": "R2", "said": "log the folding chairs", "said_at": "2025-06-15T08:30:00+00:00",
+             "state": "doing", "title": "借还登记", "now": "dispatching", "next": "review",
+             "issues": [21, 22], "planned_count": 3},
+        ]
+        (coord / "requests.json").write_text(json.dumps({
+            "version": 1, "lead": {"name": LEAD, "pane": LEAD_PANE, "updated_at": "2025-06-15T10:00:00+00:00"},
+            "updated_at": "2025-06-15T10:00:00+00:00", "requests": rows,
+        }, ensure_ascii=False), encoding="utf-8")
+        (coord / "dispatch-paused.json").write_text(json.dumps({
+            "paused": True, "pause_merge": False, "reason": "评审积压先消化", "paused_at": "2025-06-15T10:05:00Z",
+        }, ensure_ascii=False), encoding="utf-8")
+        fake_github.install_fake_gh(fake_github.new_world(self.tmp / "gh" / "state.json"))
+        self._workspace()
+        self._agent("w1:t1", LEAD_PANE, LEAD, "idle")
+        board = self._start(watch=True)
+
+        deadline = time.monotonic() + 60 * clock.SCALE
+        project = None
+        while time.monotonic() < deadline:
+            project = self._lead(board)
+            if isinstance(((project or {}).get("lead") or {}).get("health", {}).get("monitor"), dict):
+                break
+            time.sleep(clock.POLL)
+        health = ((project or {}).get("lead") or {}).get("health") or {}
+        monitor = health.get("monitor")
+        self.assertIsInstance(monitor, dict, f"/api/board 上领队的健康块里没有 monitor：{sorted(health)}")
+        self.assertEqual(monitor.get("level"), "amber", monitor)
+        self.assertEqual([r.get("key") for r in monitor.get("reasons") or []], ["issue_expansion"], monitor)
+        self.assertIs(monitor.get("dispatch_paused"), True)
+        self.assertIs(monitor.get("merge_paused"), False)
+        self.assertEqual(monitor.get("inspect_status"), "idle")
+        self.assertRegex(monitor.get("checked_at") or "", r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        for key in ("seat", "handoff", "relays", "relay_stops", "watchdog", "questions", "requests", "context_used",
+                    "problems", "notice"):
+            self.assertIn(key, health, f"加了 monitor 以后健康块少了 {key}")
+
+        from tools import contract_check
+
+        schemas = Path(__file__).resolve().parents[1] / "docs" / "contract" / "schemas" / "board"
+        validator = contract_check.Validator(
+            {"$ref": "lead.json#/$defs/lead/properties/health/properties/monitor"}, base_dir=schemas, strict=True)
+        self.assertEqual(validator.validate(monitor), [], monitor)
+
 
 class ResourcesBaseCleanupTest(unittest.TestCase):
     """#166 补充安全网：覆盖多窗格关工人、空闲终端进程信息与已合入目录查 GitHub。"""

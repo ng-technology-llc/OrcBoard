@@ -1,0 +1,748 @@
+"""二层巡检工 `act/lead_monitor.py` 的对外行为（#250）：脱敏、跨项目经验库、跨家族挑模型、四类巡检触发、
+20 分钟统一唤醒、四个监控动作和只读实例。
+
+这份测试定下的名字（实现照这个来）：
+
+模块 `act/lead_monitor.py`（第 4 层）：
+
+- `redact(text, *, names=()) -> str`：脱敏过滤器。去掉 `names` 里给的名字（项目名、仓库全名、账号名、领队名等，
+  不分大小写），以及任何网址（`http://`、`https://`、`ssh://`、`git@主机:路径`）、邮箱、`@用户名`、本机路径
+  （`/Users/…`、`/home/…`、`~/…`，整段路径一起去）和引号里的原话（「…」『…』“…”，连引号一起去）。
+  其余文字原样留下；没有可去的内容时原样返回。去掉的地方换成什么由实现定，但换上的东西本身不能再让
+  `tools/privacy_gate.py` 拦下（见 `tests/test_privacy_gate_message.py` 的 `MonitorLessonGateTest`）。
+- `remember_lesson(text, *, names=(), state_dir=None, now=None)`：把一条跨项目规律先过 `redact` 再存进经验库。
+- `lessons(*, state_dir=None) -> list[str]`：经验库里的规律，先存的在前。经验库里每条只放脱敏后的文字，
+  不另存项目名、仓库名、路径。`state_dir` 不给时用 `store.lead_monitor.default_state_dir()`
+  （`~/.local/state/orcboard/lead-monitor/`，环境变量 `ORCBOARD_LEAD_MONITOR_DIR` 可改）。
+- `pick_inspector_model(lead, available) -> dict | None`：`lead` 是看板领队那一行的 `{"kind", "model"}`，
+  `available` 是 `infer.available_models()` 的列表。按模型名认家族（含 claude/opus/sonnet/haiku/fable 的是 Claude，
+  含 gpt/codex/o3/o4 的是 OpenAI，含 gemini 的是 Gemini）；模型名是空的或认不出时按 `kind` 认。回 `available`
+  里和领队不同家族的一项；没有就回 `None`。同一个提供方（例如 `agy`）下面两种家族都可能有，所以不能按提供方认。
+- `class LeadMonitor(threading.Thread)`：
+  `LeadMonitor(poller=None, *, projects_fn, available_models_fn=infer.available_models,
+  run_ephemeral_fn=orc.base.terminal.run_ephemeral, handover=<poller.handover>, state_dir=None,
+  inspect_timeout=<秒>, interval=<秒>)`；`start()` 起线程按 `interval` 一轮轮跑 `run_once`，`stop()` 让它停。
+  `projects_fn()` 每轮回一张项目表，每项是
+  `{"project": 看板上的项目 id, "checkout": 检出目录, "coord_dir": 协调目录, "repo": "账号/仓库",
+  "lead": {"name", "pane", "kind", "model"}, "metrics": collect.lead_metrics.collect_project_metrics(...) 的结果,
+  "batch_issues": 领队这一批新开的单号, "merged": 到现在为止合入的单号（只增不减）}`。
+  一个项目的「名字」指：项目 id、`repo` 全名和它的账号、仓库两半、检出目录名、领队名。`request_inspect`、`act`、
+  `view` 都按 `project` 现查 `projects_fn()` 的表。
+  - `run_once(*, now=None)`：一轮。用 `domain.lead_monitor.evaluate` 算一层指标（`metrics` 里没有唤醒时刻时，
+    从唤醒台账补上）。`auto_wake_due` 时经 `act.lead_wake.send_lead_wake` 叫一次领队（不绕过它直写发件箱：
+    唤醒台账 `store.db.lead_wake_recent(<项目>)` 里因此多一条），时刻都用传进来的 `now`。再按四类条件决定开不开
+    巡检：这一批里没巡检过的新单满 3 张；等级比上一轮高（normal→amber、normal→red、amber→red）；距上次巡检新合入
+    满 10 个；手动（`request_inspect`）。决定开巡检时，`run_once` 返回前 `view` 的 `inspect_status` 已经是 `running`。
+  - `request_inspect(project, *, now=None) -> {"started": bool, "inspect_status": str}`：立即巡检。同一个项目
+    已有巡检在跑时不再开（`started` 为 False）；不同项目互不影响。巡检在后台线程里跑：经 `run_ephemeral_fn`
+    起一个和领队不同家族的模型（`timeout=inspect_timeout`），提示词放在命令行参数里，只读（用 codex 时带
+    read-only 沙箱）。结束后 `inspect_status` 是 `done`（退出 0）或 `failed`（超时、出错）。没有不同家族的模型时
+    不开（`started` 为 False）。没开成的（没有可用模型、已有在跑）不改 `inspect_status`。
+  - 巡检结论只存进 `state_dir`，不往检出和协调目录里写任何文件；从结论里取的跨项目规律经 `redact`（去掉这个项目的
+    名字）存进经验库；经验库里的规律注入提示词前再过一遍 `redact`，去掉项目表里所有项目的名字。
+  - `act(project, action, *, pause_merge=False, reason_key=None, now=None) -> dict`：`pause`、`resume`、
+    `ignore`、`handover`。`pause`/`resume` 写 `<coord_dir>/dispatch-paused.json`，
+    `common.dispatch_pause.read_dispatch_paused` 读得出、不报错；`ignore` 经 `store.lead_monitor` 记在 `state_dir`
+    里（换一个实例仍然生效）；`handover` 交给 `handover.request_handover(project, ...)`，回它的结果。
+    动作不认得抛 `ValueError`；项目不认得抛 `KeyError`。
+  - `view(project) -> dict`：看板 `lead.health.monitor` 那一块：`level`、`reasons`（每项有 `key`）、
+    `dispatch_paused`、`merge_paused`、`inspect_status`（`idle`/`running`/`done`/`failed`）、`checked_at`
+    （最后一轮的时刻，UTC，`YYYY-MM-DDTHH:MM:SSZ`）。
+  - 只读实例（`readonly.ENABLED`）上 `request_inspect`、`act` 抛 `readonly.ReadOnlyRefused`，什么也不写；
+    `run_once` 不叫领队、不开巡检。
+
+怎么测的：
+
+- 巡检程序经假 `hc`（`tests/support/fake_hc.py`）起：不打桩 `orc.base.terminal.run_ephemeral`，结论看假 `hc` 记下的
+  `run`、`rm` 和它给的输出。只有「同一项目最多一个在跑」和「超时上限」两条用一个会卡住的 `run_ephemeral_fn` 替身：
+  假 `hc` 的 `wait` 不会挡住，摆不出「还在跑」。
+- 唤醒走真的 `send_lead_wake` → 发件箱 → 假 `hc` 里的领队终端；数据库和发话记录在临时目录里。
+- 一层指标的输入用真的 `collect.lead_metrics.collect_project_metrics` 现读临时协调目录。
+- 后台巡检的结束靠反复看 `view`（上限放宽、间隔接近 0），不靠睡固定时长。
+- 用例里的名字、账号、路径都是编的；路径和邮箱在运行时拼，不以整串出现在文件里。
+
+今天每条都不通过：`act/lead_monitor.py` 还没有。
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from act import outbox, sendlog
+from collect import lead_metrics
+from common.dispatch_pause import read_dispatch_paused
+from orc.base import _hc as hc_backend
+from orc.base import terminal
+import readonly
+import store.db as store_db
+import store.state
+from tests.support import clock, run
+from tests.support import fake_hc as fhc
+
+# 编出来的两个项目。
+ACCOUNT = "fernhollow"
+REPO_NAME = "harbor-ledger"
+SLUG = f"{ACCOUNT}/{REPO_NAME}"
+OTHER_ACCOUNT = "quietpine"
+OTHER_REPO = "lantern-roster"
+OTHER_SLUG = f"{OTHER_ACCOUNT}/{OTHER_REPO}"
+
+T0 = 1_750_000_000  # 2025-06-15T15:06:40Z；放在过去，用真时钟记唤醒的实现会在「复查转红」那一步露出来
+T0_Z = "2025-06-15T15:06:40Z"
+
+CLAUDE_LEAD = {"name": "lead-demo", "pane": "t1", "kind": "claude", "model": "opus"}
+OTHER_LEAD = {"name": "lead-roster", "pane": "t2", "kind": "claude", "model": "sonnet"}
+
+CLAUDE_ONLY = [
+    {"id": "claude:haiku", "provider": "claude", "name": "Haiku"},
+    {"id": "claude:opus", "provider": "claude", "name": "Opus"},
+]
+WITH_CODEX = CLAUDE_ONLY + [{"id": "codex:gpt-5", "provider": "codex", "name": "gpt-5"}]
+
+CONCLUSION = "巡检结论：近三张单都跳过了首轮评审，建议先停派单再拆小"
+FINISH = {"screen": f"{CONCLUSION}\n", "state": "finished", "exit_code": 0}
+
+WAIT_CEILING = 60 * clock.SCALE
+
+
+def iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def users_path(*parts):
+    """一条 macOS 用户目录下的路径，运行时拼。"""
+    return "/".join(["", "Users", ACCOUNT, *parts])
+
+
+def home_path(*parts):
+    """一条 Linux 用户目录下的路径，运行时拼。"""
+    return "/".join(["", "home", ACCOUNT, *parts])
+
+
+class _Api:
+    """`act.lead_monitor` 的公开名字。还没有的一用到，就判这条用例失败并写明缺哪个。"""
+
+    def __init__(self, case, module):
+        self._case = case
+        self._module = module
+
+    def __getattr__(self, name):
+        if not hasattr(self._module, name):
+            self._case.fail(f"act/lead_monitor.py 还没有 {name}")
+        return getattr(self._module, name)
+
+
+def monitor_api(case):
+    try:
+        module = importlib.import_module("act.lead_monitor")
+    except ModuleNotFoundError as exc:
+        if exc.name != "act.lead_monitor":
+            raise
+        case.fail("act/lead_monitor.py 还没有：二层巡检工没做")
+    return _Api(case, module)
+
+
+def mentions(text, phrase):
+    """text 里有没有 phrase：原样的，或者按 JSON 转义（\\uXXXX）写的。"""
+    return phrase in text or json.dumps(phrase)[1:-1] in text
+
+
+def files_under(root):
+    """root 下所有文件（不含 .git）的 {相对路径: 内容}。"""
+    out = {}
+    for path in sorted(Path(root).rglob("*")):
+        if path.is_file() and ".git" not in path.relative_to(root).parts:
+            out[str(path.relative_to(root))] = path.read_bytes()
+    return out
+
+
+def requests_doc(rows):
+    return {
+        "version": 1,
+        "lead": {"name": "lead-demo", "pane": "t1", "updated_at": "2025-06-15T10:00:00+00:00"},
+        "updated_at": "2025-06-15T10:00:00+00:00",
+        "requests": rows,
+    }
+
+
+def request_row(rid, title, issues, planned):
+    return {
+        "id": rid, "said": "tidy the meeting room ledger", "said_at": "2025-06-15T08:00:00+00:00",
+        "state": "doing", "title": title, "now": "dispatching", "next": "review", "issues": issues,
+        "planned_count": planned,
+    }
+
+
+class _Recorder:
+    """交接服务的替身：只记下被要求交接的项目，回一个固定的结果。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def request_handover(self, project, **kwargs):
+        self.calls.append(project)
+        return {"ok": True, "status": "triggered", "project": project}
+
+
+class _HoldingRun:
+    """`run_ephemeral_fn` 的替身：记下每次调用，挡到 release 才回一个正常结束的结果。"""
+
+    def __init__(self, output=f"{CONCLUSION}\n"):
+        self.calls = []
+        self.release = threading.Event()
+        self._output = output
+        self._lock = threading.Lock()
+
+    def __call__(self, argv, **kwargs):
+        with self._lock:
+            self.calls.append((list(argv), dict(kwargs)))
+        self.release.wait(WAIT_CEILING)
+        return terminal.EphemeralResult(output=self._output, exit_code=0, reason="exit")
+
+    def count(self):
+        with self._lock:
+            return len(self.calls)
+
+
+class InspectorCase(unittest.TestCase):
+    """两个编出来的项目，各有检出目录、协调目录和假 `hc` 里的领队终端；数据库、发话记录、监控状态都在临时目录。"""
+
+    def setUp(self):
+        self.addCleanup(run.clear_fakes)
+        self.m = monitor_api(self)
+        self.tmp = Path(tempfile.mkdtemp(prefix="lead-monitor-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.state_dir = self.tmp / "monitor-state"
+        self.lead_state = self.tmp / "lead-state"
+        self.lead_state.mkdir()
+
+        self.checkout = self.tmp / "ws" / REPO_NAME
+        self.coord = self.checkout / ".scratch" / "coord"
+        self.other_checkout = self.tmp / "ws" / OTHER_REPO
+        self.other_coord = self.other_checkout / ".scratch" / "coord"
+        for root, coord, rows in (
+            (self.checkout, self.coord, [request_row("R1", "活动室台账", [11, 12], 2),
+                                         request_row("R2", "借还登记", [13], 2)]),
+            (self.other_checkout, self.other_coord, [request_row("R1", "灯笼清点", [5, 6], 3),
+                                                     request_row("R2", "花圃浇水记录", [7], 1)]),
+        ):
+            coord.mkdir(parents=True)
+            (root / "README.md").write_text("# 台账\n\n活动室的借还记录。\n", encoding="utf-8")
+            (coord / "requests.json").write_text(json.dumps(requests_doc(rows), ensure_ascii=False), encoding="utf-8")
+            (coord / "decisions.md").write_text("- 先核对计划数再拆单\n- 评审连续失败时先停派单\n", encoding="utf-8")
+
+        self.hc = self.tmp / "hc" / "state.json"
+        fhc.init_state(self.hc)
+        fhc.install_fake_hc(self.hc)
+        for tid, root, lead in (("t1", self.checkout, CLAUDE_LEAD), ("t2", self.other_checkout, OTHER_LEAD)):
+            fhc.add_terminal(
+                self.hc, str(root), tid=tid, name=lead["name"], template="claude", status="idle",
+                fg_name="claude", fg_argv=["claude"], fg_pid=4194601 + int(tid[1:]) * 2,
+                pid=4194600 + int(tid[1:]) * 2, argv=["zsh"], screen="lead idle\n",
+            )
+        env = mock.patch.dict(os.environ, run.fake_env())
+        env.start()
+        self.addCleanup(env.stop)
+        terminal._reset_hc_cooldown()
+        hc_backend.forget_caches()
+        self._isolate_store()
+
+        # 每个项目这一轮的输入，用例改它；projects_fn 每轮现算。
+        self.world = {
+            "demo": {"checkout": self.checkout, "coord": self.coord, "repo": SLUG, "lead": dict(CLAUDE_LEAD),
+                     "metrics": {}, "batch_issues": [], "merged": []},
+            "other": {"checkout": self.other_checkout, "coord": self.other_coord, "repo": OTHER_SLUG,
+                      "lead": dict(OTHER_LEAD), "metrics": {}, "batch_issues": [], "merged": []},
+        }
+
+    def _isolate_store(self):
+        saved = (store.state.STATE_PATH, sendlog.SEND_LOG, readonly.ENABLED, outbox._last_prune,
+                 outbox._recovered_generation)
+
+        def restore():
+            store_db.close_db()
+            (store.state.STATE_PATH, sendlog.SEND_LOG, readonly.ENABLED, outbox._last_prune,
+             outbox._recovered_generation) = saved
+
+        store_db.close_db()
+        board_state = self.tmp / "board-state"
+        board_state.mkdir()
+        store.state.STATE_PATH = board_state / "state.json"
+        sendlog.SEND_LOG = board_state / "sends.jsonl"
+        readonly.ENABLED = False
+        outbox._last_prune = 0.0
+        outbox._recovered_generation = None
+        store_db.open_db()
+        self.addCleanup(restore)
+
+    def projects(self):
+        out = []
+        for name, item in self.world.items():
+            out.append({
+                "project": name,
+                "checkout": str(item["checkout"]),
+                "coord_dir": str(item["coord"]),
+                "repo": item["repo"],
+                "lead": dict(item["lead"]),
+                "metrics": lead_metrics.collect_project_metrics(
+                    project=name, coord_dir=item["coord"], lead_state_dir=self.lead_state, **item["metrics"]),
+                "batch_issues": list(item["batch_issues"]),
+                "merged": list(item["merged"]),
+            })
+        return out
+
+    def monitor(self, **kw):
+        kw.setdefault("projects_fn", self.projects)
+        kw.setdefault("available_models_fn", lambda: list(WITH_CODEX))
+        kw.setdefault("state_dir", self.state_dir)
+        kw.setdefault("inspect_timeout", 30.0)
+        kw.setdefault("interval", 3600.0)
+        return self.m.LeadMonitor(**kw)
+
+    def settle(self, monitor, project):
+        """等这个项目的巡检不在跑；回最后看到的 view。"""
+        deadline = time.monotonic() + WAIT_CEILING
+        while True:
+            view = monitor.view(project)
+            if view.get("inspect_status") != "running":
+                return view
+            if time.monotonic() > deadline:
+                self.fail(f"{WAIT_CEILING} 秒内 {project} 的巡检没有结束")
+            time.sleep(clock.POLL)
+
+    def wait_for(self, what, probe):
+        deadline = time.monotonic() + WAIT_CEILING
+        while not probe():
+            if time.monotonic() > deadline:
+                self.fail(f"{WAIT_CEILING} 秒内没等到：{what}")
+            time.sleep(clock.POLL)
+
+    def launches(self):
+        return fhc.launched(self.hc)
+
+    @staticmethod
+    def program(record):
+        """假 hc 记下的一次 run 里真正要跑的程序名（run_ephemeral 外面包了一层 `sh -c <脚本> sh`）。"""
+        return Path(record["argv"][4]).name
+
+    def reasons(self, view):
+        return [r.get("key") for r in view.get("reasons") or []]
+
+
+# ═══ 脱敏与经验库（验收第 3 条） ═══════════════════════════════════════
+
+
+class RedactTest(InspectorCase):
+    def test_redact_strips_names_urls_paths_handles_emails_and_quotes(self):
+        """每一行：要脱敏的话、给的名字、脱敏后不许再出现的东西（不分大小写）、必须留下的那半句。"""
+        cases = (
+            ("仓库全名", f"拆单前先核对计划数，参考 {SLUG} 的做法", [SLUG], [SLUG], "拆单前先核对计划数"),
+            ("账号名", f"{ACCOUNT} 合入前没等评审", [ACCOUNT], [ACCOUNT], "合入前没等评审"),
+            ("账号名换了大小写", f"{ACCOUNT.capitalize()} 合入前没等评审", [ACCOUNT], [ACCOUNT], "合入前没等评审"),
+            ("https 网址", f"见 https://github.com/{SLUG}/pull/12 ，评审被跳过", [],
+             ["https://", "github.com", ACCOUNT, REPO_NAME], "评审被跳过"),
+            ("ssh 地址", f"远端是 git@github.com:{SLUG}.git ，推送前先跑检查", [],
+             ["git@", "github.com", ACCOUNT, REPO_NAME], "推送前先跑检查"),
+            ("macOS 用户目录", f"{users_path('code', REPO_NAME, '.scratch', 'coord', 'requests.json')} 里计划数没更新",
+             [], ["/Users/", ACCOUNT, REPO_NAME, "requests.json"], "里计划数没更新"),
+            ("Linux 用户目录", f"{home_path('src', REPO_NAME)} 下的交接文件过期", [],
+             ["/home/", ACCOUNT, REPO_NAME], "下的交接文件过期"),
+            ("家目录简写", f"~/code/{REPO_NAME}/HANDOFF.md 两天没更新", [], ["~/code", REPO_NAME, "HANDOFF.md"],
+             "两天没更新"),
+            ("邮箱", f"{ACCOUNT + '@' + 'example.com'} 收到了通知", [], [ACCOUNT, "example.com"], "收到了通知"),
+            ("@用户名", f"@{OTHER_ACCOUNT} 批准后才合入", [], [OTHER_ACCOUNT], "批准后才合入"),
+            ("直角引号里的原话", "领队转述「先把三张单合并成一张再派」以后照做了", [], ["先把三张单合并成一张再派"],
+             "以后照做了"),
+            ("弯引号里的原话", "评审意见写着“这个改动太大”所以退回", [], ["这个改动太大"], "所以退回"),
+        )
+        for label, text, names, gone, kept in cases:
+            with self.subTest(case=label):
+                out = self.m.redact(text, names=names)
+                self.assertIsInstance(out, str)
+                for value in gone:
+                    self.assertNotIn(value.lower(), out.lower(), f"{label}：脱敏后还带着 {value!r}：{out!r}")
+                self.assertIn(kept, out, f"{label}：脱敏把不该去的也去了：{out!r}")
+
+    def test_redact_leaves_a_clean_lesson_as_it_is(self):
+        """没有可去的内容时原样返回：过滤器不能把话整句吞掉。"""
+        clean = "评审连续三轮未通过时先暂停派单，把单拆小再派"
+        self.assertEqual(self.m.redact(clean, names=[SLUG, ACCOUNT, REPO_NAME]), clean)
+        self.assertEqual(self.m.redact("首轮评审失败率过半时先补测试", names=()), "首轮评审失败率过半时先补测试")
+
+
+class LessonLibraryTest(InspectorCase):
+    def test_remember_lesson_redacts_before_storing_and_writes_only_to_the_monitor_dir(self):
+        """两个项目各存一条：经验库里读回的是脱敏后的话；监控目录下任何文件都不带原来的名字、网址、路径、原话；
+        检出和协调目录一个字节都没变。state_dir 不给时落在 ORCBOARD_LEAD_MONITOR_DIR。"""
+        before = {root: files_under(root) for root in (self.checkout, self.other_checkout)}
+        raw_one = (f"在 {SLUG} 里拆单前先核对计划数；见 https://github.com/{SLUG}/pull/12 ；"
+                   f"{users_path('code', REPO_NAME)} 下领队转述「先合并再说」")
+        raw_two = f"{OTHER_ACCOUNT} 的 {OTHER_REPO} 评审连续失败时先停派单；{home_path('src', OTHER_REPO)} 两天没更新"
+        with mock.patch.dict(os.environ, {"ORCBOARD_LEAD_MONITOR_DIR": str(self.state_dir)}):
+            self.m.remember_lesson(raw_one, names=[SLUG, ACCOUNT, REPO_NAME], now=T0)
+            self.m.remember_lesson(raw_two, names=[OTHER_SLUG, OTHER_ACCOUNT, OTHER_REPO], now=T0 + 60)
+            stored = self.m.lessons()
+
+        self.assertEqual(len(stored), 2, stored)
+        self.assertIn("拆单前先核对计划数", stored[0])
+        self.assertIn("评审连续失败时先停派单", stored[1])
+        forbidden = (ACCOUNT, REPO_NAME, OTHER_ACCOUNT, OTHER_REPO, "https://", "/Users/", "/home/", "先合并再说")
+        for entry in stored:
+            for value in forbidden:
+                self.assertNotIn(value, entry, f"经验库里还带着 {value!r}：{entry!r}")
+        written = files_under(self.state_dir)
+        self.assertTrue(written, "经验库没写进 ORCBOARD_LEAD_MONITOR_DIR")
+        for name, data in written.items():
+            text = data.decode("utf-8", "replace")
+            for value in forbidden:
+                self.assertFalse(mentions(text, value), f"监控目录下的 {name} 带着 {value!r}")
+        for root, files in before.items():
+            self.assertEqual(files_under(root), files, f"{root.name} 的检出或协调目录被改了")
+
+
+# ═══ 跨家族挑模型（验收第 2 条） ═══════════════════════════════════════
+
+
+class PickModelTest(InspectorCase):
+    def test_pick_inspector_model_picks_another_family_or_none(self):
+        """每一行：领队、可用模型、挑中的 id 只能在哪几个里（None 表示一个都不能挑）。"""
+        agy_claude = {"id": "agy:claude-sonnet-4-5", "provider": "agy", "name": "Claude Sonnet 4.5"}
+        agy_gemini = {"id": "agy:gemini-3-pro", "provider": "agy", "name": "Gemini 3 Pro"}
+        codex = {"id": "codex:gpt-5", "provider": "codex", "name": "gpt-5"}
+        sonnet = {"id": "claude:sonnet", "provider": "claude", "name": "Sonnet"}
+        opus = {"id": "claude:opus", "provider": "claude", "name": "Opus"}
+        cases = (
+            ("Claude 领队：别的提供方下的 Claude 也不算", {"kind": "claude", "model": "opus"},
+             [opus, sonnet, agy_claude, codex], {"codex:gpt-5"}),
+            ("Claude 领队：没写模型名时按种类认", {"kind": "claude", "model": None},
+             [sonnet, agy_gemini], {"agy:gemini-3-pro"}),
+            ("Codex 领队", {"kind": "codex", "model": "gpt-5"}, [codex, sonnet, opus], {"claude:sonnet", "claude:opus"}),
+            ("Codex 领队：没写模型名", {"kind": "codex", "model": None}, [codex, opus], {"claude:opus"}),
+            ("agy 里跑 Gemini 的领队", {"kind": "agy", "model": "gemini-3-pro"}, [agy_gemini, sonnet],
+             {"claude:sonnet"}),
+            ("agy 里跑 Claude 的领队", {"kind": "agy", "model": "claude-sonnet-4-5"}, [opus, agy_claude, agy_gemini],
+             {"agy:gemini-3-pro"}),
+            ("只有同家族的", {"kind": "claude", "model": "opus"}, [opus, sonnet, agy_claude], None),
+            ("什么都没有", {"kind": "codex", "model": "gpt-5"}, [], None),
+        )
+        for label, lead, available, allowed in cases:
+            with self.subTest(case=label):
+                picked = self.m.pick_inspector_model(lead, list(available))
+                if allowed is None:
+                    self.assertIsNone(picked, f"{label}：不该挑出 {picked!r}")
+                else:
+                    self.assertIsNotNone(picked, f"{label}：该挑出一个")
+                    self.assertIn(picked.get("id"), allowed, f"{label}：挑了同家族的 {picked!r}")
+
+
+# ═══ 巡检：只读一次性启动、去向、注入（验收第 2、3 条） ═══════════════════
+
+
+class InspectRunTest(InspectorCase):
+    def test_manual_inspect_runs_one_read_only_cross_family_terminal_and_removes_it(self):
+        """立即巡检：假 hc 恰好起了一个不带 --rm、不挂父终端、不等的一次性终端，跑的是 codex（领队是 Claude），
+        带 read-only 沙箱；结束后它被显式删掉，状态是 done。"""
+        fhc.add_reaction(self.hc, on="run", who=None, then=[FINISH])
+        monitor = self.monitor()
+        res = monitor.request_inspect("demo", now=T0)
+        self.assertTrue(res.get("started"), res)
+        self.assertIn(res.get("inspect_status"), ("running", "done"), res)
+        view = self.settle(monitor, "demo")
+        self.assertEqual(view.get("inspect_status"), "done", view)
+
+        runs = self.launches()
+        self.assertEqual(len(runs), 1, runs)
+        rec = runs[0]
+        self.assertFalse(rec["rm"], "巡检终端带了有竞态的 --rm")
+        self.assertTrue(rec["no_parent"], "巡检终端没加 --no-parent")
+        self.assertFalse(rec["wait"], "巡检终端不该用 hc run 自己的等待")
+        self.assertEqual(self.program(rec), "codex", rec["argv"])
+        self.assertTrue(any("read-only" in part for part in rec["argv"][5:]), f"codex 没带只读沙箱：{rec['argv']}")
+        self.assertEqual([r["tid"] for r in fhc.removed(self.hc)], [rec["tid"]], "巡检终端结束后没删掉")
+
+    def test_conclusion_stays_in_the_monitor_dir_and_lessons_are_redacted(self):
+        """巡检输出里带着这个项目的仓库全名、网址、本机路径和原话：结论存进监控目录；检出和协调目录一个字节都没变；
+        经验库多了规律，但不带这些。"""
+        output = (f"{CONCLUSION}\n"
+                  f"规律：在 {SLUG} 里，https://github.com/{SLUG}/pull/12 的首轮评审被跳过；"
+                  f"{users_path('code', REPO_NAME, '.scratch', 'coord', 'HANDOFF.md')} 两天没更新；"
+                  f"领队转述「先合并再说」\n")
+        fhc.add_reaction(self.hc, on="run", who=None, then=[dict(FINISH, screen=output)])
+        before = {root: files_under(root) for root in (self.checkout, self.other_checkout)}
+        monitor = self.monitor()
+        monitor.request_inspect("demo", now=T0)
+        self.assertEqual(self.settle(monitor, "demo").get("inspect_status"), "done")
+
+        stored = [data.decode("utf-8", "replace") for data in files_under(self.state_dir).values()]
+        self.assertTrue(any(mentions(text, CONCLUSION) for text in stored), "巡检结论没存进监控目录")
+        for root, files in before.items():
+            self.assertEqual(files_under(root), files, f"巡检往 {root.name} 的检出或协调目录里写了东西")
+        learned = self.m.lessons(state_dir=self.state_dir)
+        self.assertTrue(learned, "巡检完经验库里没有规律")
+        for entry in learned:
+            for value in (ACCOUNT, REPO_NAME, "https://", "/Users/", "先合并再说"):
+                self.assertNotIn(value, entry, f"经验库里还带着 {value!r}：{entry!r}")
+
+    def test_lessons_reach_the_prompt_only_after_redaction(self):
+        """经验库里有一条没去干净别的项目名字的规律（存的时候没给名字），还有一条正常的：巡检 demo 的提示词里有
+        这两条规律的内容，但没有另一个项目的仓库名和账号名。"""
+        self.m.remember_lesson(f"在 {OTHER_REPO} 里拆单前先核对计划数", names=(), state_dir=self.state_dir, now=T0)
+        self.m.remember_lesson("首轮评审失败率过半时先补测试", names=(), state_dir=self.state_dir, now=T0 + 1)
+        holding = _HoldingRun()
+        holding.release.set()
+        monitor = self.monitor(run_ephemeral_fn=holding)
+        monitor.request_inspect("demo", now=T0 + 10)
+        self.settle(monitor, "demo")
+
+        self.assertEqual(holding.count(), 1, holding.calls)
+        argv, kwargs = holding.calls[0]
+        shown = "\n".join(argv) + "\n" + "\n".join(str(v) for v in (kwargs.get("env") or {}).values())
+        self.assertIn("拆单前先核对计划数", shown, "经验库里的规律没进提示词（提示词要放在命令行参数里）")
+        self.assertIn("首轮评审失败率过半时先补测试", shown)
+        for value in (OTHER_REPO, OTHER_ACCOUNT):
+            self.assertNotIn(value, shown, f"提示词里带着别的项目的 {value!r}")
+
+    def test_timeout_fails_the_inspection_kills_the_terminal_and_frees_the_slot(self):
+        """巡检程序一直不结束：run_ephemeral 超时，终端被删掉，状态是 failed；同一项目马上可以再开一次。"""
+        fhc.add_reaction(self.hc, on="run", who=None, then=[{"status": "working"}, FINISH])
+        monitor = self.monitor(inspect_timeout=5.0)
+        self.assertTrue(monitor.request_inspect("demo", now=T0).get("started"))
+        self.assertEqual(self.settle(monitor, "demo").get("inspect_status"), "failed")
+        first = self.launches()[0]
+        self.assertIn(first["tid"], [r["tid"] for r in fhc.removed(self.hc)], "超时的巡检终端没删掉")
+
+        again = monitor.request_inspect("demo", now=T0 + 60)
+        self.assertTrue(again.get("started"), f"超时以后同一项目开不了新巡检：{again}")
+        self.assertEqual(self.settle(monitor, "demo").get("inspect_status"), "done")
+        self.assertEqual(len(self.launches()), 2)
+
+    def test_one_inspection_per_project_at_a_time_with_the_configured_ceiling(self):
+        """demo 的巡检还挡着：再要立即巡检、或者批量新单触发，都不再开；other 照样能开；超时上限就是 inspect_timeout。"""
+        holding = _HoldingRun()
+        self.addCleanup(holding.release.set)
+        monitor = self.monitor(run_ephemeral_fn=holding, inspect_timeout=42.0)
+        self.assertTrue(monitor.request_inspect("demo", now=T0).get("started"))
+        self.wait_for("demo 的巡检起来", lambda: holding.count() == 1)
+        self.assertEqual(monitor.view("demo").get("inspect_status"), "running")
+
+        second = monitor.request_inspect("demo", now=T0 + 1)
+        self.assertFalse(second.get("started"), f"同一项目开了第二个巡检：{second}")
+        self.assertEqual(second.get("inspect_status"), "running")
+        self.world["demo"]["batch_issues"] = [61, 62, 63]
+        monitor.run_once(now=T0 + 2)
+        self.assertTrue(monitor.request_inspect("other", now=T0 + 3).get("started"), "别的项目被挡住了")
+        self.wait_for("other 的巡检起来", lambda: holding.count() == 2)
+
+        holding.release.set()
+        self.assertEqual(self.settle(monitor, "demo").get("inspect_status"), "done")
+        self.assertEqual(self.settle(monitor, "other").get("inspect_status"), "done")
+        self.assertEqual(holding.count(), 2, [c[0][:1] for c in holding.calls])
+        for _argv, kwargs in holding.calls:
+            self.assertEqual(kwargs.get("timeout"), 42.0, "巡检的超时上限不是 inspect_timeout")
+
+    def test_no_other_family_means_no_inspection(self):
+        """可用模型全是领队那一家：不开巡检，假 hc 一个终端也没起。"""
+        monitor = self.monitor(available_models_fn=lambda: list(CLAUDE_ONLY))
+        res = monitor.request_inspect("demo", now=T0)
+        self.assertFalse(res.get("started"), res)
+        self.settle(monitor, "demo")
+        self.assertEqual(self.launches(), [])
+
+
+# ═══ 四类触发（验收第 1 条） ═════════════════════════════════════════
+
+
+class TriggerTest(InspectorCase):
+    def setUp(self):
+        super().setUp()
+        fhc.add_reaction(self.hc, on="run", who=None, then=[FINISH] * 8)
+        self.mon = self.monitor()
+
+    def step(self, offset, expected_total, what):
+        self.mon.run_once(now=T0 + offset)
+        self.settle(self.mon, "demo")
+        self.assertEqual(len(self.launches()), expected_total, f"{what}：巡检次数不对")
+
+    def test_three_new_issues_in_one_batch_trigger_once(self):
+        steps = (
+            ([], 0, "还没有新单"),
+            ([41, 42], 0, "一批里两张新单"),
+            ([41, 42, 43], 1, "一批里三张新单"),
+            ([41, 42, 43], 1, "同一批没变"),
+            ([41, 42, 43, 44], 1, "同一批只多了一张"),
+            ([51, 52, 53], 2, "新的一批三张"),
+        )
+        for index, (batch, total, what) in enumerate(steps):
+            self.world["demo"]["batch_issues"] = batch
+            self.step(index * 60, total, what)
+
+    def test_level_rising_to_amber_or_red_triggers(self):
+        stale_pr = [{"number": 31, "state": "OPEN", "title": "台账导出", "updated_at": iso(T0 - 7200)}]
+        fails = [{"project": "demo", "round": 2, "verdict": "FAIL", "timestamp": iso(T0 - 300 + 100 * i), "issue": 11 + i}
+                 for i in range(3)]
+        self.step(0, 0, "一切正常")
+        self.world["demo"]["metrics"] = {"open_prs": stale_pr}
+        self.step(60, 1, "刚进琥珀（PR 久无进展）")
+        self.assertEqual(self.mon.view("demo").get("level"), "amber")
+        self.step(120, 1, "还在琥珀")
+        (self.lead_state / "review-stats.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in fails), encoding="utf-8")
+        self.step(180, 2, "从琥珀进红（连续三轮评审未通过）")
+        self.assertEqual(self.mon.view("demo").get("level"), "red")
+
+    def test_ten_merges_since_the_last_inspection_trigger(self):
+        steps = (
+            ([], 0, "还没有合入"),
+            (list(range(1, 10)), 0, "合入 9 个"),
+            (list(range(1, 11)), 1, "合入满 10 个"),
+            (list(range(1, 20)), 1, "上次巡检后又合入 9 个"),
+            (list(range(1, 21)), 2, "上次巡检后又满 10 个"),
+        )
+        for index, (merged, total, what) in enumerate(steps):
+            self.world["demo"]["merged"] = merged
+            self.step(index * 60, total, what)
+
+    def test_manual_inspect_needs_no_other_condition(self):
+        self.step(0, 0, "一切正常")
+        res = self.mon.request_inspect("demo", now=T0 + 30)
+        self.assertTrue(res.get("started"), res)
+        self.assertEqual(self.settle(self.mon, "demo").get("inspect_status"), "done")
+        self.assertEqual(len(self.launches()), 1)
+        self.step(60, 1, "手动巡检以后一切正常")
+
+
+# ═══ 20 分钟统一唤醒（验收第 1 条） ═════════════════════════════════════
+
+
+class WakeTest(InspectorCase):
+    def test_wake_once_at_twenty_minutes_through_lead_wake_and_red_when_no_reply(self):
+        """demo 和 other 都卡在等待上：差 1 秒到 20 分钟不叫；满 20 分钟经 send_lead_wake 叫一次（领队终端收到一条
+        自动消息，唤醒台账多一条）；之后不重复叫。demo 叫过以后 10 分钟没回应转红；other 叫过以后回了话，不转红。"""
+        self.world["demo"]["metrics"] = {"waiting_blocked": True, "waiting_since": iso(T0 - 1199)}
+        self.world["other"]["metrics"] = {"waiting_blocked": True, "waiting_since": iso(T0 - 1199)}
+        monitor = self.monitor(available_models_fn=lambda: list(CLAUDE_ONLY))
+
+        monitor.run_once(now=T0)
+        self.assertEqual(fhc.received(self.hc, "t1"), [], "不到 20 分钟就叫了领队")
+        self.assertEqual(fhc.received(self.hc, "t2"), [])
+
+        monitor.run_once(now=T0 + 1)
+        for pane, project in (("t1", "demo"), ("t2", "other")):
+            got = fhc.received(self.hc, pane)
+            self.assertEqual(len(got), 1, f"{project} 满 20 分钟该叫一次：{got}")
+            self.assertTrue(got[0].startswith("【看板自动消息】"), got)
+            self.assertEqual(len(store_db.lead_wake_recent(project)), 1,
+                             f"{project} 的唤醒没经 send_lead_wake（台账里没有记录）")
+
+        self.world["other"]["metrics"]["last_response_at"] = iso(T0 + 31)
+        monitor.run_once(now=T0 + 61)
+        monitor.run_once(now=T0 + 601)
+        self.assertEqual(len(fhc.received(self.hc, "t1")), 1, "叫过以后又叫了")
+        self.assertEqual(len(fhc.received(self.hc, "t2")), 1, "叫过以后又叫了")
+        demo = monitor.view("demo")
+        self.assertEqual(demo.get("level"), "red", demo)
+        self.assertIn("wake_unresponsive", self.reasons(demo))
+        self.assertEqual(demo.get("checked_at"), "2025-06-15T15:16:41Z")
+        self.assertNotIn("wake_unresponsive", self.reasons(monitor.view("other")), "回过话的领队也转红了")
+
+
+# ═══ 四个监控动作和只读实例（验收第 4、5 条） ═══════════════════════════
+
+
+class ActionTest(InspectorCase):
+    def setUp(self):
+        super().setUp()
+        stale_pr = [{"number": 31, "state": "OPEN", "title": "台账导出", "updated_at": iso(T0 - 7200)},
+                    {"number": 32, "state": "OPEN", "title": "借还登记", "updated_at": iso(T0 - 7300)}]
+        self.world["demo"]["metrics"] = {"open_prs": stale_pr}
+        self.handover = _Recorder()
+        self.mon = self.monitor(available_models_fn=lambda: list(CLAUDE_ONLY), handover=self.handover)
+
+    def test_view_after_one_round(self):
+        self.mon.run_once(now=T0)
+        view = self.mon.view("demo")
+        self.assertEqual(view.get("level"), "amber", view)
+        self.assertEqual(self.reasons(view), ["stale_pr"])
+        self.assertIs(view.get("dispatch_paused"), False)
+        self.assertIs(view.get("merge_paused"), False)
+        self.assertEqual(view.get("inspect_status"), "idle")
+        self.assertEqual(view.get("checked_at"), T0_Z)
+        other = self.mon.view("other")
+        self.assertEqual((other.get("level"), self.reasons(other)), ("normal", []))
+
+    def test_pause_and_resume_write_the_brake_file(self):
+        self.mon.run_once(now=T0)
+        self.mon.act("demo", "pause", pause_merge=True, now=T0 + 10)
+        brake = read_dispatch_paused(self.coord)
+        self.assertEqual((brake["paused"], brake["pause_merge"], brake["error"]), (True, True, None), brake)
+        self.mon.run_once(now=T0 + 60)
+        view = self.mon.view("demo")
+        self.assertEqual((view.get("dispatch_paused"), view.get("merge_paused")), (True, True), view)
+        self.assertFalse(read_dispatch_paused(self.other_coord)["paused"], "别的项目也被停了")
+
+        self.mon.act("demo", "resume", now=T0 + 120)
+        brake = read_dispatch_paused(self.coord)
+        self.assertEqual((brake["paused"], brake["pause_merge"], brake["error"]), (False, False, None), brake)
+        self.mon.run_once(now=T0 + 180)
+        view = self.mon.view("demo")
+        self.assertEqual((view.get("dispatch_paused"), view.get("merge_paused")), (False, False), view)
+
+        self.mon.act("demo", "pause", now=T0 + 240)
+        brake = read_dispatch_paused(self.coord)
+        self.assertEqual((brake["paused"], brake["pause_merge"]), (True, False), "没勾「一并暂停自动合并」也停了合入")
+
+    def test_ignore_silences_the_reason_and_survives_a_restart(self):
+        self.mon.run_once(now=T0)
+        self.mon.act("demo", "ignore", reason_key="stale_pr", now=T0 + 10)
+        self.mon.run_once(now=T0 + 60)
+        view = self.mon.view("demo")
+        self.assertEqual((view.get("level"), self.reasons(view)), ("normal", []), view)
+
+        again = self.monitor(available_models_fn=lambda: list(CLAUDE_ONLY), handover=self.handover)
+        again.run_once(now=T0 + 120)
+        view = again.view("demo")
+        self.assertEqual((view.get("level"), self.reasons(view)), ("normal", []), "换一个实例忽略就不算数了")
+
+    def test_handover_goes_to_the_handover_service(self):
+        res = self.mon.act("demo", "handover", now=T0)
+        self.assertEqual(self.handover.calls, ["demo"])
+        self.assertEqual(res.get("status"), "triggered", res)
+
+    def test_unknown_action_or_project_is_refused_and_changes_nothing(self):
+        with self.assertRaises(ValueError):
+            self.mon.act("demo", "explode", now=T0)
+        with self.assertRaises(KeyError):
+            self.mon.act("nope", "pause", now=T0)
+        with self.assertRaises(KeyError):
+            self.mon.request_inspect("nope", now=T0)
+        self.assertFalse((self.coord / "dispatch-paused.json").exists())
+        self.assertEqual(self.handover.calls, [])
+
+    def test_readonly_instance_refuses_actions_and_sends_nothing(self):
+        self.world["demo"]["metrics"] = {"waiting_blocked": True, "waiting_since": iso(T0 - 3600)}
+        mon = self.monitor(handover=self.handover)
+        with mock.patch.object(readonly, "ENABLED", True):
+            with self.assertRaises(readonly.ReadOnlyRefused):
+                mon.act("demo", "pause", pause_merge=True, now=T0)
+            with self.assertRaises(readonly.ReadOnlyRefused):
+                mon.request_inspect("demo", now=T0)
+            mon.run_once(now=T0)
+        self.assertFalse((self.coord / "dispatch-paused.json").exists(), "只读实例写了刹车文件")
+        self.assertEqual(fhc.received(self.hc, "t1"), [], "只读实例叫了领队")
+        self.assertEqual(store_db.lead_wake_recent("demo"), [])
+        self.assertEqual(self.launches(), [], "只读实例开了巡检")
+        self.assertEqual(self.handover.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
