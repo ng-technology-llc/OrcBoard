@@ -562,6 +562,155 @@ class CrossBackendLeadLaunchTest(LeadLaunchCase):
         self.assertEqual(runs[0]["argv"][idx:], ["lead-loop", "--", "--model", "test-model"])
         self.assertEqual(fhc.received(self.hc, runs[0]["tid"]), [f"/lead succeed {hc_lead_tid}"])
 
+    def _run_lead_cli(self, *cli_args, extra_env=None):
+        env = {
+            "HOME": str(self.home),
+            "ORCBOARD_ROLES_PY": str(self.roles_py),
+            "GIT_CEILING_DIRECTORIES": str(self.root),
+        }
+        if extra_env:
+            env.update(extra_env)
+        done = run.orcboard("lead", *cli_args, cwd=self.root, env=env)
+        self.assertNotIn(self.shim + os.pathsep, done.out)
+        self.assertNotIn(self.shim + os.pathsep, done.err)
+        return done
+
+    def _setup_herdr_existing_lead(self):
+        self.existing_workspace()
+        fh.add_agent(self.state, "w1:p1", name=LEAD)
+        return fh.tabs(self.state), fh.load(self.state)["machines"][""]["panes"]
+
+    def _write_dispatch(self, payload, repo_dir=None):
+        target_repo = Path(repo_dir) if repo_dir is not None else self.main
+        coord = target_repo / ".scratch" / "coord"
+        coord.mkdir(parents=True, exist_ok=True)
+        (coord / "dispatch.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_switch_to_hc_when_herdr_has_lead_and_hc_is_empty(self):
+        # 1) 无开关仍走老 herdr（不扰动既有默认行为）。
+        self._setup_herdr_existing_lead()
+        default_done = self._run_lead_cli(PROJECT)
+        self.assertEqual(default_done.code, 0, default_done.out + default_done.err)
+        self.assertEqual(fhc.launched(self.hc), [])
+        self.assertTrue(any(name.startswith("next-lead-") for name in self.agents()))
+
+        # 2) 四种切 hc 入口（--hc 前置、--hc 后置、--backend hc、--backend=hc、环境变量、dispatch.json）
+        #    在 in_herdr=True, in_hc=False 且无 HC_TERMINAL_ID 时均通过 _hc 新建工作区启动 lead-loop 并发 /lead，老 herdr 零改动。
+        cases = (
+            ("hc_after", (PROJECT, "--hc"), None, {"privacy": "required"}),
+            ("hc_before", ("--hc", PROJECT), None, {"privacy": "required"}),
+            ("backend_flag", (PROJECT, "--backend", "hc"), None, {"privacy": "off"}),
+            ("backend_eq_before", ("--backend=hc", PROJECT), None, {"privacy": "off"}),
+            ("env_var", (PROJECT,), {"ORCBOARD_TERMINAL_BACKEND": "hc"}, {"privacy": "off"}),
+            ("dispatch_json", (PROJECT,), None, {"privacy": "required", "backend": "hc"}),
+        )
+        for label, cli_args, extra_env, dispatch_cfg in cases:
+            with self.subTest(case=label):
+                self.doCleanups()
+                self.setUp()
+                tabs_before, panes_before = self._setup_herdr_existing_lead()
+                self._write_dispatch(dispatch_cfg)
+                done = self._run_lead_cli(*cli_args, extra_env=extra_env)
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(fh.tabs(self.state), tabs_before)
+                self.assertEqual(fh.load(self.state)["machines"][""]["panes"], panes_before)
+                self.assertEqual(fh.closed(self.state), [])
+                self.assertEqual(fh.received(self.state, LEAD), [])
+                runs = fhc.launched(self.hc)
+                self.assertEqual(len(runs), 1)
+                self.assertEqual(runs[0]["name"], LEAD)
+                self.assertIn("lead-loop", runs[0]["argv"])
+                self.assertEqual(runs[0]["env"].get("ORCBOARD_LEAD_LOOP"), "1")
+                self.assertEqual(fhc.received(self.hc, runs[0]["tid"]), ["/lead"])
+
+    def test_backend_priority_cli_beats_env_beats_dispatch_json(self):
+        # 1) 优先级：CLI > ORCBOARD_TERMINAL_BACKEND > dispatch.json
+        tabs_before, _ = self._setup_herdr_existing_lead()
+        self._write_dispatch({"privacy": "off", "backend": "herdr"})
+        env_beats_cfg = self._run_lead_cli(PROJECT, extra_env={"ORCBOARD_TERMINAL_BACKEND": "hc"})
+        self.assertEqual(env_beats_cfg.code, 0, env_beats_cfg.out + env_beats_cfg.err)
+        self.assertEqual(fh.tabs(self.state), tabs_before)
+        self.assertEqual(len(fhc.launched(self.hc)), 1)
+
+        self.doCleanups()
+        self.setUp()
+        self._setup_herdr_existing_lead()
+        self._write_dispatch({"privacy": "off", "backend": "hc"})
+        cli_beats_env = self._run_lead_cli(
+            PROJECT, "--backend", "herdr", extra_env={"ORCBOARD_TERMINAL_BACKEND": "hc"}
+        )
+        self.assertEqual(cli_beats_env.code, 0, cli_beats_env.out + cli_beats_env.err)
+        self.assertEqual(fhc.launched(self.hc), [])
+        self.assertTrue(any(name.startswith("next-lead-") for name in self.agents()))
+
+    def test_checkout_dispatch_backend_rechecks_and_isolates_current(self):
+        # ~/project/<project> 无仓库、仅由工作区窗格检出 checkouts 的 dispatch.json 发现 "backend": "herdr" 时：
+        # 即便 hc 已有同名领队且在 HC_TERMINAL_ID 内，也重查隔离到 herdr 并仅在 herdr 内重算 current（发 /lead 而非 /lead succeed）。
+        shutil.rmtree(self.main)
+        ext_repo = self.root / "external" / "shop-repo"
+        ext_repo.mkdir(parents=True)
+        for git_args in (
+            ("init", "-q"),
+            ("commit", "--allow-empty", "-q", "-m", "init"),
+        ):
+            res = run.run(
+                ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", ext_repo, *git_args],
+                cwd=self.root,
+                env={"HOME": str(self.home)},
+            )
+            self.assertEqual(res.code, 0, res.err)
+        self._write_dispatch({"privacy": "off", "backend": "herdr"}, repo_dir=ext_repo)
+        fh.add_workspace(self.state, "w1", label=PROJECT, cwd=ext_repo)
+        fh.add_tab(self.state, "w1:t1", ws="w1", label="work")
+        fh.add_pane(self.state, "w1:p1", tab="w1:t1", cwd=ext_repo)
+        hc_tid = fhc.add_terminal(
+            self.hc,
+            str(ext_repo),
+            tid="t1",
+            name=LEAD,
+            template="claude",
+            status="idle",
+            labels={"orc.project": PROJECT, "orc.kind": "claude"},
+        )
+        recheck_done = self._run_lead_cli(PROJECT, extra_env={"HC_TERMINAL_ID": hc_tid})
+        self.assertEqual(recheck_done.code, 0, recheck_done.out + recheck_done.err)
+        self.assertEqual(fhc.launched(self.hc), [])
+        self.assertEqual(fhc.received(self.hc, hc_tid), [])
+        self.assertIn(LEAD, self.agents())
+        self.assertEqual(fh.received(self.state, LEAD), ["/lead"])
+
+    def test_invalid_cli_flags_env_and_dispatch_backend_exit_nonzero_without_launch(self):
+        tabs_before, _ = self._setup_herdr_existing_lead()
+        for bad_cli in (
+            ("--hc", "--backend", "herdr", PROJECT),
+            ("--backend", "hc", "--backend", "herdr", PROJECT),
+            ("--hc",),
+            ("--backend", "tmux", PROJECT),
+            (PROJECT, "--backend=tmux"),
+            (PROJECT, "--unknown"),
+            (PROJECT, "extra"),
+        ):
+            with self.subTest(bad_cli=bad_cli):
+                res = self._run_lead_cli(*bad_cli)
+                self.assertEqual(res.code, 2, res.out + res.err)
+                self.assertEqual(fh.tabs(self.state), tabs_before)
+                self.assertEqual(fhc.launched(self.hc), [])
+
+        for bad_env in ("tmux", "HC", "  "):
+            with self.subTest(bad_env=bad_env):
+                res = self._run_lead_cli(PROJECT, extra_env={"ORCBOARD_TERMINAL_BACKEND": bad_env})
+                self.assertEqual(res.code, 1, res.out + res.err)
+                self.assertEqual(fh.tabs(self.state), tabs_before)
+                self.assertEqual(fhc.launched(self.hc), [])
+
+        for bad_cfg in ("tmux", 123, None, True):
+            with self.subTest(bad_cfg=bad_cfg):
+                self._write_dispatch({"privacy": "off", "backend": bad_cfg})
+                res = self._run_lead_cli(PROJECT)
+                self.assertEqual(res.code, 1, res.out + res.err)
+                self.assertEqual(fh.tabs(self.state), tabs_before)
+                self.assertEqual(fhc.launched(self.hc), [])
+
 
 if __name__ == "__main__":
     unittest.main()
