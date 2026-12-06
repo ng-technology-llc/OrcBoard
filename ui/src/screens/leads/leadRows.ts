@@ -12,11 +12,23 @@
  */
 
 import type { Board, Project } from '../../api/types';
+import { getLeadHealth, type LeadMonitorLevel } from '../../api/guards';
 import { computeProjectCounts, countsOf, type ProjectCounts } from '../../model/counts';
 import { doingText } from '../../model/progress';
 import { orderLeads, railPinsOf } from '../../model/rail-order';
 import type { HandledRecordLike } from '../../model/asks';
 import { countsWithHandled, leadStatusWord, type StatusTone } from '../../model/status';
+
+export interface LeadMonitorBadge {
+  level: LeadMonitorLevel;
+  tone: StatusTone;
+  mark: string;
+  word: string;
+  reason: string;
+  paused: boolean;
+  mergePaused: boolean;
+  inspecting: boolean;
+}
 
 export interface LeadListRow {
   id: string;
@@ -34,8 +46,10 @@ export interface LeadListRow {
   asking: boolean;
   /** 在看板的置顶列表里（手机列表给这一行显示实心钉，#1941） */
   pinned: boolean;
-  /** 什么都没发生的行（领队空闲、没有进行中的工单、不是红琥珀蓝）：只有一行，行尾写「空闲」 */
+  /** 什么都没发生的行（领队空闲、没有进行中的工单、不是红琥珀蓝且无监控告警）：只有一行，行尾写「空闲」 */
   idle: boolean;
+  /** 领队监控三档健康状态与一句话异常提示（无 monitor 字段时为 null） */
+  monitor: LeadMonitorBadge | null;
 }
 
 export interface UnassignedRow {
@@ -84,6 +98,35 @@ function statusOf(
   return { tone: s.tone, mark: s.mark, word: s.word, need: TONES_WITH_WORD.has(s.tone) };
 }
 
+function monitorOf(project: Project): LeadMonitorBadge | null {
+  const mon = getLeadHealth(project.lead)?.monitor;
+  if (!mon) return null;
+  const toneAndMark: Record<LeadMonitorLevel, { tone: StatusTone; mark: string; word: string }> = {
+    red: { tone: 'red', mark: '●', word: '需介入' },
+    amber: { tone: 'amber', mark: '▲', word: '预警' },
+    normal: { tone: 'green', mark: '✓', word: '正常' },
+  };
+  const badge = toneAndMark[mon.level];
+  const matched = mon.reasons.find((r) => r.level === mon.level) ?? mon.reasons[0];
+  let reason = matched?.message.trim() ?? '';
+  if (!reason && mon.level !== 'normal') {
+    reason = (mon.inspect_summary ?? '').trim();
+  }
+  if (!reason && mon.dispatch_paused) {
+    reason = mon.merge_paused ? '已暂停派单与自动合并' : '已暂停派单';
+  }
+  return {
+    level: mon.level,
+    tone: badge.tone,
+    mark: badge.mark,
+    word: badge.word,
+    reason,
+    paused: mon.dispatch_paused,
+    mergePaused: mon.merge_paused,
+    inspecting: mon.inspect_status === 'running',
+  };
+}
+
 /**
  * 把看板数据排成领队列表的两段
  */
@@ -109,6 +152,8 @@ export function buildLeadList(
     const st = statusOf(p, isDisconnected, pc);
     const line = leadListLine(p);
     const wordShown = TONES_WITH_WORD.has(st.tone);
+    const monitor = monitorOf(p);
+    const hasMonitorAlert = Boolean(monitor && (monitor.level !== 'normal' || monitor.paused || monitor.inspecting));
     return {
       id: p.id,
       name: nameOf(p),
@@ -120,7 +165,8 @@ export function buildLeadList(
       need: st.need,
       asking: !isDisconnected && pc.asking > 0,
       pinned: pins.includes(p.id),
-      idle: !isDisconnected && st.tone === 'end' && line === '',
+      idle: !isDisconnected && st.tone === 'end' && line === '' && !hasMonitorAlert,
+      monitor,
     };
   });
 

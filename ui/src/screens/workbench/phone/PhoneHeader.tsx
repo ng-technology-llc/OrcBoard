@@ -4,7 +4,10 @@ import { TopBarFill } from '../../../ui/TopBarSlots';
 import { avatarText } from '../../../model/avatarText';
 import { countProjectUnhandled } from '../../../model/counts';
 import { doingLine } from '../../../model/progress';
+import { StatusWord } from '../../../parts/words';
+import { Text } from '../../../parts/Text';
 import { CircleButton } from '../../../ui/CircleButton';
+import { leadMonitorView } from '../header/view';
 import { LEAD_PANEL_TITLE } from '../panel/LeadPanel';
 import { leadAttention, type PanelSegment } from '../panel/model';
 import styles from './phone.module.css';
@@ -51,11 +54,12 @@ export function phonePanelAttention(project: Project | undefined): {
   if (!project) return { attention: [], badgeText: null, targetSegment: 'requests' };
   const attention = leadAttention(project);
   const unhandled = countProjectUnhandled(project);
+  const mon = leadMonitorView(project.lead);
   if (unhandled > 0) {
     return { attention, badgeText: `▲ ${unhandled}`, targetSegment: 'requests' };
   }
   if (attention.length > 0) {
-    return { attention, badgeText: '▲', targetSegment: 'lead' }; // copy-ok: 段的标识，不是界面文字
+    return { attention, badgeText: mon?.level === 'red' ? '●' : '▲', targetSegment: 'lead' }; // copy-ok: 段的标识，不是界面文字
   }
   return { attention, badgeText: null, targetSegment: 'requests' };
 }
@@ -76,6 +80,7 @@ export function PhoneHeader({ project, panelOpen, onOpenPanel, panelButtonRef }:
   const name = project.name || project.id;
   // 状态行：数进行中的工单并写出卡在哪一步，与宽屏页头、领队列表同一函数（model/progress 的 doingLine）
   const state = doingLine(project);
+  const mon = leadMonitorView(project.lead);
   const { attention, badgeText } = phonePanelAttention(project);
   const hasAttention = attention.length > 0;
 
@@ -89,6 +94,18 @@ export function PhoneHeader({ project, panelOpen, onOpenPanel, panelButtonRef }:
               {name}
             </h1>
             <div className="topbar__state" data-bench-state="">
+              {mon ? (
+                <>
+                  <StatusWord
+                    status={{ tone: mon.tone, mark: mon.mark, word: mon.badge }}
+                    data-testid="phone-monitor-status"
+                  />
+                  {mon.level !== 'normal' && mon.reason ? (
+                    <Text>{` · ${mon.reason}`}</Text>
+                  ) : null}
+                  {' · '}
+                </>
+              ) : null}
               {state}
             </div>
           </div>
@@ -104,11 +121,16 @@ export function PhoneHeader({ project, panelOpen, onOpenPanel, panelButtonRef }:
             aria-expanded={panelOpen}
             aria-describedby={hasAttention ? attnId : undefined}
             data-attn={hasAttention ? 'true' : undefined}
+            data-monitor-level={mon?.level}
             onClick={onOpenPanel}
           >
             <PanelIcon />
             {badgeText ? (
-              <span className={styles.panelAttn} aria-hidden="true">
+              <span
+                className={styles.panelAttn}
+                aria-hidden="true"
+                style={badgeText === '●' ? { color: 'var(--red)' } : undefined}
+              >
                 {badgeText}
               </span>
             ) : null}
