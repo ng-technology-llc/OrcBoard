@@ -5,7 +5,8 @@
 2. hc + orcboard lead-loop：>=320k 且未满 30 分钟不触发；>=320k 且 >=30 分钟触发；
 3. busy / blocked / open dialog / pending_tool 阻断交接；
 4. 整批工单刚全部收尾（含忙碌推迟至下一空闲轮）触发交接；
-5. 交接交互协议（seat.py handover 写标记 + 确认 HANDOFF.md 刷新且 idle/done 后经底座发 /exit + 超时安全清理）；
+5. 交接交互协议（seat.py handover 写当轮有效标记 + 确认 HANDOFF.md 非空且 idle/done 后经底座发 /exit + 超时安全清理；
+   #282 起不再要求 HANDOFF.md 比交接开始时新，交接提示里的 seat.py 命令给绝对路径）；
 6. seat.json + lead_health.py（read_seat / seat_state / _is_handover / health）在换签过渡窗口内不误报 taken「已接班」；
 7. 同 act/lead_wake.py（begin_handover_suppression / end_handover_suppression）互斥联动，交接期间阻止并发唤醒；
 8. 手动即时触发入口 request_handover 复用同一套校验与安全红线；
@@ -18,8 +19,12 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
+import shlex
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import act.handover as handover_mod
 import act.lead_wake as lead_wake_act
@@ -33,6 +38,9 @@ import store.db as store_db
 import store.state
 from tests.support import fake_hc as fhc
 from tests.support import fake_herdr as fh
+
+# 看板检出里的 seat.py：异仓项目没有自己的那份、家目录下也没装技能时，交接提示回退到它（#282）。
+BOARD_SEAT_PY = Path(__file__).resolve().parent.parent / "skills" / "lead" / "scripts" / "seat.py"
 
 
 class _IsolatedBoardEnv:
@@ -327,24 +335,31 @@ class LeadHandoverTest(unittest.TestCase):
         self.assertIsNone(suppressed_wake)
         self.assertEqual(len(fhc.received(self.hc, tid)), 1)
 
-        # 4a) 仅写了 handover-exit.json（其 handoff_mtime 等于未变的 HANDOFF.md mtime）但尚未刷新 HANDOFF.md：绝不放行 "/exit"
-        (self.coord_dir / "handover-exit.json").write_text(
-            json.dumps({
-                "version": 1,
-                "pane_id": tid,
-                "session_id": "sid-1",
-                "reason": "context_limit",
-                "handoff_mtime": 1000.0,
-                "expires_epoch": 3120.0,
-            }),
-            encoding="utf-8",
+        # 4a) 陈旧标记一律拦截 "/exit"（#282）：requested_epoch 早于本轮交接开始时刻（2800），或标记里根本没有
+        #     requested_epoch（也没有 requested_at）。HANDOFF.md 保持原样且非空，拦下它的只能是标记本身。
+        stale_markers = (
+            (2818.0, {"requested_at": _iso(2790.0), "requested_epoch": 2790.0}),
+            (2819.0, {}),
         )
-        clock[0] = 2818.0
-        r_unrefreshed = ho.tick(now=2818.0)
-        self.assertEqual(r_unrefreshed["actions"], [])
-        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
+        for at, requested in stale_markers:
+            (self.coord_dir / "handover-exit.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "pane_id": tid,
+                    "session_id": "sid-1",
+                    "reason": "context_limit",
+                    **requested,
+                    "handoff_mtime": 1000.0,
+                    "expires_epoch": 3120.0,
+                }),
+                encoding="utf-8",
+            )
+            clock[0] = at
+            r_stale = ho.tick(now=at)
+            self.assertEqual(r_stale["actions"], [], f"陈旧标记 {requested} 不该放行 /exit")
+            self.assertEqual(len(fhc.received(self.hc, tid)), 1)
 
-        # 4b) 领队刷新 HANDOFF.md 且有效 handover-exit.json 在场且处于 idle -> 底座递送 "/exit"
+        # 4b) 领队刷新 HANDOFF.md 且当轮有效 handover-exit.json（requested_epoch >= 2800）在场且处于 idle -> 底座递送 "/exit"
         handoff_file = self.coord_dir / "HANDOFF.md"
         handoff_file.write_text("正在想：已整理交接\n下一步：新会话 /lead 接续\n", encoding="utf-8")
         os.utime(handoff_file, (2820.0, 2820.0))
@@ -354,6 +369,8 @@ class LeadHandoverTest(unittest.TestCase):
                 "pane_id": tid,
                 "session_id": "sid-1",
                 "reason": "context_limit",
+                "requested_at": _iso(2820.0),
+                "requested_epoch": 2820.0,
                 "handoff_mtime": 2820.0,
                 "expires_epoch": 3120.0,
             }),
@@ -623,56 +640,187 @@ class LeadHandoverTest(unittest.TestCase):
         self.assertEqual(lh_hijack["seat"]["state"], "taken")
         self.assertIn(lead_health.SEAT_PROBLEMS["taken"], lh_hijack["problems"])
 
-    def test_unrefreshed_handoff_blocks_exit_even_with_marker_and_empty_handoff_rejected(self):
-        """反向用例：HANDOFF.md 未刷新（或被清空）时，即使带有含 handoff_mtime 的有效标记也不得递送 /exit。"""
-        tid = self._add_hc_lead(sid="sid-u1")
-        tx = self.tmp / "lead-unrefreshed.jsonl"
+    # ── #282 Bug C2：放行 /exit 只看「当轮有效标记 + 非空 HANDOFF.md」，不再要求 HANDOFF.md 比交接开始时新 ──────────
+
+    def _marker(self, tid: str, **fields) -> dict:
+        """一份当轮有效的 handover-exit.json（交接开始于 3000）；字段给 None 表示从标记里拿掉。"""
+        data = {
+            "version": 1,
+            "pane_id": tid,
+            "session_id": "sid-u1",
+            "reason": "manual",
+            "requested_at": _iso(3006.0),
+            "requested_epoch": 3006.0,
+            "expires_epoch": 3300.0,
+        }
+        data.update(fields)
+        return {key: value for key, value in data.items() if value is not None}
+
+    def _start_manual_handover(self, sid: str) -> tuple[str, handover_mod.LeadHandover, list[float]]:
+        tid = self._add_hc_lead(sid=sid)
+        tx = self.tmp / f"lead-{sid}.jsonl"
         _write_claude_transcript(tx, ended_at=1000.0, input_tokens=330_000, cache_read=0, output_tokens=5_000)
         poller = self._make_poller(tracker_panes={tid: {"since": 1000.0, "context_used": "335k/1M"}})
         clock = [3000.0]
-        ho = handover_mod.LeadHandover(
-            poller,
-            locator=_FakeLocator({tid: tx}),
-            clock=lambda: clock[0],
-        )
-
-        # 触发交接，记录 HANDOFF.md 初始 mtime (1000.0) 与初始内容
+        ho = handover_mod.LeadHandover(poller, locator=_FakeLocator({tid: tx}), clock=lambda: clock[0])
         trig = ho.request_handover("alpha", reason="manual", now=3000.0)
-        self.assertTrue(trig["ok"])
+        self.assertTrue(trig["ok"], trig)
+        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
+        return tid, ho, clock
+
+    def test_invalid_marker_or_blank_handoff_blocks_exit_even_after_handoff_edit(self):
+        """标记缺/旧 requested_epoch、缺/过期 expires_epoch、pane_id 不对，即使 HANDOFF.md 刚改过也拦 /exit；
+        标记有效但 HANDOFF.md 只剩空白或不在，同样拦。
+
+        把 `requested_epoch` 的两道校验或 `expires_epoch is not None` 去掉，前三个子用例会放行 /exit 变红；
+        把非空判断去掉，最后两个变红。
+        """
+        tid, ho, clock = self._start_manual_handover("sid-u1")
+        marker_file = self.coord_dir / "handover-exit.json"
+        handoff_file = self.coord_dir / "HANDOFF.md"
+        # 领队已经改过 HANDOFF.md：非空，mtime 晚于交接开始（3000）。
+        handoff_file.write_text("正在想：手动交接收尾\n下一步：新会话继续\n", encoding="utf-8")
+        os.utime(handoff_file, (3005.0, 3005.0))
+
+        bad_markers = (
+            ("缺 requested_epoch", self._marker(tid, requested_at=None, requested_epoch=None)),
+            ("requested_epoch 早于交接开始", self._marker(tid, requested_at=_iso(2990.0), requested_epoch=2990.0)),
+            ("缺 expires_epoch", self._marker(tid, expires_epoch=None)),
+            ("expires_epoch 已过", self._marker(tid, expires_epoch=3008.0)),
+            ("pane_id 不是这个领队", self._marker(tid, pane_id="t9")),
+        )
+        at = 3010.0
+        for label, marker in bad_markers:
+            with self.subTest(label):
+                marker_file.write_text(json.dumps(marker), encoding="utf-8")
+                clock[0] = at
+                self.assertEqual(ho.tick(now=at)["actions"], [])
+                self.assertNotIn("/exit", fhc.received(self.hc, tid))
+                at += 1.0
+
+        valid = self._marker(tid)
+        with self.subTest("HANDOFF.md 只剩空白"):
+            handoff_file.write_text("   \n", encoding="utf-8")
+            os.utime(handoff_file, (3020.0, 3020.0))
+            marker_file.write_text(json.dumps(valid), encoding="utf-8")
+            clock[0] = 3021.0
+            self.assertEqual(ho.tick(now=3021.0)["actions"], [])
+            self.assertNotIn("/exit", fhc.received(self.hc, tid))
+        with self.subTest("HANDOFF.md 不在"):
+            handoff_file.unlink()
+            marker_file.write_text(json.dumps(valid), encoding="utf-8")
+            clock[0] = 3022.0
+            self.assertEqual(ho.tick(now=3022.0)["actions"], [])
+            self.assertNotIn("/exit", fhc.received(self.hc, tid))
+
+    def test_unchanged_nonempty_handoff_with_current_marker_sends_exit_immediately(self):
+        """HANDOFF.md 内容和 mtime 都没动（本来就是对的，不用改），领队写下当轮有效标记后，下一轮立刻发 /exit，不卡满 180 秒。
+
+        照旧要求 HANDOFF.md 的 mtime 或摘要比交接开始时新，这条就红。
+        """
+        tid, ho, clock = self._start_manual_handover("sid-u2")
+        handoff_file = self.coord_dir / "HANDOFF.md"
+        before = (handoff_file.read_bytes(), handoff_file.stat().st_mtime)
+
+        # 领队还没写标记：不发。
+        clock[0] = 3002.0
+        self.assertEqual(ho.tick(now=3002.0)["actions"], [])
         self.assertEqual(len(fhc.received(self.hc, tid)), 1)
 
-        # 1) 不改 HANDOFF.md，写入 handoff_mtime 等于未变 mtime 的标记：必须拦截 /exit
         (self.coord_dir / "handover-exit.json").write_text(
-            json.dumps({
-                "version": 1,
-                "pane_id": tid,
-                "session_id": "sid-u1",
-                "reason": "manual",
-                "handoff_mtime": 1000.0,
-                "expires_epoch": 3300.0,
-            }),
+            json.dumps(self._marker(tid, session_id="sid-u2", requested_at=_iso(3004.0), requested_epoch=3004.0)),
             encoding="utf-8",
         )
-        clock[0] = 3010.0
-        self.assertEqual(ho.tick(now=3010.0)["actions"], [])
-        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
-
-        # 2) HANDOFF.md 虽更新 mtime 但内容为空：仍不放行 /exit
-        handoff_file = self.coord_dir / "HANDOFF.md"
-        handoff_file.write_text("   \n", encoding="utf-8")
-        os.utime(handoff_file, (3015.0, 3015.0))
-        clock[0] = 3020.0
-        self.assertEqual(ho.tick(now=3020.0)["actions"], [])
-        self.assertEqual(len(fhc.received(self.hc, tid)), 1)
-
-        # 3) HANDOFF.md 真正写入非空新内容且 mtime 晚于触发时刻：放行 /exit
-        handoff_file.write_text("正在想：手动交接收尾\n下一步：新会话继续\n", encoding="utf-8")
-        os.utime(handoff_file, (3025.0, 3025.0))
-        clock[0] = 3030.0
-        r_ok = ho.tick(now=3030.0)
+        clock[0] = 3005.0
+        r_ok = ho.tick(now=3005.0)
         self.assertEqual(r_ok["actions"], [{"action": "exit_sent", "project": "alpha", "pane": tid}])
         self.assertEqual(fhc.received(self.hc, tid)[-1], "/exit")
+        self.assertEqual((handoff_file.read_bytes(), handoff_file.stat().st_mtime), before)
 
+    # ── #282 Bug C1：交接提示里的 seat.py 命令是存在的绝对路径，路径带空格也能照抄执行 ─────────────────────────
+
+    def _seat_argv_in_prompt(self, tid: str) -> list[str]:
+        """取最近一条交接提示里反引号包着的 `… handover --reason … --mark-only` 命令，按 shell 规则切开。"""
+        prompt = fhc.received(self.hc, tid)[-1]
+        found = re.findall(r"`([^`]*\shandover --reason [^`]*)`", prompt)
+        self.assertEqual(len(found), 1, prompt)
+        return shlex.split(found[0])
+
+    def _request_prompt(self, ho: handover_mod.LeadHandover, tid: str) -> list[str]:
+        res = ho.request_handover("alpha", reason="manual", now=3000.0)
+        self.assertTrue(res["ok"], res)
+        return self._seat_argv_in_prompt(tid)
+
+    def _empty_home(self) -> Path:
+        home = Path(tempfile.mkdtemp(prefix="handover-empty-home-")).resolve()
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        return home
+
+    def test_prompt_uses_board_checkout_seat_py_for_foreign_project_without_installed_skills(self):
+        """异仓项目自己没有 `skills/lead/scripts/seat.py`、家目录下也没装技能：回退到看板检出里的那份，给绝对路径。
+
+        照旧写死相对路径 `skills/lead/scripts/seat.py` 时这条红（在异仓目录里跑会找不到文件）。
+        """
+        tid = self._add_hc_lead(sid="sid-p1")
+        tx = self.tmp / "lead-p1.jsonl"
+        _write_claude_transcript(tx, ended_at=1000.0, input_tokens=40_000, cache_read=0, output_tokens=5_000)
+        self.assertFalse((self.repo / "skills").exists())
+        with mock.patch.dict(os.environ, {"HOME": str(self._empty_home())}):
+            os.environ.pop("ORCBOARD_SEAT_PY", None)
+            ho = handover_mod.LeadHandover(self._make_poller(), locator=_FakeLocator({tid: tx}), clock=lambda: 3000.0)
+            argv = self._request_prompt(ho, tid)
+        self.assertEqual(argv, ["python3", str(BOARD_SEAT_PY), "handover", "--reason", "manual", "--mark-only"])
+        self.assertTrue(Path(argv[1]).is_file())
+
+    def test_prompt_resolves_relative_coord_dir_to_project_seat_py(self):
+        """协作目录以相对路径登记、项目自带 `skills/lead/scripts/seat.py`：先把协作目录 resolve 成绝对路径再找，命令里是绝对路径。"""
+        project_seat = self.repo / "skills" / "lead" / "scripts" / "seat.py"
+        project_seat.parent.mkdir(parents=True)
+        project_seat.write_text("# 项目自带的 seat.py\n", encoding="utf-8")
+        tid = self._add_hc_lead(sid="sid-p2")
+        tx = self.tmp / "lead-p2.jsonl"
+        _write_claude_transcript(tx, ended_at=1000.0, input_tokens=40_000, cache_read=0, output_tokens=5_000)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        rel_coord = "alpha/.scratch/coord"
+        poller = _FakePoller(
+            snap=terminal.snapshot(),
+            facts={"coord_dirs": {"alpha": [rel_coord]}},
+            coord_dirs={"alpha": [rel_coord]},
+        )
+        with mock.patch.dict(os.environ, {"HOME": str(self._empty_home())}):
+            os.environ.pop("ORCBOARD_SEAT_PY", None)
+            ho = handover_mod.LeadHandover(poller, locator=_FakeLocator({tid: tx}), clock=lambda: 3000.0)
+            argv = self._request_prompt(ho, tid)
+        self.assertEqual(
+            argv,
+            ["python3", str(self.repo.resolve() / "skills" / "lead" / "scripts" / "seat.py"),
+             "handover", "--reason", "manual", "--mark-only"],
+        )
+
+    def test_prompt_honours_override_and_explicit_seat_script_with_spaces(self):
+        """`ORCBOARD_SEAT_PY` 覆盖和显式 `seat_script=` 入参都照用，路径里有空格时整段加引号，切开后仍是一个参数。"""
+        tid = self._add_hc_lead(sid="sid-p3")
+        tx = self.tmp / "lead-p3.jsonl"
+        _write_claude_transcript(tx, ended_at=1000.0, input_tokens=40_000, cache_read=0, output_tokens=5_000)
+        base = self.tmp.resolve()
+        override = base / "custom seat" / "seat.py"
+        override.parent.mkdir(parents=True)
+        override.write_text("# 覆盖用的 seat.py\n", encoding="utf-8")
+        explicit = base / "pinned tools" / "seat.py"
+
+        with self.subTest("ORCBOARD_SEAT_PY 覆盖"):
+            with mock.patch.dict(os.environ, {"HOME": str(self._empty_home()), "ORCBOARD_SEAT_PY": str(override)}):
+                ho = handover_mod.LeadHandover(self._make_poller(), locator=_FakeLocator({tid: tx}), clock=lambda: 3000.0)
+                argv = self._request_prompt(ho, tid)
+            self.assertEqual(argv, ["python3", str(override), "handover", "--reason", "manual", "--mark-only"])
+
+        with self.subTest("显式 seat_script= 入参"):
+            ho = handover_mod.LeadHandover(
+                self._make_poller(), locator=_FakeLocator({tid: tx}), clock=lambda: 3000.0, seat_script=explicit,
+            )
+            argv = self._request_prompt(ho, tid)
+            self.assertEqual(argv, ["python3", str(explicit), "handover", "--reason", "manual", "--mark-only"])
 
 if __name__ == "__main__":
     unittest.main()
