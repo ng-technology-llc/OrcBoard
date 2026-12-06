@@ -644,7 +644,8 @@ def _has_active_worker(
 ) -> bool:
     """Return True if any non-lead worker on the project is actively running."""
     workers = proj.get("workers") if isinstance(proj.get("workers"), list) else ()
-    for group in (workers, agents):
+    all_agents = proj.get("all_agents") if isinstance(proj.get("all_agents"), list) else ()
+    for group in (workers, all_agents, agents):
         for item in group:
             if not isinstance(item, Mapping):
                 continue
@@ -666,13 +667,8 @@ def _has_pending_owner_flags(
     panes: Sequence[Mapping[str, Any]],
 ) -> bool:
     """Return True when pending owner asks, dialogs, or approvals block idle wait escalation."""
-    open_asks = proj.get("open_asks")
+    open_asks = proj_lead.get("open_asks", 0)
     if isinstance(open_asks, (int, float)) and not isinstance(open_asks, bool) and open_asks > 0:
-        return True
-    if isinstance(proj.get("asks"), list) and proj["asks"]:
-        return True
-    lead_report = proj.get("lead_report") if isinstance(proj.get("lead_report"), Mapping) else {}
-    if isinstance(lead_report.get("asks"), list) and lead_report["asks"]:
         return True
     if lead_status in _OWNER_APPROVAL_STATUSES:
         return True
