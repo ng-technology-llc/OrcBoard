@@ -22,12 +22,16 @@ _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 _WAIT_STATUSES_ALL = frozenset({"idle", "working", "blocked", "done", "unknown"})
 
 
+_VALID_BACKENDS = frozenset({"hc", "herdr"})
+
+
 @dataclass(frozen=True)
 class Place:
     """终端打开的位置（工作区）。"""
 
     project: str | None = None
     create: bool = False
+    backend: str | None = None
 
 
 @dataclass(frozen=True)
@@ -363,6 +367,15 @@ def _validate_env(env: object) -> dict[str, str]:
     return out
 
 
+def _validate_backend(backend: object) -> str | None:
+    """校验显式指定的终端口子后端（None、\"hc\" 或 \"herdr\"）。"""
+    if backend is None:
+        return None
+    if isinstance(backend, str) and backend in _VALID_BACKENDS:
+        return backend
+    raise TerminalError(f"invalid backend: {backend!r}", kind="invalid")
+
+
 def _validate_launch_spec(spec: LaunchSpec) -> None:
     """在启动任何外部程序前校验 LaunchSpec 的全部字段。"""
     if not isinstance(spec, LaunchSpec):
@@ -372,6 +385,7 @@ def _validate_launch_spec(spec: LaunchSpec) -> None:
         raise TerminalError("invalid place", kind="invalid")
     if spec.place.project is not None:
         _validate_place(spec.place.project, what="project")
+    _validate_backend(spec.place.backend)
     if not spec.cwd or not str(spec.cwd):
         raise TerminalError("cwd cannot be empty", kind="invalid")
     if spec.title is not None:
@@ -639,14 +653,30 @@ def _terms_from_snapshot(
     return terms
 
 
-def list_terms(*, project: str | None = None, here: bool = False) -> list[TermInfo]:
-    """列出终端信息，可按项目名称或当前工作区过滤。"""
+def list_terms(
+    *,
+    project: str | None = None,
+    here: bool = False,
+    backend: str | None = None,
+) -> list[TermInfo]:
+    """列出终端信息，可按项目名称、当前工作区或显式指定后端过滤。"""
+    target_backend = _validate_backend(backend)
     place: str | None = None
     if here:
-        place = current_place()
+        if target_backend == "hc":
+            place, missing_msg = _hc.current_place(), "HC_TERMINAL_ID is not set"
+        elif target_backend == "herdr":
+            place, missing_msg = _herdr.current_place(), "HERDR_WORKSPACE_ID is not set"
+        else:
+            place, missing_msg = current_place(), "HC_TERMINAL_ID or HERDR_WORKSPACE_ID is not set"
         if place is None:
-            raise TerminalError("HC_TERMINAL_ID or HERDR_WORKSPACE_ID is not set", kind="invalid")
-    snap = snapshot()
+            raise TerminalError(missing_msg, kind="invalid")
+    if target_backend == "hc":
+        snap = _hc_call(_hc.snapshot)
+    elif target_backend == "herdr":
+        snap = _herdr_call(_herdr.snapshot)
+    else:
+        snap = snapshot()
     matched = matching_places(place, snap=snap) if here and place is not None else None
     return _terms_from_snapshot(snap, project=project, matched_places=matched)
 
@@ -1310,7 +1340,10 @@ def _hc_has_place(workspaces: Sequence[Mapping[str, object]], proj: str) -> bool
 
 
 def _place_backend(place: Place, *, strict: bool = False) -> str:
-    """判断工作区位置应走哪个终端口子：已有工作区按实际所在后端，新建按环境倾向。"""
+    """判断工作区位置应走哪个终端口子：显式指定后端优先，否则已有工作区按实际所在后端，新建按环境倾向。"""
+    explicit = _validate_backend(place.backend)
+    if explicit is not None:
+        return explicit
     proj = place.project
     if not isinstance(proj, str) or not proj:
         return "hc" if _prefer_hc() else "herdr"
@@ -1522,8 +1555,20 @@ def focus(target: str) -> None:
     )
 
 
-def place_name(place: str) -> str | None:
-    """按工作区编号查询其名称，不存在时返回 None。"""
+def place_name(place: str, *, backend: str | None = None) -> str | None:
+    """按工作区编号查询其名称，不存在时返回 None；可指定仅查单个后端。"""
+    target_backend = _validate_backend(backend)
+    if target_backend == "hc":
+        _validate_place(place)
+        if not _HC_PLACE_RE.match(place):
+            return None
+        return _hc_call(_hc.place_name, place)
+    if target_backend == "herdr":
+        _validate_place(place)
+        if _HC_PLACE_RE.match(place):
+            return None
+        return _herdr_call(_herdr.place_name, place)
+
     if isinstance(place, str) and _HC_PLACE_RE.match(place):
         return _hc_call(_hc.place_name, place)
     try:

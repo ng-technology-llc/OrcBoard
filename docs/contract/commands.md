@@ -152,6 +152,16 @@
 - 会用到的退出码：0、1（`gone`：新窗格打开后立即消失）、2（用法错、`invalid`、`unsupported`）、3（`readonly`）、5（`missing`、`not_running`、`timeout`、`error`）。
 - 会写哪些文件：无（只新建终端标签页并在需要时运行命令或启动 AI；失败时回滚关闭半截标签页）。
 
+### `orcboard lead`
+
+- 命令：`orcboard lead <project> [--hc | --backend <hc|herdr>]`
+- 做什么（一句）：在指定项目的工作区（不存在时按主检出新建）启动领队 Claude Code 并发送 `/lead`（若目标后端已有当前领队则启动继任者并发送 `/lead succeed <当前窗格>`）。
+- 参数：`<project>`（项目名或工作区编号，必填，可位于选项前后）、`--hc`（等价于 `--backend hc`，与 `--backend herdr` 互斥）、`--backend <hc|herdr>`（显式指定终端后端，支持 `--backend=hc`；优先级为 CLI 参数 > 环境变量 `ORCBOARD_TERMINAL_BACKEND` > 项目协调目录 `dispatch.json` 的 `"backend"` 键 > 默认自动路由）。
+- 文字输出的行首词：无（状态与报错直接输出标准错误或标准输出）。
+- `--json` 的 schema：无（交互式启动命令，不设 `--json`）。
+- 会用到的退出码：0（启动并发送指令成功）、1（读取终端失败、后端配置值非法、项目缺少 Git 仓库或启动或发送失败）、2（用法错、缺少 `<project>`、参数冲突或未知参数）。
+- 会写哪些文件：无本地文件（只读项目协调目录 `dispatch.json`，并在目标终端后端新建工作区或标签页）。
+
 ### `orcboard lead-loop`
 
 - 命令：`orcboard lead-loop [-- <claude 参数>…]`
